@@ -40,6 +40,18 @@ export const STANCES: Approach[] = [
 			"The current structure makes the fix awkward; restructure the smallest unit that owns the behavior so the fix becomes obvious.",
 		risks: ["a larger diff touching unrelated callers"],
 	},
+	{
+		title: "bisect and isolate",
+		hypothesis:
+			"Narrow down the exact boundary where behavior breaks (git bisect, binary-search inputs, or disabling one component at a time) before writing the fix.",
+		risks: ["spending turns isolating before editing"],
+	},
+	{
+		title: "bottom-up lemmas",
+		hypothesis:
+			"Decompose the goal into smaller independent invariants or helper units, verify each piece with its own check, then compose them.",
+		risks: ["helper abstractions drifting from the main acceptance check"],
+	},
 ];
 
 /** Picks `count` approaches without asking a model. Refined rounds rotate stances. */
@@ -65,10 +77,12 @@ export async function planApproaches(input: {
 	count: number;
 	round: number;
 	brief?: RefineBrief;
+	archiveHints?: string;
 }): Promise<{ approaches: Approach[]; source: "model" | "heuristic" }> {
 	if (!input.ai) return { approaches: heuristicApproaches(input.count, input.round), source: "heuristic" };
 	const context = [
 		`Task: ${input.mission.spec.goal}`,
+		`Round: ${input.round}`,
 		`Checks that must pass: ${
 			input.gate.checks
 				.filter((check) => check.visibility === "visible")
@@ -79,9 +93,11 @@ export async function planApproaches(input: {
 			? `Repository: ${input.scout.languages.map((language) => language.name).join(", ")}; build: ${input.scout.buildSystem ?? "unknown"}`
 			: "",
 		input.brief?.ruledOut.length ? `Already ruled out: ${input.brief.ruledOut.join("; ")}` : "",
+		input.brief?.useful.length ? `Established facts: ${input.brief.useful.join("; ")}` : "",
 		input.brief?.failingChecks.length
 			? `Still failing: ${input.brief.failingChecks.map((check) => `${check.name} (${check.reason})`).join("; ")}`
 			: "",
+		input.archiveHints ? `Archive state:\n${input.archiveHints}` : "",
 		`Return exactly ${input.count} approaches.`,
 	]
 		.filter((line) => line.length > 0)

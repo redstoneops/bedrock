@@ -8,7 +8,7 @@
 // edit them, and they are never relaxed later.
 
 import type { Ai } from "@bedrock/ai";
-import type { CommandCheck, Gate, Id, ScoutReport } from "@bedrock/protocol";
+import type { CommandCheck, Gate, GateResult, Id, RubricCriterion, ScoutReport } from "@bedrock/protocol";
 
 const DRAFT_PROMPT = `You write acceptance checks for a software task before anyone works on it.
 Each check is one POSIX shell command run from the workspace root; exit code 0 means the requirement holds.
@@ -18,10 +18,12 @@ Rules:
 - Prefer the project's own tooling (compilers, test runners, linters) over string matching. Use grep -q / test / diff for exact facts.
 - No network access, no interactive prompts, no destructive commands, no commands that modify the workspace except build artifacts.
 - 1 to 6 checks. Short, specific names.
-Answer with JSON only: {"checks":[{"name":"...","command":"...","why":"..."}],"note":"anything the checks cannot capture"}`;
+- Optionally include 1 to 3 rubric criteria for essential qualities that shell commands cannot verify cleanly.
+Answer with JSON only: {"checks":[{"name":"...","command":"...","why":"..."}],"rubric":[{"criterion":"...","severity":"blocker"|"major"|"minor","evidenceHint":"..."}],"note":"anything the checks cannot capture"}`;
 
 export interface DraftedGate {
 	checks: CommandCheck[];
+	rubric?: RubricCriterion[];
 	note?: string;
 	/** Why nothing was drafted, for the notice a human sees. */
 	error?: string;
@@ -69,6 +71,7 @@ async function draftWith(
 		if (start < 0 || end <= start) return { checks: [], error: "the answer had no JSON" };
 		const parsed = JSON.parse(answer.text.slice(start, end + 1)) as {
 			checks?: Array<{ name?: unknown; command?: unknown }>;
+			rubric?: Array<{ criterion?: unknown; severity?: unknown; evidenceHint?: unknown }>;
 			note?: unknown;
 		};
 		const checks = (parsed.checks ?? [])
@@ -89,8 +92,39 @@ async function draftWith(
 					visibility: "visible",
 				}),
 			);
-		return { checks, note: typeof parsed.note === "string" ? parsed.note.slice(0, 500) : undefined };
+		const rubric: RubricCriterion[] = (parsed.rubric ?? [])
+			.filter(
+				(item): item is { criterion: string; severity?: unknown; evidenceHint?: unknown } =>
+					typeof item?.criterion === "string" && item.criterion.trim().length > 5,
+			)
+			.slice(0, 3)
+			.map((item, index) => ({
+				id: `drafted-rubric-${index + 1}`,
+				criterion: item.criterion.trim().slice(0, 250),
+				weight: item.severity === "blocker" ? 3 : item.severity === "major" ? 2 : 1,
+				severity:
+					item.severity === "blocker" || item.severity === "major" || item.severity === "minor"
+						? item.severity
+						: "major",
+				evidenceHint: typeof item.evidenceHint === "string" ? item.evidenceHint.slice(0, 150) : undefined,
+			}));
+		return {
+			checks,
+			rubric: rubric.length > 0 ? rubric : undefined,
+			note: typeof parsed.note === "string" ? parsed.note.slice(0, 500) : undefined,
+		};
 	}
+}
+
+/** Drops individual drafted checks that already pass on the unsolved workspace. */
+export function filterVacuousDraftedChecks(
+	checks: CommandCheck[],
+	baseline: Pick<GateResult, "visible">,
+): { kept: CommandCheck[]; dropped: CommandCheck[] } {
+	const passedIds = new Set(baseline.visible.filter((run) => run.status === "passed").map((run) => run.checkId));
+	const kept = checks.filter((check) => !passedIds.has(check.id));
+	const dropped = checks.filter((check) => passedIds.has(check.id));
+	return { kept, dropped };
 }
 
 /** Rejects drafted commands that could damage the machine or reach the network. */
@@ -111,12 +145,13 @@ function slug(name: string): string {
 	);
 }
 
-/** Adds drafted checks to a gate and rewrites its rationale. */
+/** Adds drafted checks (and any drafted rubric) to a gate and rewrites its rationale. */
 export function withDraftedChecks(gate: Gate, drafted: DraftedGate): Gate {
-	if (drafted.checks.length === 0) return gate;
+	if (drafted.checks.length === 0 && !drafted.rubric?.length) return gate;
 	return {
 		...gate,
 		checks: [...gate.checks, ...drafted.checks],
+		rubric: [...(gate.rubric ?? []), ...(drafted.rubric ?? [])],
 		rationale: `No project checks were detected; ${drafted.checks.length} acceptance check(s) were drafted from the goal.${drafted.note ? ` Not captured: ${drafted.note}` : ""}`,
 	};
 }

@@ -1,21 +1,31 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
 import { compileGate } from "@bedrock/gate";
 import { createId, defaultConfig, type Mission } from "@bedrock/protocol";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
 	advise,
 	digestMessages,
+	discoverProjectSkills,
 	estimateTokens,
 	heuristicApproaches,
 	MissionController,
 	maskOldObservations,
 	planApproaches,
 	reflect,
+	reflectSkill,
 	renderProofMarkdown,
 	STANCES,
 } from "../src/index.ts";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function aiWith(texts: string[]): Ai {
 	const faux = fauxProvider();
@@ -146,6 +156,64 @@ describe("reflector", () => {
 				sourceMission: "m",
 			},
 		]);
+	});
+
+	it("distills a solved mission into .agent/skills/<name>/SKILL.md when .agent exists", async () => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-reflect-skill-"));
+		tempDirs.push(workspace);
+		mkdirSync(join(workspace, ".agent", "skills"), { recursive: true });
+		const ai = aiWith([
+			JSON.stringify({
+				skill: {
+					name: "modular-fft",
+					description: "Compute exact CRT-NTT convolution without float precision loss",
+					body: "## Steps\n1. Use two NTT primes.\n2. Combine with Garner's algorithm.",
+				},
+			}),
+		]);
+		const rel = await reflectSkill({
+			ai,
+			workspace,
+			goal: "implement exact big polynomial multiplication",
+			finalState: "passed",
+			workerSummaries: ["implemented CRT NTT in math/ntt.ts"],
+			briefs: [],
+		});
+		expect(rel).toBe(join(".agent", "skills", "modular-fft", "SKILL.md"));
+		const written = readFileSync(join(workspace, rel!), "utf8");
+		expect(written).toContain("name: modular-fft");
+		expect(written).toContain("Garner's algorithm");
+
+		const discovered = discoverProjectSkills(workspace);
+		expect(discovered).toHaveLength(1);
+		expect(discovered[0]).toMatchObject({
+			name: "modular-fft",
+			path: ".agent/skills/modular-fft/SKILL.md",
+		});
+	});
+
+	it("does not create .agent/skills unless .agent exists or force is set", async () => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-reflect-nolocal-"));
+		tempDirs.push(workspace);
+		writeFileSync(join(workspace, "README.md"), "plain repo\n");
+		const ai = aiWith([
+			JSON.stringify({
+				skill: {
+					name: "ignored-skill",
+					description: "Should not be written without .agent",
+					body: "## Steps\n1. Do not write unless opted in.",
+				},
+			}),
+		]);
+		const rel = await reflectSkill({
+			ai,
+			workspace,
+			goal: "solve puzzle",
+			finalState: "passed",
+			workerSummaries: ["done"],
+			briefs: [],
+		});
+		expect(rel).toBeUndefined();
 	});
 });
 

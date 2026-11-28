@@ -4,7 +4,15 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { savedModel, saveModel } from "../src/settings.ts";
-import { addSkill, listSkills, skillContext, skillsDirectory } from "../src/user-skills.ts";
+import {
+	addSkill,
+	listAllSkills,
+	listSkills,
+	localSkillsDirectory,
+	resolveInstallDirectory,
+	skillContext,
+	skillsDirectory,
+} from "../src/user-skills.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -68,4 +76,18 @@ it("keeps prompt history across sessions, collapsing repeats", async () => {
 	appendHistory("/model");
 	expect(loadHistory()).toEqual(["fix the parser", "/model"]);
 	expect(historyPath().startsWith(root)).toBe(true);
+});
+
+it("prefers project-local .agent/skills over global user skills when present", () => {
+	const root = fixture();
+	const project = join(root, "repo");
+	mkdirSync(join(project, ".agent", "skills", "math-proof"), { recursive: true });
+	writeFileSync(
+		join(project, ".agent", "skills", "math-proof", "SKILL.md"),
+		"---\nname: math-proof\ndescription: Local project proof tactics\n---\nUse compute before proving.\n",
+	);
+	expect(resolveInstallDirectory(project)).toBe(localSkillsDirectory(project));
+	const listed = listAllSkills(project);
+	expect(listed).toEqual([expect.objectContaining({ name: "math-proof", source: "project", valid: true })]);
+	expect(skillContext(["math-proof"], undefined, project)).toContain("Use compute before proving.");
 });

@@ -52,7 +52,7 @@ import {
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { tuiSkills } from "./tui-skills.ts";
-import { addSkill, listSkills, skillContext } from "./user-skills.ts";
+import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
 
 const VERSION = "0.1.0";
 // Keep the search credential out of child shells, gate commands, and worker kernels.
@@ -71,7 +71,7 @@ Usage:
   bedrock providers [query]                list providers and authentication methods
   bedrock login [provider] [oauth|api-key]  sign in via OAuth or save an API key
   bedrock logout <provider>                remove saved credentials
-  bedrock skills [list|add <path>]         manage local Markdown skills
+  bedrock skills [list|add [--local] <path>] manage project (.agent/skills) and user skills
   bedrock sessions                         list recorded sessions and which were interrupted
   bedrock proof [mission-id]               print the latest (or a given) proof of work
   bedrock lab run [suite.json] [--attempts k] [--tags a,b]
@@ -138,6 +138,7 @@ function parseCli(): Cli {
 			hours: { type: "string" },
 			relentless: { type: "boolean" },
 			resume: { type: "boolean" },
+			local: { type: "boolean" },
 			role: { type: "string" },
 			"max-usd": { type: "string" },
 			"max-attempts": { type: "string" },
@@ -321,13 +322,15 @@ async function main(): Promise<number> {
 		case "skills": {
 			const [action, path] = cli.positionals;
 			if (action === "add" && path) {
-				const skill = addSkill(path, workspace);
+				const dest = resolveInstallDirectory(workspace, { local: cli.values.local === true });
+				const skill = addSkill(path, workspace, dest);
 				process.stdout.write(`Installed ${skill.name} at ${skill.path}\n`);
 			} else if ((!action || action === "list") && !path) {
-				const skills = listSkills();
-				for (const { name, description } of skills) process.stdout.write(`${name}\t${description}\n`);
+				const skills = listAllSkills(workspace);
+				for (const { name, description, source } of skills)
+					process.stdout.write(`[${source}]\t${name}\t${description}\n`);
 				if (!skills.length) process.stdout.write("No skills installed. Use bedrock skills add <path>.\n");
-			} else throw new Error("usage: bedrock skills [list|add <path>]");
+			} else throw new Error("usage: bedrock skills [list|add [--local] <path>]");
 			return 0;
 		}
 		case "sessions":
@@ -471,7 +474,7 @@ async function missionMode(
 			const result = await executeMission(cli, config, workspace, goal, {
 				emit,
 				controller,
-				workerGuidance: skillContext(list(cli.values.skill) ?? []),
+				workerGuidance: skillContext(list(cli.values.skill) ?? [], undefined, workspace),
 				approveGate: async (gate) => {
 					if (cli.values.yes || !isInteractive()) return { ...gate, approved: true, approvedBy: "policy" };
 					process.stdout.write(
@@ -609,7 +612,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				edits: [config.edits.default],
 				web: cli.web,
 				onEvent: emit,
-				systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [])),
+				systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
 			});
 			await session.send(prompt);
 			process.stdout.write("\n");

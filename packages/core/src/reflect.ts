@@ -4,6 +4,8 @@
 // is attributed to the mission it came from. The reflector cannot touch the gate,
 // the verifier or the integrity rules; those are immutable to refinement.
 
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
 import type { PlaybookDelta } from "@bedrock/memory";
 import type { FinalState, RefineBrief } from "@bedrock/protocol";
@@ -59,5 +61,72 @@ export async function reflect(input: ReflectInput): Promise<PlaybookDelta[]> {
 			}));
 	} catch {
 		return [];
+	}
+}
+
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+const REFLECT_SKILL_PROMPT = `You extract at most ONE reusable project skill from a solved hard software/math task, to save in .agent/skills/<name>/SKILL.md.
+Only propose one when a non-obvious workflow, build/test command, proof tactic, or domain trap was uncovered. If trivial, return {"skill":null}.
+Answer with JSON only: {"skill":{"name":"kebab-case","description":"<=120 chars","body":"concrete Markdown instructions"}} or {"skill":null}.`;
+
+/**
+ * Optionally distills a solved mission into a project-local `.agent/skills/<name>/SKILL.md`
+ * when the project already maintains `.agent/` (or `force` is set). Returns the relative path if saved.
+ */
+export async function reflectSkill(input: {
+	ai: Ai;
+	workspace: string;
+	goal: string;
+	finalState: FinalState;
+	workerSummaries: string[];
+	briefs: RefineBrief[];
+	force?: boolean;
+}): Promise<string | undefined> {
+	if (input.finalState !== "passed") return undefined;
+	const hasLocalRepo =
+		existsSync(join(input.workspace, ".agent", "skills")) || existsSync(join(input.workspace, ".agent"));
+	if (!hasLocalRepo && !input.force) return undefined;
+	const context = [
+		`Task: ${input.goal}`,
+		input.workerSummaries.length ? `Reports:\n${input.workerSummaries.slice(-3).join("\n")}` : "",
+		input.briefs.length
+			? `Facts:\n${input.briefs
+					.flatMap((b) => b.useful)
+					.slice(-6)
+					.join("\n")}`
+			: "",
+	]
+		.filter(Boolean)
+		.join("\n\n");
+	try {
+		const answer = await input.ai.call("reflector", `${REFLECT_SKILL_PROMPT}\n\n${context}`, { maxTokens: 900 });
+		const start = answer.text.indexOf("{");
+		const end = answer.text.lastIndexOf("}");
+		if (start < 0 || end <= start) return undefined;
+		const parsed = JSON.parse(answer.text.slice(start, end + 1)) as {
+			skill?: { name?: unknown; description?: unknown; body?: unknown } | null;
+		};
+		const s = parsed.skill;
+		if (!s || typeof s.name !== "string" || typeof s.description !== "string" || typeof s.body !== "string") {
+			return undefined;
+		}
+		const name = s.name.trim();
+		if (!SKILL_NAME.test(name) || name.length > 64) return undefined;
+		const description = s.description
+			.replace(/[\p{Cc}\p{Cf}\r\n]/gu, " ")
+			.trim()
+			.slice(0, 160);
+		const body = s.body.trim();
+		if (!description || body.length < 20) return undefined;
+		const rel = join(".agent", "skills", name, "SKILL.md");
+		const dest = join(input.workspace, rel);
+		const markdown = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}\n`;
+		if (Buffer.byteLength(markdown, "utf8") > 24 * 1024) return undefined;
+		mkdirSync(dirname(dest), { recursive: true });
+		writeFileSync(dest, markdown, "utf8");
+		return rel;
+	} catch {
+		return undefined;
 	}
 }

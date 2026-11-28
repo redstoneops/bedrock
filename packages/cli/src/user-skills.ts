@@ -3,6 +3,7 @@
 import {
 	closeSync,
 	constants,
+	existsSync,
 	fstatSync,
 	lstatSync,
 	mkdirSync,
@@ -26,8 +27,48 @@ export interface UserSkill {
 	content: string;
 }
 
+export interface ListedSkill {
+	name: string;
+	description: string;
+	valid: boolean;
+	source: "project" | "user";
+	path: string;
+}
+
 export function skillsDirectory(): string {
 	return join(dirname(defaultAuthPath()), "skills");
+}
+
+/** Project-local skills repository under `<workspace>/.agent/skills`. */
+export function localSkillsDirectory(workspace: string): string {
+	return join(workspace, ".agent", "skills");
+}
+
+/** Chooses `.agent/skills` when `--local` is passed or the project already uses `.agent/`, else user global skills. */
+export function resolveInstallDirectory(workspace: string, options: { local?: boolean } = {}): string {
+	if (options.local || existsSync(localSkillsDirectory(workspace)) || existsSync(join(workspace, ".agent"))) {
+		return localSkillsDirectory(workspace);
+	}
+	return skillsDirectory();
+}
+
+function discoveryRoots(
+	workspace?: string,
+	userRoot = skillsDirectory(),
+): Array<{ root: string; source: "project" | "user" }> {
+	if (!workspace) return [{ root: userRoot, source: "user" }];
+	const roots: Array<{ root: string; source: "project" | "user" }> = [
+		{ root: localSkillsDirectory(workspace), source: "project" },
+		{ root: join(workspace, ".agents", "skills"), source: "project" },
+		{ root: userRoot, source: "user" },
+	];
+	const seen = new Set<string>();
+	return roots.filter((entry) => {
+		const resolved = resolve(entry.root);
+		if (seen.has(resolved)) return false;
+		seen.add(resolved);
+		return true;
+	});
 }
 
 function validateName(name: string): void {
@@ -121,17 +162,57 @@ export function listSkills(root = skillsDirectory()): { name: string; descriptio
 	return skills;
 }
 
-export function skillContext(names: readonly string[], root = skillsDirectory()): string {
+/** Lists skills across `<workspace>/.agent/skills`, `.agents/skills`, and global `~/.bedrock/skills`. Project overrides user. */
+export function listAllSkills(workspace?: string, userRoot = skillsDirectory()): ListedSkill[] {
+	const byName = new Map<string, ListedSkill>();
+	for (const { root, source } of discoveryRoots(workspace, userRoot)) {
+		try {
+			for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+				if (!entry.isDirectory() || !SKILL_NAME.test(entry.name) || byName.has(entry.name)) continue;
+				const skillPath = join(root, entry.name, "SKILL.md");
+				try {
+					const skill = installedSkill(entry.name, root);
+					byName.set(entry.name, {
+						name: skill.name,
+						description: skill.description,
+						valid: true,
+						source,
+						path: skill.path,
+					});
+				} catch {
+					byName.set(entry.name, {
+						name: entry.name,
+						description: "invalid or unreadable",
+						valid: false,
+						source,
+						path: skillPath,
+					});
+				}
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+	return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function skillContext(names: readonly string[], root = skillsDirectory(), workspace?: string): string {
 	const selected = [...new Set(names)];
 	if (selected.length > 3) throw new Error("select at most three skills");
 	if (!selected.length) return "";
+	const roots = discoveryRoots(workspace, root);
 	const documents = selected.map((name) => {
-		try {
-			return installedSkill(name, root);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			throw new Error(`skill "${name}" is not installed; use bedrock skills add <path>`);
+		let lastError: unknown;
+		for (const candidate of roots) {
+			try {
+				return installedSkill(name, candidate.root);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				lastError = error;
+			}
 		}
+		if (lastError && (lastError as NodeJS.ErrnoException).code !== "ENOENT") throw lastError;
+		throw new Error(`skill "${name}" is not installed; use bedrock skills add <path>`);
 	});
 	return [
 		"## User-selected skill guidance",

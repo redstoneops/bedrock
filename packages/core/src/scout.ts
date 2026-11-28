@@ -214,6 +214,10 @@ export function scout(options: ScoutOptions): ScoutReport {
 		notes.push(`primary language: ${languages[0].name} (${languages[0].files} files)`);
 	if (!commands.test) notes.push("no test command detected; the gate will need a --gate command");
 	if (contextFiles.length > 0) notes.push(`context files present: ${contextFiles.join(", ")}`);
+	const projectSkills = discoverProjectSkills(workspace);
+	for (const skill of projectSkills) {
+		notes.push(`project skill ${skill.name} (${skill.path}): ${skill.description || "no description"}`);
+	}
 	const head = git(workspace, ["log", "-1", "--pretty=%s"]);
 	if (head) notes.push(`HEAD: ${head}`);
 
@@ -229,6 +233,42 @@ export function scout(options: ScoutOptions): ScoutReport {
 		notes,
 		services: probeEnvironment(),
 	};
+}
+
+/** Discovers project-local SKILL.md files under `.agent/skills/` and `.agents/skills/`. */
+export function discoverProjectSkills(workspace: string): Array<{ name: string; description: string; path: string }> {
+	const found: Array<{ name: string; description: string; path: string }> = [];
+	const seen = new Set<string>();
+	for (const relRoot of [".agent/skills", ".agents/skills"]) {
+		const root = join(workspace, relRoot);
+		if (!existsSync(root)) continue;
+		let entries: Array<{ name: string; isDirectory: () => boolean }>;
+		try {
+			entries = readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			if (!entry.isDirectory() || seen.has(entry.name)) continue;
+			const skillFile = join(root, entry.name, "SKILL.md");
+			if (!existsSync(skillFile)) continue;
+			try {
+				const raw = readFileSync(skillFile, "utf8").slice(0, 2048);
+				const match = /^description:\s*(.+)$/m.exec(raw);
+				const desc = match
+					? match[1]
+							.trim()
+							.replace(/^["']|["']$/g, "")
+							.slice(0, 140)
+					: "";
+				seen.add(entry.name);
+				found.push({ name: entry.name, description: desc, path: `${relRoot}/${entry.name}/SKILL.md` });
+			} catch {
+				// Unreadable skill file is skipped cleanly.
+			}
+		}
+	}
+	return found;
 }
 
 /** Reads the context files (AGENTS.md and friends) so the system prompt can include them. */

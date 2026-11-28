@@ -31,7 +31,7 @@ export interface QuickSessionOptions {
 	artifacts: ArtifactStore;
 	onEvent: (event: BedrockEvent) => void;
 	sessionId?: Id<"session">;
-	initialMessages?: AgentMessage[];
+	initialMessages?: ReadonlyArray<{ role: string }>;
 	ask?: ToolContext["ask"];
 	onPermission?: ToolContext["onPermission"];
 	requestNetwork?: ToolContext["requestNetwork"];
@@ -72,7 +72,7 @@ export class QuickSession {
 				model: resolved.model,
 				thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
 				tools,
-				...(options.initialMessages?.length ? { messages: options.initialMessages } : {}),
+				...(options.initialMessages?.length ? { messages: options.initialMessages as AgentMessage[] } : {}),
 			},
 			streamFn: options.ai.models.streamSimple.bind(options.ai.models),
 		});

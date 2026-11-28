@@ -19,7 +19,7 @@ mission_start
  │                   BudgetPolicy.decide → stop | ask_human | widen | escalate | refine | branch
  ├─ apply            the winner's diff onto the user's tree (3-way fallback, conflicts reported)
  ├─ cleanup          worktrees removed; the best failed candidate's branch is kept for inspection
- ├─ reflect          optional playbook lessons (add-only, scoped to the repo)
+ ├─ reflect          optional playbook lessons + project skills distilled into `.agent/skills/`
  └─ proof            proof.md + proof.json, mission_finish
 ```
 
@@ -27,8 +27,8 @@ mission_start
 
 `packages/core/src/worker.ts` wraps one pi `Agent`:
 
-- Tools: read, write, the configured edit format (hashline by default), artifact, grep, find, ls, bash, todo,
-  ask, ledger, finish, plus `checks` (visible gate, recorded as evidence) and `python` (kernel) when enabled.
+- Tools: read, outline, write, the configured edit format (hashline by default), compute, save_skill, artifact, grep, find, ls, bash, todo,
+  ask, ledger, finish, plus `checks` (visible gate, recorded as evidence) and `python` (persistent kernel; auto-enabled in `--hours`/`--relentless` when `python3` is reachable).
 - Live stats after every turn: turns, tool calls, sliding-window repeated-action ratio, turns since progress (an edit, a
   check run or a new ledger fact), failed calls, advisor blockers.
 - `StuckDetector` (`core/stuck-detector.ts`) monitors a sliding window for exact repeats, normalized repeated errors,

@@ -5,18 +5,21 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | Tool | File | Notes |
 | --- | --- | --- |
 | `read` | `files.ts` | numbered lines under a `¶path#TAG` header; windows via offset/limit; tag covers the whole file |
+| `outline` | `outline.ts` | structural symbol and line-range outline across TypeScript/JS/Python/Rust/Go/Markdown |
 | `write` | `files.ts` | new files need no tag; replacing a file requires its current tag |
-| `edit` | `files.ts`, `hashline.ts` | hashline patches (`PUT`, `CUT`, `INS.PRE/POST`) against original line numbers; stale tag rejects the whole patch |
+| `edit` | `files.ts`, `hashline.ts` | hashline patches (`PUT`, `CUT`, `INS.PRE/POST`) against original line numbers; recovers missing top-level tag from inline `LINE#TAG` anchors |
 | `str_replace` | `patch.ts` | one exact, unique occurrence |
 | `apply_patch` | `patch.ts` | Codex grammar; exact, then trailing-whitespace, then whitespace-insensitive hunk matching |
+| `compute` | `compute.ts` | isolated Node `vm` evaluator for exact math, BigInt, combinatorics, and quick algorithm checks (`Math`, JSON helpers, bounded runtime) |
+| `save_skill` | `skill-tool.ts` | writes validated kebab-case `SKILL.md` into `<workspace>/.agent/skills/<name>/SKILL.md` (or `~/.bedrock/skills/` when global) |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
 | `grep` / `find` / `ls` | `search.ts` | ripgrep when installed, built-in walker otherwise; skip build dirs |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, truncates with an artifact handle |
 | `todo` / `ask` | `todo.ts` | checklist; human question (in autonomous runs the answer is "no human available") |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |
-| `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 8 per run, no nesting |
-| `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true` or `--kernel`) |
+| `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 16 per run (max 60 turns), no nesting |
+| `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true`, `--kernel`, or auto in `--hours`/`--relentless` when `python3` exists) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
 

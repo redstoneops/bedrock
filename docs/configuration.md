@@ -66,17 +66,24 @@ Keys and tokens live in `~/.bedrock/auth.json` (owner-only, not encrypted). Keep
 outside the project. Only run trusted code when shell or verification commands run without OS
 isolation. See [ADR-0009](adr/0009-local-provider-credentials.md).
 
-## User skills
+## User and project skills
 
-`bedrock skills add <path>` or `/skills add <path>` copies a Markdown file (or a directory's
-`SKILL.md`) into `~/.bedrock/skills/<name>/SKILL.md`. Optional YAML frontmatter supplies `name`
-and `description`. The name must be lowercase kebab-case; files are limited to 24 KiB. Installation
-neither copies companion scripts nor executes anything. Inspect a skill before adding it.
+Project-local skills live in `<workspace>/.agent/skills/<name>/SKILL.md` (with `.agents/skills/` as a
+fallback discovery root). Global user skills live in `~/.bedrock/skills/<name>/SKILL.md`.
+When resolving a skill by name (`--skill <name>` or `/skill`), Bedrock checks `.agent/skills/` first,
+then `.agents/skills/`, then `~/.bedrock/skills/`.
 
-Skills are inactive by default. Use `/skill` to select one for the current TUI session, or pass up
-to three `--skill <name>` flags to `run` or `quick`. Selected skill text is sent with the next model
-session or mission as guidance; it does not change tools, permissions or verification. See
-[ADR-0010](adr/0010-opt-in-local-skills.md).
+`bedrock skills add [--local] <path>` or `/skills add [--local] <path>` copies a Markdown file (or a
+directory's `SKILL.md`) into `.agent/skills/<name>/SKILL.md` (when `--local` is passed or `.agent/`
+already exists in the workspace) or `~/.bedrock/skills/<name>/SKILL.md`. Optional YAML frontmatter
+supplies `name` and `description`. Names must be lowercase kebab-case; files are limited to 24 KiB.
+Installation neither copies companion scripts nor executes anything. Inspect a skill before adding it.
+
+During missions, `scout` automatically surfaces `.agent/skills/` summaries in worker briefs, agents
+can record reusable workflows with `save_skill`, and `reflectSkill` can distill passed missions into
+`.agent/skills/<name>/SKILL.md` when `.agent/` is present. Explicitly selected skills (`/skill` or up
+to three `--skill <name>` flags) send their full body as guidance without changing tools, permissions,
+or verification. See [ADR-0010](adr/0010-opt-in-local-skills.md).
 
 ## Environment
 

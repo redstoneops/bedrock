@@ -26,7 +26,15 @@ import { createId } from "@bedrock/protocol";
 
 export type GlobalSessionKind = "quick" | "mission";
 
-export type GlobalSessionStatus = "active" | "finished" | "passed" | "failed" | "partial" | "unverified" | "cancelled";
+export type GlobalSessionStatus =
+	| "active"
+	| "finished"
+	| "passed"
+	| "failed"
+	| "partial"
+	| "unverified"
+	| "exhausted"
+	| "cancelled";
 
 export interface GlobalSessionMeta {
 	sessionId: string;

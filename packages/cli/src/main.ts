@@ -24,16 +24,28 @@ import {
 	runSuite,
 	saveRun,
 } from "@bedrock/lab";
-import { defaultPlaybookPath, Playbook } from "@bedrock/memory";
+import {
+	defaultPlaybookPath,
+	forkGlobalSession,
+	formatSessionAge,
+	type GlobalSessionMeta,
+	type GlobalSessionStatus,
+	listAllGlobalSessions,
+	listProjectSessions,
+	loadGlobalSession,
+	Playbook,
+	saveGlobalSession,
+} from "@bedrock/memory";
 import type {
 	BedrockConfig,
 	BedrockEvent,
+	Id,
 	Mission,
 	PermissionDecision,
 	PermissionRequest,
 	Role,
 } from "@bedrock/protocol";
-import { shortId } from "@bedrock/protocol";
+import { createId, shortId } from "@bedrock/protocol";
 import { validateWebHost } from "@bedrock/sandbox";
 import { MissionApp } from "@bedrock/tui";
 import { btwCommand } from "./btw.ts";
@@ -51,6 +63,7 @@ import {
 } from "./runtime.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
+import { collectTranscriptExcerpt, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
 import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
 
@@ -72,7 +85,8 @@ Usage:
   bedrock login [provider] [oauth|api-key]  sign in via OAuth or save an API key
   bedrock logout <provider>                remove saved credentials
   bedrock skills [list|add [--local] <path>] manage project (.agent/skills) and user skills
-  bedrock sessions                         list recorded sessions and which were interrupted
+  bedrock sessions [--all]                 list sessions saved in ~/.sessions (and interrupted runs)
+  bedrock fork [session-id]                fork a saved session for this project into a new branch
   bedrock proof [mission-id]               print the latest (or a given) proof of work
   bedrock lab run [suite.json] [--attempts k] [--tags a,b]
                                            run a benchmark suite with an independent holdout evaluator
@@ -93,7 +107,7 @@ Options:
                        --no-sandbox and never ask: every command, write, network and web call is allowed
   --hours <n>          long-horizon mode: keep trying new rounds for up to n hours (and --max-usd)
   --relentless         never-give-up autonomous mode: no human prompts, cross-model rotation, max persistence
-  --resume             resume evolutionary archive and milestones from the last checkpoint
+  --resume             list & resume saved sessions from ~/.sessions for this directory (or mission checkpoint)
   --max-usd <n>        budget in dollars
   --max-attempts <n>   total workers across all rounds (default 3)
   --parallel <n>       maximum parallel workers per round (default from config, 4)
@@ -139,6 +153,7 @@ function parseCli(): Cli {
 			relentless: { type: "boolean" },
 			resume: { type: "boolean" },
 			local: { type: "boolean" },
+			all: { type: "boolean" },
 			role: { type: "string" },
 			"max-usd": { type: "string" },
 			"max-attempts": { type: "string" },
@@ -334,7 +349,9 @@ async function main(): Promise<number> {
 			return 0;
 		}
 		case "sessions":
-			return sessionsMode(config);
+			return sessionsMode(cli, config, workspace);
+		case "fork":
+			return forkMode(cli, workspace);
 		case "proof":
 			return proofMode(cli, config);
 		case "lab":
@@ -378,6 +395,9 @@ interface MissionHooks {
 	/** Called with the running cost before each event is emitted. */
 	onCost?: (usd: number) => void;
 	workerGuidance?: string;
+	sessionId?: Id<"session">;
+	parentSessionId?: string;
+	onSessionSaved?: (meta: GlobalSessionMeta) => void;
 }
 
 function workerSelection(cli: Cli, config: BedrockConfig, workspace: string) {
@@ -406,6 +426,44 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			at: new Date().toISOString(),
 		});
 	const playbook = config.memory.playbook ? new Playbook({ path: defaultPlaybookPath(config.stateDir) }) : undefined;
+	const sessionId = hooks.sessionId ?? runtime.sessionId;
+	const startedAt = new Date().toISOString();
+	const transcript: string[] = [`you: ${goal}`];
+	let modelRef: string | undefined;
+	const pushTranscript = (event: BedrockEvent) => {
+		if (event.type === "notice") transcript.push(event.text);
+		else if (event.type === "mission_phase") transcript.push(`[${event.phase}]`);
+		else if (event.type === "budget_decision")
+			transcript.push(`budget: ${event.decision.action} (${event.decision.reason})`);
+		else if (event.type === "mission_finish") transcript.push(`== ${event.finalState.toUpperCase()} ==`);
+		if (transcript.length > 80) transcript.splice(0, transcript.length - 80);
+	};
+	const saveMissionSession = (status: GlobalSessionStatus, turns: number, costUsd: number) => {
+		try {
+			const payload = saveGlobalSession({
+				meta: {
+					sessionId,
+					kind: "mission",
+					workspace,
+					title: goal,
+					createdAt: startedAt,
+					updatedAt: new Date().toISOString(),
+					model: modelRef,
+					turns,
+					costUsd,
+					status,
+					parentSessionId: hooks.parentSessionId,
+					missionId: runtime.missionId,
+					stateDir: config.stateDir,
+				},
+				transcript,
+				lastGoal: goal,
+			});
+			hooks.onSessionSaved?.(payload.meta);
+		} catch {
+			// Session index write failure must not abort a mission.
+		}
+	};
 	try {
 		await prepareAi(runtime.ai, runtime.scripted, (text) =>
 			hooks.emit({
@@ -417,43 +475,57 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			}),
 		);
 		const worker = runtime.ai.resolve("worker").model;
-		hooks.onModel?.(`${worker.provider}/${worker.id}`);
-		return await runMission({
-			mission: newMission(runtime, config, workspace, goal, list(cli.values.gate)),
-			ai: runtime.ai,
-			sandbox: runtime.sandbox,
-			artifacts: runtime.artifacts,
-			ledger: runtime.ledger,
-			eventLog: runtime.eventLog,
-			onEvent: (event) => {
-				hooks.onCost?.(runtime.ai.cost.usd);
-				hooks.emit(event);
-			},
-			controller: hooks.controller,
-			ask: cli.relentless ? undefined : hooks.ask,
-			onPermission: hooks.onPermission,
-			requestNetwork: hooks.requestNetwork,
-			approveGate: cli.relentless
-				? async (gate) => ({ ...gate, approved: true, approvedBy: "policy" })
-				: hooks.approveGate,
-			stateDir: config.stateDir,
-			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon || cli.relentless ? 1000 : 6),
-			maxParallel: config.loop.maxParallelWorkers,
-			turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
-			modelPlanning: !runtime.scripted,
-			workerGuidance: hooks.workerGuidance,
-			longHorizon: cli.longHorizon,
-			relentless: cli.relentless,
-			resume: cli.values.resume === true,
-			advisor: config.loop.advisor && !runtime.scripted,
-			redTeam: config.loop.redTeam && !runtime.scripted,
-			reflect: config.memory.playbook && !runtime.scripted,
-			playbook,
-			kernel: config.loop.kernel,
-			isolation: config.isolation === "worktree" ? "worktree" : "inplace",
-			edits: [config.edits.default],
-			web: cli.web,
-		});
+		modelRef = `${worker.provider}/${worker.id}`;
+		hooks.onModel?.(modelRef);
+		saveMissionSession("active", 0, 0);
+		let status: GlobalSessionStatus = "failed";
+		let turns = 0;
+		let costUsd = 0;
+		try {
+			const outcome = await runMission({
+				mission: newMission(runtime, config, workspace, goal, list(cli.values.gate)),
+				ai: runtime.ai,
+				sandbox: runtime.sandbox,
+				artifacts: runtime.artifacts,
+				ledger: runtime.ledger,
+				eventLog: runtime.eventLog,
+				onEvent: (event) => {
+					pushTranscript(event);
+					hooks.onCost?.(runtime.ai.cost.usd);
+					hooks.emit(event);
+				},
+				controller: hooks.controller,
+				ask: cli.relentless ? undefined : hooks.ask,
+				onPermission: hooks.onPermission,
+				requestNetwork: hooks.requestNetwork,
+				approveGate: cli.relentless
+					? async (gate) => ({ ...gate, approved: true, approvedBy: "policy" })
+					: hooks.approveGate,
+				stateDir: config.stateDir,
+				maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon || cli.relentless ? 1000 : 6),
+				maxParallel: config.loop.maxParallelWorkers,
+				turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
+				modelPlanning: !runtime.scripted,
+				workerGuidance: hooks.workerGuidance,
+				longHorizon: cli.longHorizon,
+				relentless: cli.relentless,
+				resume: cli.values.resume === true,
+				advisor: config.loop.advisor && !runtime.scripted,
+				redTeam: config.loop.redTeam && !runtime.scripted,
+				reflect: config.memory.playbook && !runtime.scripted,
+				playbook,
+				kernel: config.loop.kernel,
+				isolation: config.isolation === "worktree" ? "worktree" : "inplace",
+				edits: [config.edits.default],
+				web: cli.web,
+			});
+			status = outcome.finalState;
+			turns = outcome.turns;
+			costUsd = outcome.proof.cost.usd;
+			return outcome;
+		} finally {
+			saveMissionSession(status, turns, runtime.ai.cost.usd || costUsd);
+		}
 	} finally {
 		runtime.close();
 	}
@@ -499,6 +571,9 @@ async function missionMode(
 	// Mission Control.
 	let controller: MissionController | undefined;
 	let lastProof: string | undefined;
+	let activeSession: GlobalSessionMeta | undefined;
+	let activeParentId: string | undefined;
+	let switchToQuickSessionId: string | undefined;
 	let finished: (code: number) => void = () => {};
 	const done = new Promise<number>((resolve) => {
 		finished = resolve;
@@ -551,11 +626,49 @@ async function missionMode(
 			if (btwCommand(app, command, args, sideAi)) return true;
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
+			if (sessions.command(command, args)) return true;
 			return missionCommand(app, command, args, { workspace, proof: lastProof, start: (text) => void start(text) });
 		},
 	});
 	const account = tuiAccount(app, models, workerSelection(cli, config, workspace));
 	const skills = tuiSkills(app, workspace, list(cli.values.skill) ?? []);
+	const sessions = tuiSessions({
+		app,
+		workspace,
+		current: () =>
+			activeSession
+				? {
+						sessionId: activeSession.sessionId,
+						save: () => {
+							if (!activeSession) return undefined;
+							const saved = saveGlobalSession({
+								meta: { ...activeSession, updatedAt: new Date().toISOString() },
+								transcript: collectTranscriptExcerpt(app),
+								lastGoal: app.view.goal ?? activeSession.title,
+							});
+							activeSession = saved.meta;
+							return saved.meta;
+						},
+					}
+				: undefined,
+		onRestore: (payload, source) => {
+			if (payload.meta.kind === "quick") {
+				switchToQuickSessionId = payload.meta.sessionId;
+				finished(0);
+				return;
+			}
+			activeSession = payload.meta;
+			activeParentId = payload.meta.parentSessionId ?? payload.meta.sessionId;
+			cli.values.resume = true;
+			replaySessionTranscript(app, payload);
+			const nextGoal = payload.lastGoal ?? payload.meta.title;
+			app.view.goal = nextGoal;
+			if (source === "resume" && nextGoal && payload.meta.status !== "passed") {
+				app.editor.setText(nextGoal);
+				app.note("Press Enter to resume this mission, /fork to branch, or edit the goal.");
+			}
+		},
+	});
 	const start = async (missionGoal: string) => {
 		controller = new MissionController();
 		app.setBusy(true, `working on: ${missionGoal}`);
@@ -564,6 +677,11 @@ async function missionMode(
 			const result = await executeMission(cli, config, workspace, missionGoal, {
 				controller,
 				workerGuidance: skills.context(),
+				sessionId: activeSession?.sessionId as Id<"session"> | undefined,
+				parentSessionId: activeParentId,
+				onSessionSaved: (meta) => {
+					activeSession = meta;
+				},
 				onCost: (usd) => app.setCost(usd, config.budget.usd),
 				onModel: (model) => {
 					app.view.model = model;
@@ -587,12 +705,19 @@ async function missionMode(
 	app.start();
 	announceAccess(app, cli, config);
 	if (goal) void start(goal);
+	else if (cli.values.resume === true) void sessions.pickAndResume();
 	const code = await done;
 	app.stop();
+	if (switchToQuickSessionId) return quickMode(cli, config, workspace, switchToQuickSessionId);
 	return code;
 }
 
-async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Promise<number> {
+async function quickMode(
+	cli: Cli,
+	config: BedrockConfig,
+	workspace: string,
+	initialResumeId?: string,
+): Promise<number> {
 	const prompt = [cli.positionals.join(" "), str(cli.values.goal) ?? ""].join(" ").trim();
 	const models = providerModels();
 	const runtime = createRuntime({ config, workspace, autonomous: !wantsTui(cli), models });
@@ -604,6 +729,10 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 			}
 			const emit = cli.values.json ? jsonEmitter() : proseEmitter();
 			await prepareAi(runtime.ai, runtime.scripted, (text) => process.stderr.write(`${text}\n`));
+			const startedAt = new Date().toISOString();
+			const resumed =
+				cli.values.resume === true ? listProjectSessions(workspace).find((s) => s.kind === "quick") : undefined;
+			const resumedPayload = resumed ? loadGlobalSession(workspace, resumed.sessionId) : undefined;
 			const session = new QuickSession({
 				ai: runtime.ai,
 				workspace,
@@ -611,10 +740,30 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				artifacts: runtime.artifacts,
 				edits: [config.edits.default],
 				web: cli.web,
+				sessionId: (resumedPayload?.meta.sessionId as Id<"session"> | undefined) ?? runtime.sessionId,
+				initialMessages: resumedPayload?.messages,
 				onEvent: emit,
 				systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
 			});
 			await session.send(prompt);
+			const model = runtime.ai.resolve("worker").model;
+			saveGlobalSession({
+				meta: {
+					sessionId: session.sessionId,
+					kind: "quick",
+					workspace,
+					title: resumedPayload?.meta.title ?? prompt,
+					createdAt: resumedPayload?.meta.createdAt ?? startedAt,
+					updatedAt: new Date().toISOString(),
+					model: `${model.provider}/${model.id}`,
+					turns: (resumedPayload?.meta.turns ?? 0) + 1,
+					costUsd: runtime.ai.cost.usd,
+					status: "finished",
+					parentSessionId: resumedPayload?.meta.parentSessionId,
+				},
+				messages: session.exportMessages() as unknown as Record<string, unknown>[],
+				transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
+			});
 			process.stdout.write("\n");
 			return 0;
 		}
@@ -625,6 +774,35 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 		let session: QuickSession | undefined;
 		let lastGuidance = "";
 		let turnGeneration = 0;
+		let activeSessionId: string = initialResumeId ?? runtime.sessionId;
+		let activeTitle = "";
+		let activeParentId: string | undefined;
+		let createdAt = new Date().toISOString();
+		let turns = 0;
+		const persistQuick = (status: GlobalSessionStatus = "active"): GlobalSessionMeta | undefined => {
+			if (!session && turns === 0) return undefined;
+			try {
+				return saveGlobalSession({
+					meta: {
+						sessionId: activeSessionId,
+						kind: "quick",
+						workspace,
+						title: activeTitle || "quick chat",
+						createdAt,
+						updatedAt: new Date().toISOString(),
+						model: app.view.model,
+						turns,
+						costUsd: runtime.ai.cost.usd,
+						status,
+						parentSessionId: activeParentId,
+					},
+					messages: (session?.exportMessages() ?? []) as unknown as Record<string, unknown>[],
+					transcript: collectTranscriptExcerpt(app),
+				}).meta;
+			} catch {
+				return undefined;
+			}
+		};
 		const app: MissionApp = new MissionApp({
 			layout: "chat",
 			history: loadHistory(),
@@ -641,6 +819,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				account.cancel();
 				turnGeneration += 1;
 				session?.abort();
+				persistQuick("finished");
 				finished();
 			},
 			onCommand: (command, args) =>
@@ -651,11 +830,16 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				}) ||
 				account.command(command, args) ||
 				skills.command(command, args) ||
+				sessions.command(command, args) ||
 				missionCommand(app, command, args, { workspace }),
 		});
 		const account = tuiAccount(app, providerModels(), workerSelection(cli, config, workspace));
 		const skills = tuiSkills(app, workspace, list(cli.values.skill) ?? []);
-		const newSession = (guidance: string) =>
+		const newSession = (
+			guidance: string,
+			sessionId: Id<"session"> = activeSessionId as Id<"session">,
+			initialMessages?: ReadonlyArray<Record<string, unknown> & { role: string }>,
+		) =>
 			new QuickSession({
 				ai: runtime.ai,
 				workspace,
@@ -663,6 +847,8 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				artifacts: runtime.artifacts,
 				edits: [config.edits.default],
 				web: cli.web,
+				sessionId,
+				initialMessages,
 				systemPrompt: quickPrompt(guidance),
 				onEvent: (event) => {
 					app.setCost(runtime.ai.cost.usd);
@@ -672,6 +858,49 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				requestNetwork: (command) => askNetwork(app, command),
 				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason),
 			});
+		const sessions = tuiSessions({
+			app,
+			workspace,
+			current: () =>
+				session || turns > 0 ? { sessionId: activeSessionId, save: () => persistQuick("active") } : undefined,
+			onRestore: (payload, source) => {
+				if (source === "fork" && session && payload.meta.parentSessionId === activeSessionId) {
+					session.rebindSession(payload.meta.sessionId as Id<"session">);
+					activeSessionId = payload.meta.sessionId;
+					activeParentId = payload.meta.parentSessionId;
+					activeTitle = payload.meta.title;
+					return;
+				}
+				activeSessionId = payload.meta.sessionId;
+				activeParentId = payload.meta.parentSessionId;
+				activeTitle = payload.meta.title;
+				createdAt = payload.meta.createdAt;
+				turns = payload.meta.turns;
+				const initialMessages =
+					payload.messages.length > 0
+						? payload.messages
+						: payload.transcript.length > 0
+							? [
+									{
+										role: "user",
+										content: `Restored context from session ${payload.meta.sessionId} (${payload.meta.title}):\n${payload.transcript.slice(-12).join("\n")}`,
+										timestamp: Date.now(),
+									},
+								]
+							: undefined;
+				const guidance = skills.context();
+				lastGuidance = guidance;
+				void prepareAi(runtime.ai, runtime.scripted)
+					.then(() => {
+						session = newSession(guidance, activeSessionId as Id<"session">, initialMessages);
+					})
+					.catch(() => {
+						// Model will initialize on next send with restored session state still active.
+						session = undefined;
+					});
+				replaySessionTranscript(app, payload);
+			},
+		});
 		const send = async (text: string) => {
 			if (app.view.busy) {
 				if (session?.busy) await session.send(text);
@@ -686,16 +915,29 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				app.view.model = `${model.provider}/${model.id}`;
 				const guidance = skills.context();
 				const previous = session?.agent.state.model;
+				let carryMessages: ReadonlyArray<Record<string, unknown> & { role: string }> | undefined;
 				if (previous && (previous.provider !== model.provider || previous.id !== model.id)) {
 					app.note(`Starting a fresh chat for ${model.provider}/${model.id}; previous messages won't be sent.`);
+					activeSessionId = createId("session");
+					activeParentId = undefined;
+					activeTitle = text;
+					createdAt = new Date().toISOString();
+					turns = 0;
 					session = undefined;
 				} else if (session && guidance !== lastGuidance) {
-					app.note("Starting a fresh chat to apply the changed skill selection.");
+					app.note("Applying updated skill selection to conversation.");
+					carryMessages = session.exportMessages() as unknown as Array<Record<string, unknown> & { role: string }>;
 					session = undefined;
+				} else if (!session && turns > 0) {
+					const stored = loadGlobalSession(workspace, activeSessionId);
+					carryMessages = stored?.messages;
 				}
-				session ??= newSession(guidance);
+				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages);
 				lastGuidance = guidance;
+				if (!activeTitle) activeTitle = text;
 				await session.send(text);
+				turns += 1;
+				persistQuick("active");
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {
@@ -708,6 +950,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 		announceAccess(app, cli, config);
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);
 		if (prompt.length > 0) app.editor.onSubmit?.(prompt);
+		else if (initialResumeId || cli.values.resume === true) void sessions.pickAndResume(initialResumeId);
 		await done;
 		app.stop();
 		return 0;
@@ -818,18 +1061,41 @@ async function modelsMode(cli: Cli): Promise<number> {
 	return 0;
 }
 
-function sessionsMode(config: BedrockConfig): number {
-	const sessions = recoverSessions(config.stateDir);
-	if (sessions.length === 0) {
+function sessionsMode(cli: Cli, config: BedrockConfig, workspace: string): number {
+	const global = cli.values.all === true ? listAllGlobalSessions() : listProjectSessions(workspace);
+	const daemon = recoverSessions(config.stateDir);
+	if (global.length === 0 && daemon.length === 0) {
 		process.stdout.write("no recorded sessions\n");
 		return 0;
 	}
-	for (const session of sessions) {
-		const state = session.interrupted ? "INTERRUPTED" : "finished";
+	for (const s of global) {
+		const forkTag = s.parentSessionId ? ` fork:${s.parentSessionId.slice(0, 10)}` : "";
 		process.stdout.write(
-			`${session.sessionId}  ${state.padEnd(11)}  ${String(session.events).padStart(5)} events  last phase: ${session.lastPhase ?? "-"}\n`,
+			`${s.sessionId}  ${s.kind.padEnd(7)}  ${s.status.padEnd(10)}  ${`${s.turns}t`.padStart(4)}  ${formatSessionAge(s.updatedAt).padEnd(8)}  ${s.title}${forkTag}\n`,
 		);
 	}
+	for (const session of daemon) {
+		const state = session.interrupted ? "INTERRUPTED" : "finished";
+		process.stdout.write(
+			`${session.sessionId}  daemon   ${state.padEnd(10)}  ${String(session.events).padStart(4)}e  last phase: ${session.lastPhase ?? "-"}\n`,
+		);
+	}
+	return 0;
+}
+
+function forkMode(cli: Cli, workspace: string): number {
+	const target = cli.positionals[0] ?? listProjectSessions(workspace)[0]?.sessionId;
+	if (!target) {
+		process.stderr.write("no sessions found in ~/.sessions for this directory\n");
+		return 1;
+	}
+	const title = str(cli.values.goal);
+	const forked = forkGlobalSession(workspace, target, { title });
+	if (!forked) {
+		process.stderr.write(`session not found: ${target}\n`);
+		return 1;
+	}
+	process.stdout.write(`forked ${forked.meta.sessionId} from ${forked.meta.parentSessionId}\n`);
 	return 0;
 }
 

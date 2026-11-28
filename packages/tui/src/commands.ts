@@ -6,6 +6,12 @@ export const SLASH_COMMANDS = [
 	{ name: "btw", description: "Ask about the current work without interrupting it", argumentHint: "<question>" },
 	{ name: "plan", description: "Inspect the current strategy, or preview a goal", argumentHint: "[goal]" },
 	{ name: "status", description: "Show the current session status" },
+	{ name: "resume", description: "Resume a saved session for this project directory", argumentHint: "[session-id]" },
+	{
+		name: "fork",
+		description: "Fork the current or a saved session into a new branch",
+		argumentHint: "[title|session-id]",
+	},
 	{ name: "cost", description: "Show estimated spend and budget" },
 	{ name: "agents", description: "Toggle the agent hub (Ctrl+K)" },
 	{ name: "ledger", description: "Toggle the ledger pane (Ctrl+L)" },

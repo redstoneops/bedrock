@@ -9,15 +9,17 @@ import type { ArtifactStore } from "@bedrock/context";
 import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { forwardWorkerEvent } from "./mission.ts";
 import { createSubagentTool } from "./subagent.ts";
 import { toWorkerEvent } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
-	"You are Bedrock in quick mode: a careful coding agent working directly in the user's workspace.",
-	"Make the smallest change that solves the request. Read before you edit: reads return tagged lines and edit patches must carry the tag; a stale tag is rejected, so re-read and retry.",
+	"You are Bedrock in quick mode: a careful coding and mathematical reasoning agent working directly in the user's workspace.",
+	"Orient fast with `outline` before reading huge files. Make the smallest change that solves the request. Read before you edit: reads return tagged lines and edit patches must carry the tag; a stale tag is rejected, so re-read and retry.",
+	"Verify non-trivial arithmetic, combinatorics, recurrences, bigints, and edge cases with `compute` instead of mental math, and adversarially check boundary cases before claiming completion.",
 	"After changing code, run the command that proves it (tests, build, or the reproduction) and report its exit code. Never claim a command passed unless you ran it.",
+	"Check `.agent/skills/` when present for project workflows, and use `save_skill` if you discover a reusable non-obvious technique.",
 	"Research when knowledge is the bottleneck: web_search (arxiv, github, stackoverflow, wikipedia, npm) and web_fetch when they are available. Environment problems are yours to solve; a network failure in the shell makes the harness ask the human for access.",
 	"Keep answers short. When you are done, say what changed, what you ran, and anything you could not verify.",
 ].join("\n");
@@ -28,6 +30,8 @@ export interface QuickSessionOptions {
 	sandbox: Sandbox;
 	artifacts: ArtifactStore;
 	onEvent: (event: BedrockEvent) => void;
+	sessionId?: Id<"session">;
+	initialMessages?: AgentMessage[];
 	ask?: ToolContext["ask"];
 	onPermission?: ToolContext["onPermission"];
 	requestNetwork?: ToolContext["requestNetwork"];
@@ -41,11 +45,13 @@ export class QuickSession {
 	readonly agent: Agent;
 	readonly missionId: Id<"mission"> = createId("mission");
 	readonly workerId: Id<"worker"> = createId("worker");
+	sessionId: Id<"session">;
 	#args = new Map<string, unknown>();
 	#options: QuickSessionOptions;
 
 	constructor(options: QuickSessionOptions) {
 		this.#options = options;
+		this.sessionId = options.sessionId ?? createId("session");
 		const resolved = options.ai.resolve("worker");
 		const context: ToolContext = {
 			workspace: options.workspace,
@@ -66,9 +72,11 @@ export class QuickSession {
 				model: resolved.model,
 				thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
 				tools,
+				...(options.initialMessages?.length ? { messages: options.initialMessages } : {}),
 			},
 			streamFn: options.ai.models.streamSimple.bind(options.ai.models),
 		});
+		this.agent.sessionId = this.sessionId;
 		this.agent.subscribe((event) => {
 			if (event.type === "message_end" && event.message.role === "assistant")
 				options.ai.cost.add("worker", event.message.usage);
@@ -101,5 +109,16 @@ export class QuickSession {
 
 	abort(): void {
 		this.agent.abort();
+	}
+
+	/** Non-system messages from this session for lightweight persistence and forking. */
+	exportMessages(): AgentMessage[] {
+		return this.agent.state.messages.filter((message) => message.role !== "system");
+	}
+
+	/** Rebinds this conversation onto a forked session ID without losing context. */
+	rebindSession(nextSessionId: Id<"session">): void {
+		this.sessionId = nextSessionId;
+		this.agent.sessionId = nextSessionId;
 	}
 }

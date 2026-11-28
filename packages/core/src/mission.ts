@@ -111,6 +111,8 @@ export interface MissionOptions {
 	draftGate?: boolean;
 	/** Plan checkable milestones and continue each round from the furthest candidate (default with modelPlanning). */
 	milestones?: boolean;
+	/** Without checks, reject one change-free finish before this many turns (default 12; 0 disables). */
+	minEffortTurns?: number;
 	/** Reject a worker's `finish` while the visible gate fails (default true). */
 	guardFinish?: boolean;
 	/** Explicit user-supplied guidance, separate from gate and verification rules. */
@@ -241,6 +243,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				drafted.checks = [];
 			}
 		}
+		if (drafted.checks.length === 0 && drafted.error)
+			notice(`could not draft acceptance checks: ${drafted.error}`, "warning");
 		gate = withDraftedChecks(gate, drafted);
 		if (drafted.checks.length > 0)
 			notice(
@@ -510,6 +514,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					contextBudgetTokens: contextBudget,
 					edits: options.edits,
 					web: options.web,
+					minEffortTurns: options.minEffortTurns ?? 12,
 					verifyFinish:
 						options.guardFinish !== false && gate.checks.some((check) => check.visibility === "visible")
 							? async (signal) => {

@@ -284,3 +284,31 @@ describe("Sandbox.runAsync", () => {
 		expect(Object.values(params)).toContain(join(workspace, ".bedrock"));
 	});
 });
+
+describe("no-sandbox mode", () => {
+	it("never wraps commands in Seatbelt under the yolo preset", () => {
+		const sandbox = new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true });
+		expect(sandbox.backend).toBe("none");
+		expect(sandbox.wrap("echo hi").backend).toBe("none");
+		expect(sandbox.wrap("echo hi").file).toBe("/bin/bash");
+	});
+});
+
+describe("seatbelt network", () => {
+	it("grants network explicitly when the policy allows it", () => {
+		const { profile } = seatbeltProfile({ ...workspacePolicy(process.cwd()), network: "all" });
+		expect(profile).toContain("(allow network*)");
+		expect(profile).not.toContain("(deny network*)");
+	});
+
+	it.skipIf(process.platform !== "darwin")("resolves DNS inside Seatbelt only when network is on", () => {
+		const off = new Sandbox({ workspace: process.cwd(), preset: "standard", autonomous: true });
+		const on = new Sandbox({ workspace: process.cwd(), preset: "standard", autonomous: true, network: "all" });
+		if (off.backend !== "seatbelt") return;
+		const probe = `node -e "require('dns').lookup('github.com',(e)=>process.exit(e?3:0))"`;
+		expect(off.run(probe).exitCode).not.toBe(0);
+		const result = on.run(probe);
+		// Machines without connectivity still pass the profile assertion above.
+		if (result.exitCode !== 0) expect(result.stderr).not.toContain("Operation not permitted");
+	});
+});

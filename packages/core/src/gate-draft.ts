@@ -23,6 +23,8 @@ Answer with JSON only: {"checks":[{"name":"...","command":"...","why":"..."}],"n
 export interface DraftedGate {
 	checks: CommandCheck[];
 	note?: string;
+	/** Why nothing was drafted, for the notice a human sees. */
+	error?: string;
 }
 
 /** Asks the strategist role for acceptance checks. Returns none on any failure. */
@@ -42,11 +44,29 @@ export async function draftAcceptanceChecks(input: {
 	]
 		.filter(Boolean)
 		.join("\n\n");
-	try {
-		const answer = await input.ai.call("strategist", `${DRAFT_PROMPT}\n\n${context}`, { maxTokens: 2000 });
+	let lastError = "no answer";
+	// The strategist may be a model the account cannot use; the worker model is the fallback.
+	for (const role of ["strategist", "worker"] as const) {
+		const drafted = await draftWith(input, role, context).catch((error: Error) => ({
+			checks: [],
+			error: error.message,
+		}));
+		if (drafted.checks.length > 0) return drafted;
+		lastError = drafted.error ?? "the model proposed no usable checks";
+	}
+	return { checks: [], error: lastError };
+}
+
+async function draftWith(
+	input: { ai: Ai; signal?: AbortSignal },
+	role: "strategist" | "worker",
+	context: string,
+): Promise<DraftedGate> {
+	{
+		const answer = await input.ai.call(role, `${DRAFT_PROMPT}\n\n${context}`, { maxTokens: 2000 });
 		const start = answer.text.indexOf("{");
 		const end = answer.text.lastIndexOf("}");
-		if (start < 0 || end <= start) return { checks: [] };
+		if (start < 0 || end <= start) return { checks: [], error: "the answer had no JSON" };
 		const parsed = JSON.parse(answer.text.slice(start, end + 1)) as {
 			checks?: Array<{ name?: unknown; command?: unknown }>;
 			note?: unknown;
@@ -70,8 +90,6 @@ export async function draftAcceptanceChecks(input: {
 				}),
 			);
 		return { checks, note: typeof parsed.note === "string" ? parsed.note.slice(0, 500) : undefined };
-	} catch {
-		return { checks: [] };
 	}
 }
 

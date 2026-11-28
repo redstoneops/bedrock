@@ -50,6 +50,13 @@ export function digestMessages(messages: AgentMessage[], limit = 8, maxChars = 6
 	return digest.length > maxChars ? digest.slice(-maxChars) : digest;
 }
 
+/** True for notes that tell the worker to stop, give up or settle for reporting a blocker. */
+export function recommendsStopping(text: string): boolean {
+	return /\b(stop|halt|give up|giving up|abandon|bail|cease|terminate the attempt|report (this|the) (blocker|obstruction)|should not (continue|proceed)|cannot be completed|is unsolvable|unprovable)\b/i.test(
+		text,
+	);
+}
+
 /** Asks the advisor role about recent turns. Returns undefined for "none" or any failure. */
 export async function advise(input: {
 	ai: Ai;
@@ -65,6 +72,8 @@ export async function advise(input: {
 		const parsed = JSON.parse(json) as { tag?: string; text?: string };
 		if (parsed.tag !== "aside" && parsed.tag !== "concern" && parsed.tag !== "blocker") return undefined;
 		const text = (parsed.text ?? "").trim();
+		// Advice to quit is never useful mid-attempt: the gate and the budget decide when work ends.
+		if (recommendsStopping(text)) return undefined;
 		return text.length > 0 ? { tag: parsed.tag, text } : undefined;
 	} catch {
 		return undefined;

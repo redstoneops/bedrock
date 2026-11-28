@@ -49,7 +49,8 @@ export function heuristicApproaches(count: number, round: number): Approach[] {
 	return out;
 }
 
-const PLAN_PROMPT = `You plan approaches for a software task. Propose genuinely different approaches: different methods or designs, not rephrasings.
+const PLAN_PROMPT = `You plan approaches for a software or research task. Propose genuinely different approaches: different methods or designs, not rephrasings.
+Every approach must be a real attempt to accomplish the task. Never propose "verify it is impossible and stop", "report non-completion" or similar: even for problems believed to be very hard, propose concrete attack lines (known partial results to extend, reformulations, special cases that build toward the general case, computational exploration, formalization of the pieces).
 Answer with JSON only: {"approaches":[{"title":"<=6 words","hypothesis":"one or two sentences: what to do and why it should work","risks":["..."]}]}`;
 
 /**

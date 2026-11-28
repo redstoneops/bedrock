@@ -168,7 +168,9 @@ export class Sandbox {
 				policy: this.policy,
 			};
 		}
-		const seatbelt = wrapWithSeatbelt(command, shell, this.policy, this.config.workspace);
+		// `none` means none: yolo / --no-sandbox must not be wrapped just because Seatbelt exists.
+		const seatbelt =
+			this.backend === "seatbelt" ? wrapWithSeatbelt(command, shell, this.policy, this.config.workspace) : null;
 		if (seatbelt) {
 			return {
 				backend: "seatbelt",
@@ -182,7 +184,10 @@ export class Sandbox {
 			backend: "none",
 			file: shell,
 			args: ["-lc", command],
-			explanation: "no OS sandbox available; permission policy only",
+			explanation:
+				this.config.preset === "yolo"
+					? "no OS sandbox (yolo / --no-sandbox)"
+					: "no OS sandbox available; permission policy only",
 			policy: this.policy,
 		};
 	}

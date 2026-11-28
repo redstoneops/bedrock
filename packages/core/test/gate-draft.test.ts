@@ -2,7 +2,7 @@ import { Ai } from "@bedrock/ai";
 import { createId, defaultConfig, type Gate, type ScoutReport } from "@bedrock/protocol";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import { draftAcceptanceChecks, safeCommand, withDraftedChecks } from "../src/index.ts";
+import { draftAcceptanceChecks, recommendsStopping, safeCommand, withDraftedChecks } from "../src/index.ts";
 
 const report: ScoutReport = {
 	missionId: createId("mission"),
@@ -60,5 +60,13 @@ describe("drafted gates", () => {
 		for (const command of ["rm -rf build", "sudo make", "git push origin main", "wget x", "dd if=/dev/zero of=x"])
 			expect(safeCommand(command)).toBe(false);
 		expect(safeCommand("npm test && test -f out.txt")).toBe(true);
+	});
+});
+
+describe("advisor filter", () => {
+	it("drops notes that tell the worker to stop", async () => {
+		expect(recommendsStopping("Report this precise obstruction and stop.")).toBe(true);
+		expect(recommendsStopping("The task is unprovable as stated.")).toBe(true);
+		expect(recommendsStopping("Run the failing test with --verbose before editing.")).toBe(false);
 	});
 });

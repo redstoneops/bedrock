@@ -148,6 +148,14 @@ export function seatbeltProfile(policy: SandboxPolicy): SeatbeltProfile {
 
 	if (policy.network === "none") {
 		profile += "(deny network*)\n";
+	} else if (policy.network === "all") {
+		// The base profile denies by default, so network access must be granted explicitly,
+		// together with the lookups DNS and TLS resolution need.
+		profile +=
+			"(allow network*)\n" +
+			'(allow mach-lookup (global-name "com.apple.dnssd.service") (global-name "com.apple.mDNSResponder") (global-name "com.apple.networkd") (global-name "com.apple.nsurlsessiond") (global-name "com.apple.ocspd"))\n' +
+			'(allow file-read* file-write* (literal "/private/var/run/mDNSResponder"))\n' +
+			"(allow system-socket)\n";
 	}
 	// `allowlist` is enforced by the network proxy, not by Seatbelt: Seatbelt cannot
 	// match hostnames. The proxy runs in-process and refuses unlisted hosts.

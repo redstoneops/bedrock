@@ -103,6 +103,11 @@ export interface RunWorkerOptions {
 	 * fails, or undefined when it passes. A failing finish is rejected and the worker keeps going.
 	 */
 	verifyFinish?: (signal?: AbortSignal) => Promise<string | undefined>;
+	/**
+	 * Without checks to verify a finish, one early finish with no file changes is rejected when it
+	 * comes before this many turns, so a worker cannot quit after a quick look (default 0: off).
+	 */
+	minEffortTurns?: number;
 	/** How many failing finishes are rejected before the worker may stop anyway (default 3). */
 	maxFinishRejections?: number;
 	web?: WebToolsOptions;
@@ -141,6 +146,7 @@ export function workerSystemPrompt(options: {
 		"- Make one focused change at a time and verify it with a command. Use the checks tool to run the visible gate; it records evidence automatically.",
 		"- Record durable facts, hypotheses, decisions and risks with the ledger tool. Refute hypotheses explicitly when an experiment disproves them.",
 		"- If you are stuck after two different attempts at the same problem, step back: write down what you ruled out, then try a genuinely different approach.",
+		"- If the task allows stopping when it cannot be done, use that only after a genuine, substantial attempt: many turns of real work, partial results written down and checked. A literature check alone is never an attempt.",
 		"- Persist. Hard problems are solved by many small verified steps, not by one leap. Break the goal into milestones, keep a todo list, and keep going until the gate passes or the budget ends.",
 		"- Environment problems are yours to solve: if a command fails because of the network, retry it (the harness asks the human for access) or use web_search/web_fetch when available; if a tool is missing, install it locally or find an alternative. Never stop just because something is inconvenient.",
 		"- Research when knowledge is the bottleneck: use web_search (arxiv for papers, github for code, stackoverflow for errors) and web_fetch to read sources, then cite what you used.",
@@ -304,6 +310,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let finishRejections = 0;
 	let nudges = 0;
 	let toolsThisTurn = 0;
+	let edits = 0;
+	let effortChallenged = false;
 	const maxRejections = options.maxFinishRejections ?? 3;
 
 	const agent = new Agent({
@@ -363,6 +371,20 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		},
 		afterToolCall: async (context, signal) => {
 			if (context.toolCall.name !== "finish") return undefined;
+			if (!options.verifyFinish && !effortChallenged && edits === 0 && stats.turns < (options.minEffortTurns ?? 0)) {
+				effortChallenged = true;
+				report = undefined;
+				return {
+					content: [
+						{
+							type: "text",
+							text: `[harness] finish rejected: ${stats.turns} turns in and no file has changed. Nothing can verify this finish, so make a genuine attempt first: set up the workspace, produce the artifacts the task asks for (even partial ones), and check them with real commands. Finish again once you have real work or a precise, evidenced obstruction you tried to get around.`,
+						},
+					],
+					isError: true,
+					terminate: false,
+				};
+			}
 			if (options.verifyFinish && finishRejections < maxRejections && stats.turns < spec.turnCap) {
 				let failing: string | undefined;
 				try {
@@ -408,8 +430,10 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		} else if (event.type === "tool_execution_end") {
 			if (event.isError) stats.failedToolCalls += 1;
 			// Progress is anything that changes or measures the tree, not only ledger facts.
-			else if (["edit", "write", "str_replace", "apply_patch", "checks"].includes(event.toolName))
+			else if (["edit", "write", "str_replace", "apply_patch", "checks"].includes(event.toolName)) {
 				lastFactTurn = stats.turns;
+				if (event.toolName !== "checks") edits += 1;
+			}
 		}
 		const mapped = toWorkerEvent(event);
 		if (mapped) options.onEvent?.(mapped);

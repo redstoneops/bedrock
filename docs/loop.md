@@ -43,6 +43,18 @@ mission_start
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
+## Milestones and long horizons
+
+With model planning on, `core/milestones.ts` splits the goal into 2–8 ordered milestones, each with an
+optional offline shell check. They appear as `M1…` nodes in the strategy tree. After every round the
+harness measures them on every candidate; the furthest candidate (pass ratio, then milestones reached)
+becomes the starting commit for the next round's first worker, so progress accumulates instead of
+restarting from the base. Workers see `[x]/[ ]` milestone status and the next focus in their brief.
+
+`--hours N` sets the wall-clock budget to N hours, raises the worker turn cap to 400 and lifts the attempt
+limit, so a mission keeps buying rounds until the gate passes or the budget ends. Without a human the
+policy's `ask_human` becomes "branch to a different approach" instead of stopping.
+
 ## Rounds and the budget policy
 
 Round 1 runs one worker. If it fails, `DefaultBudgetPolicy` (`core/budget-policy.ts`) sees the signals and

@@ -46,6 +46,7 @@ const KNOWN_KEYS = new Set([
 	"memory",
 	"containerImage",
 	"network",
+	"web",
 	"stateDir",
 ]);
 
@@ -92,6 +93,7 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 		}
 		if (typeof value.containerImage === "string") config.containerImage = value.containerImage;
 		if (value.network === "none" || value.network === "all") config.network = value.network;
+		if (value.web === "off" || value.web === "search" || value.web === "full") config.web = value.web;
 		if (typeof value.stateDir === "string") config.stateDir = value.stateDir;
 	}
 	config.stateDir = resolve(cwd, config.stateDir);

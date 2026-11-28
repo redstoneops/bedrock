@@ -61,6 +61,7 @@ import { advise } from "./advisor.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
 import type { MissionController } from "./controller.ts";
 import { draftAcceptanceChecks, withDraftedChecks } from "./gate-draft.ts";
+import { type Milestone, measureMilestones, milestoneText, planMilestones } from "./milestones.ts";
 import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
 import { reflect } from "./reflect.ts";
@@ -108,6 +109,8 @@ export interface MissionOptions {
 	requestNetwork?: (command: string) => Promise<boolean>;
 	/** Draft acceptance checks with a model when the repository advertises none (default true with modelPlanning). */
 	draftGate?: boolean;
+	/** Plan checkable milestones and continue each round from the furthest candidate (default with modelPlanning). */
+	milestones?: boolean;
 	/** Reject a worker's `finish` while the visible gate fails (default true). */
 	guardFinish?: boolean;
 	/** Explicit user-supplied guidance, separate from gate and verification rules. */
@@ -287,6 +290,27 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			"start with one worker; widen to parallel, distinct approaches only when the budget policy says diversity is the missing resource",
 	};
 	emit({ type: "strategy_tree", missionId: mission.id, tree, at: tree.createdAt });
+	const milestones: Milestone[] =
+		(options.milestones ?? options.modelPlanning ?? false)
+			? await planMilestones({ ai, goal: mission.spec.goal, gate, scout: report })
+			: [];
+	const milestoneNodes = milestones.map((milestone) => {
+		const node: StrategyNode = {
+			id: createId("strategy"),
+			parentId: rootId,
+			title: `M${milestone.index} ${milestone.title}`,
+			hypothesis: milestone.detail,
+			risks: [],
+			status: "planned",
+			children: [],
+		};
+		root.children.push(node.id);
+		tree.nodes[node.id] = node;
+		emit({ type: "strategy_node", missionId: mission.id, node, at: now() });
+		return node;
+	});
+	if (milestones.length > 0)
+		notice(`planned ${milestones.length} milestones; each round continues from the furthest candidate`);
 	if (options.stateDir) writeChest(options.stateDir, { mission, gate, strategy: tree });
 	progress(`gate compiled with ${gate.checks.length} checks`);
 
@@ -349,6 +373,9 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	let bestPrevious = 0;
 	let exhausted = false;
 	let appliedRisk: string | undefined;
+	// The furthest candidate so far; the next round's first worker continues from its commit.
+	let furthest: { commit: string; score: number; title: string } | undefined;
+	let bestMilestones = 0;
 
 	while (!winner && workersUsed < maxWorkers && !controller?.cancelled) {
 		round += 1;
@@ -379,12 +406,15 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			emit({ type: "strategy_node", missionId: mission.id, node, at: now() });
 			let workspace = primary;
 			let worktree: Worktree | undefined;
+			const continues = index === 0 && furthest !== undefined;
+			if (continues)
+				node.hypothesis = `${node.hypothesis} (continues from "${furthest?.title}", the furthest attempt so far)`;
 			if (useWorktrees) {
 				worktree = createWorktree({
 					repo: primary,
 					root: worktreeRoot,
 					label: `${mission.id.slice(4, 12)}-r${round}-w${index + 1}`,
-					base,
+					base: continues && furthest ? furthest.commit : base,
 				});
 				linkDependencyDirs(primary, worktree.path);
 				workspace = worktree.path;
@@ -464,6 +494,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						refine ? refineBriefText(refine) : "",
 						contextFiles ? `## Repository instructions\n${contextFiles}` : "",
 						options.workerGuidance ?? "",
+						milestoneText(milestones),
+						worker.worktree && furthest && worker.worktree.base === furthest.commit
+							? "## Continuing\nThis workspace already contains the furthest previous attempt. Inspect its state (git log, git diff HEAD~1) and build on it rather than starting over."
+							: "",
 					]
 						.filter((part) => part.length > 0)
 						.join("\n\n"),
@@ -626,6 +660,40 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 		emitSummary();
 
+		// Progress beyond pass/fail: milestones reached and pass ratio decide which tree the next round continues.
+		let roundMilestones = 0;
+		for (const [index, worker] of workers.entries()) {
+			const candidate = roundCandidates[index];
+			if (!candidate) continue;
+			const reached = milestones.length
+				? await measureMilestones(milestones, worker.workspace, gate, controller?.signal)
+				: [];
+			const count = reached.filter(Boolean).length;
+			roundMilestones = Math.max(roundMilestones, count);
+			const score = candidate.gate.passRatio * 100 + count;
+			if (candidate.diffStat.files > 0 && worker.worktree && (!furthest || score > furthest.score)) {
+				furthest = { commit: candidate.commit, score, title: worker.approach.title };
+				reached.forEach((ok, at) => {
+					milestones[at].status = ok ? "passed" : "pending";
+				});
+			}
+		}
+		if (milestones.length) {
+			milestones.forEach((milestone, at) => {
+				const node = milestoneNodes[at];
+				const status = milestone.status === "passed" ? "passed" : "planned";
+				if (node.status !== status) {
+					node.status = status;
+					emit({ type: "strategy_node", missionId: mission.id, node, at: now() });
+				}
+			});
+			const done = milestones.filter((milestone) => milestone.status === "passed").length;
+			notice(`milestones: ${done}/${milestones.length} reached on the furthest tree`);
+			progress(`round ${round}: milestones ${done}/${milestones.length}`);
+		}
+		const milestoneGain = roundMilestones > bestMilestones;
+		bestMilestones = Math.max(bestMilestones, roundMilestones);
+
 		// 6. Select among passing candidates. A pass needs at least one executed check.
 		const passing = roundCandidates.filter(
 			(candidate) =>
@@ -685,7 +753,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				turns,
 				turnsSinceNewFact: Math.min(...outcomes.map((outcome) => outcome.stats.turnsSinceNewFact)),
 				gatePassRatio: best,
-				gateTrend: best - bestPrevious,
+				gateTrend: best - bestPrevious + (milestoneGain ? 0.01 : 0),
 				verifierDisagreement:
 					roundCandidates.filter((candidate) => candidate.gate.passed && !candidate.gate.integrity.clean).length /
 					roundCandidates.length,
@@ -720,10 +788,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			break;
 		}
 		if (decision.action === "ask_human") {
-			const answer = options.ask
-				? await options.ask(decision.question ?? "Continue?", ["continue", "stop"])
-				: undefined;
-			if (!answer || answer.toLowerCase().startsWith("stop")) break;
+			// Without a human, asking means stopping; prefer a different approach and keep going.
+			if (options.ask) {
+				const answer = await options.ask(decision.question ?? "Continue?", ["continue", "stop"]);
+				if (answer?.toLowerCase().startsWith("stop")) break;
+			} else notice(`${decision.reason}; no human available, branching to a different approach instead of stopping`);
 		}
 		if (decision.action === "widen")
 			parallelism = Math.max(1, Math.min(maxParallel, decision.parallelism ?? parallelism + 1));

@@ -17,7 +17,9 @@ export interface AdvisorVerdict {
 const ADVISOR_PROMPT = `You watch another engineer work on a task and give at most one short note.
 Flag only things that matter: a misread error, a test being edited or skipped to pass, a repeated failing approach, a claim with no evidence, a change outside the task's scope, an easier path being missed.
 Answer with JSON only: {"tag":"none"|"aside"|"concern"|"blocker","text":"one or two sentences"}.
-Use "blocker" only when continuing would very likely waste the attempt or game the checks. Use "none" when the work looks sound.`;
+Use "blocker" only when the worker is about to game the checks or is clearly going in circles. Use "none" when the work looks sound.
+Never tell the worker to stop, give up or report a blocker. Your note is always the next concrete action that moves the task forward.
+Environment limits are problems to solve, not reasons to stop: a network failure means "retry the command; the harness asks the human for network access" or "use web_search/web_fetch"; a missing tool means install it or find an alternative; a hard step means break it into a smaller verifiable step.`;
 
 /** Renders the last few messages as a compact digest the advisor can read quickly. */
 export function digestMessages(messages: AgentMessage[], limit = 8, maxChars = 6000): string {

@@ -345,3 +345,43 @@ describe("completion guarantees", () => {
 		expect(result.candidates).toHaveLength(1);
 	});
 });
+
+describe("long-horizon missions", () => {
+	it("measures milestones and continues the next round from the furthest candidate", async () => {
+		const root = repo({ "README.md": "start\n" });
+		const events: string[] = [];
+		const { ai } = aiWith([
+			fauxAssistantMessage(
+				JSON.stringify({
+					milestones: [
+						{ title: "first half", detail: "a.txt exists", check: "test -f a.txt" },
+						{ title: "second half", detail: "b.txt exists", check: "test -f b.txt" },
+					],
+				}),
+			),
+			fauxAssistantMessage([fauxToolCall("write", { path: "a.txt", content: "a\n" })]),
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "half done", checks: [], unverified: ["b"] })]),
+			fauxAssistantMessage([fauxToolCall("write", { path: "b.txt", content: "b\n" })]),
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "done", checks: [], unverified: [] })]),
+		]);
+		const result = await runMission({
+			mission: mission(root, ["test -f a.txt && test -f b.txt"]),
+			ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			maxAttempts: 2,
+			maxParallel: 1,
+			worktreeRoot: worktreeRoot(),
+			guardFinish: false,
+			milestones: true,
+			onEvent: (event) => {
+				if (event.type === "notice") events.push(event.text);
+			},
+		});
+		expect(events).toContain("milestones: 1/2 reached on the furthest tree");
+		expect(result.finalState).toBe("passed");
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("a\n");
+		expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("b\n");
+	});
+});

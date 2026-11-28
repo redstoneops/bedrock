@@ -83,8 +83,11 @@ Options:
   --gate <cmd>         a gate command; repeatable, always included, never weakened
   --model <ref>        model for the worker role (provider/model); --role targets another role
   --skill <name>       activate an installed skill (run or quick; repeat up to three)
-  --web                enable Brave web search (requires BRAVE_SEARCH_API_KEY)
-  --web-host <host>    enable public HTTPS reads from this exact hostname; repeatable
+  --[no-]web           web_search (arXiv, GitHub, Stack Overflow, Wikipedia, npm; Brave with
+                       BRAVE_SEARCH_API_KEY) and web_fetch for any public host (default on)
+  --web-host <host>    restrict web_fetch to these exact hostnames; repeatable
+  --no-sandbox         no OS sandbox, shell network on, no approval prompts: the agent runs as you
+  --hours <n>          long-horizon mode: keep trying new rounds for up to n hours (and --max-usd)
   --max-usd <n>        budget in dollars
   --max-attempts <n>   total workers across all rounds (default 3)
   --parallel <n>       maximum parallel workers per round (default from config, 4)
@@ -109,6 +112,7 @@ interface Cli {
 	positionals: string[];
 	values: Record<string, string | string[] | boolean | undefined>;
 	web?: MissionOptions["web"];
+	longHorizon?: boolean;
 }
 
 function parseCli(): Cli {
@@ -122,6 +126,8 @@ function parseCli(): Cli {
 			skill: { type: "string", multiple: true },
 			web: { type: "boolean" },
 			"web-host": { type: "string", multiple: true },
+			sandbox: { type: "boolean" },
+			hours: { type: "string" },
 			role: { type: "string" },
 			"max-usd": { type: "string" },
 			"max-attempts": { type: "string" },
@@ -220,13 +226,8 @@ async function main(): Promise<number> {
 
 	const workspace = process.cwd();
 	const hosts = [...new Set((list(cli.values["web-host"]) ?? []).map(validateWebHost))];
-	if (cli.values.web || hosts.length) {
-		if (!["", "run", "quick"].includes(cli.command))
-			throw new Error("web tools are available only in Mission Control, run, and quick");
-		if (cli.values.web && !BRAVE_KEY) throw new Error("--web requires BRAVE_SEARCH_API_KEY");
-		if (hosts.length > 20) throw new Error("--web-host accepts up to 20 distinct hostnames");
-		cli.web = { braveKey: cli.values.web ? BRAVE_KEY : undefined, hosts };
-	}
+	if (hosts.length > 20) throw new Error("--web-host accepts up to 20 distinct hostnames");
+	const noSandbox = cli.values.sandbox === false;
 	const loaded = loadConfig(workspace);
 	const config = applyOverrides(loaded.config, {
 		model: str(cli.values.model),
@@ -240,6 +241,24 @@ async function main(): Promise<number> {
 	if (typeof cli.values.advisor === "boolean") config.loop.advisor = cli.values.advisor;
 	if (typeof cli.values["red-team"] === "boolean") config.loop.redTeam = cli.values["red-team"];
 	if (cli.values.kernel === true) config.loop.kernel = true;
+	if (noSandbox) {
+		// The user asked for full access: no Seatbelt/container, network on, no approval prompts.
+		config.permissions = "yolo";
+		config.network = "all";
+	}
+	const webMode = cli.values.web === false ? "off" : cli.values.web === true || noSandbox ? "full" : config.web;
+	if (webMode !== "off")
+		cli.web = {
+			search: true,
+			braveKey: BRAVE_KEY,
+			hosts: webMode === "full" ? (hosts.length ? hosts : ["*"]) : hosts,
+		};
+	const hours = number(cli.values.hours);
+	if (hours !== undefined) {
+		config.budget = { ...config.budget, wallClockMs: Math.round(hours * 3_600_000) };
+		config.loop = { ...config.loop, workerTurnCap: Math.max(config.loop.workerTurnCap, 400) };
+		cli.longHorizon = true;
+	}
 	for (const warning of loaded.warnings) process.stderr.write(`config: ${warning}\n`);
 
 	switch (cli.command) {
@@ -387,7 +406,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			requestNetwork: hooks.requestNetwork,
 			approveGate: hooks.approveGate,
 			stateDir: config.stateDir,
-			maxAttempts: number(cli.values["max-attempts"]) ?? 3,
+			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
 			maxParallel: config.loop.maxParallelWorkers,
 			turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
 			modelPlanning: !runtime.scripted,
@@ -508,6 +527,7 @@ async function missionMode(
 		}
 	};
 	app.start();
+	announceAccess(app, cli, config);
 	if (goal) void start(goal);
 	const code = await done;
 	app.stop();
@@ -623,6 +643,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 		};
 		app.view.goal = "quick";
 		app.start();
+		announceAccess(app, cli, config);
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);
 		if (prompt.length > 0) app.editor.onSubmit?.(prompt);
 		await done;
@@ -631,6 +652,19 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 	} finally {
 		runtime.close();
 	}
+}
+
+/** Tells the human what the agent may touch, once, at startup. */
+function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
+	const web = cli.web
+		? `web: search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
+		: "web: off";
+	if (cli.values.sandbox === false)
+		app.note(`NO SANDBOX: commands run as you with full filesystem and network access · ${web}`);
+	else
+		app.note(
+			`sandbox: ${config.permissions} · shell network ${config.network === "all" ? "on" : "off (asks when needed)"} · ${web}`,
+		);
 }
 
 /** Asks once whether a command that hit the sandboxed network may use it. */
@@ -799,7 +833,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 				if (available) ai.setAvailableProviders(available);
 				return ai;
 			},
-			maxAttempts: number(cli.values["max-attempts"]) ?? 3,
+			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
 		}),
 		onAttempt: (attempt) =>
 			process.stdout.write(

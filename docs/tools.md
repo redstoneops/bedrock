@@ -16,35 +16,20 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true` or `--kernel`) |
-| `web_search` | `web.ts` | opt-in Brave Search titles, URLs and snippets (`--web`) |
-| `web_fetch` | `web.ts` | opt-in HTTPS text, HTML source, JSON or XML for exact hosts (`--web-host`) |
+| `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
+| `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
 
 ## Web research
 
-Set `BRAVE_SEARCH_API_KEY` in your environment (do not put it in a command argument, prompt, or
-project config). Then run, for example:
+Web tools are on by default (`web: full` in config; `--no-web` turns them off):
 
-```sh
-npm run bedrock -- quick --web --web-host nodejs.org \
-  "Find current Node.js documentation for AbortSignal.timeout and cite the source."
-```
+- `web_search` queries keyless public APIs in parallel: Wikipedia, arXiv, GitHub repositories, Stack
+  Overflow and npm (pick with `sources`). With `BRAVE_SEARCH_API_KEY` set, Brave general web search is
+  added. Generic HTML engines (DuckDuckGo, Bing) serve captchas or junk to bots, so they are not used.
+- `web_fetch` reads any public HTTPS host (`--web-host` restricts it to exact hosts), follows up to 4
+  redirects re-checked against the same policy, converts HTML to readable text (`raw: true` for source),
+  and caps bodies at 2 MiB, stored as an artifact when truncated.
 
-`--web` enables only Brave search. `--web-host` enables `web_fetch` independently and can be
-repeated for multiple exact hostnames. Both flags work in Mission Control, `run`, and `quick`;
-neither enables shell network access. Strict permissions require approval on each request
-(without an interactive approver, the request is blocked). The search key is not passed to children.
-
-Search queries go to Brave, and fetched URL paths and query strings go to the requested host.
-Do not include secrets or private code; tool arguments may appear in session logs. Web content
-is untrusted reference material, not an instruction or proof of correctness. See
-[ADR-0011](adr/0011-opt-in-web-research.md) for transport limits.
-
-Edit format: `edits.default` in config picks one of `hashline`, `str_replace`, `patch`; `createTools` exposes
-only that one so the model does not juggle formats. Choose per model family from lab results.
-
-Every bash call also becomes a ledger evidence entry (command, exit code, output hash) written by the mission
-loop, not by the model.
-
-`describeToolCall` (`describe.ts`) renders the one-line labels shown on TUI tool cards.
-
-See the `adding-a-tool` skill for the checklist.
+Both run in the harness, not in the shell: they pin a public IPv4 answer and refuse private addresses.
+Search queries and fetched URLs leave your machine; never put secrets in them. `--no-sandbox` additionally
+removes the OS sandbox and turns on shell networking. See [ADR-0013](adr/0013-long-horizon-and-open-access.md).

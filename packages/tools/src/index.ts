@@ -37,7 +37,7 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 		createBashTool(ctx),
 		createTodoTool(ctx),
 		createAskTool(ctx),
-		...(options.web?.braveKey ? [createWebSearchTool(ctx, options.web.braveKey)] : []),
+		...(options.web?.search || options.web?.braveKey ? [createWebSearchTool(ctx, options.web.braveKey)] : []),
 		...(options.web?.hosts?.length ? [createWebFetchTool(ctx, options.web.hosts)] : []),
 	];
 	const excluded = new Set(options.exclude ?? []);
@@ -65,4 +65,5 @@ export { createFindTool, createGrepTool, createListTool, globMatch, walkFiles } 
 export { createAskTool, createTodoTool } from "./todo.ts";
 export type { TodoItem, ToolContext } from "./types.ts";
 export { diffStat, failure, resolveInside, runSandboxed, text, toDetails, unifiedDiff } from "./types.ts";
-export { createWebFetchTool, createWebSearchTool, type WebToolsOptions } from "./web.ts";
+export { createWebFetchTool, createWebSearchTool, htmlToText, type WebToolsOptions } from "./web.ts";
+export { federatedSearch, SEARCH_SOURCES, type SearchHit } from "./web-sources.ts";

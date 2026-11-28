@@ -25,12 +25,14 @@ for (const [address, prefix] of [
 ] as const)
 	NON_PUBLIC.addSubnet(address, prefix, "ipv4");
 
-export const WEB_MAX_BYTES = 256 * 1024;
+export const WEB_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface WebResponse {
 	status: number;
 	contentType: string;
 	body: string;
+	/** Redirect target, for 3xx responses. */
+	location?: string;
 }
 
 export type WebRequest = (url: URL, headers: Record<string, string>, signal?: AbortSignal) => Promise<WebResponse>;
@@ -75,7 +77,13 @@ export const requestPublicWeb: WebRequest = async (url, headers, externalSignal)
 				method: "GET",
 				rejectUnauthorized: true,
 				agent: false,
-				headers: { ...headers, host: target.hostname, "accept-encoding": "identity" },
+				headers: {
+					"user-agent": "Mozilla/5.0 (compatible; bedrock-harness/0.1; coding agent research)",
+					"accept-language": "en-US,en;q=0.8",
+					...headers,
+					host: target.hostname,
+					"accept-encoding": "identity",
+				},
 				signal,
 			},
 			(response) => {
@@ -98,7 +106,7 @@ export const requestPublicWeb: WebRequest = async (url, headers, externalSignal)
 				response.on("data", (chunk: Buffer) => {
 					bytes += chunk.length;
 					if (bytes > WEB_MAX_BYTES) {
-						reject(new Error("response exceeds 256 KiB"));
+						reject(new Error("response exceeds 2 MiB"));
 						response.destroy();
 						return;
 					}

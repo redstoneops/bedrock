@@ -109,6 +109,8 @@ export interface BedrockConfig {
 	isolation: IsolationMode;
 	/** Shell network access inside the sandbox. `none` asks the human on the first denial when one is present. */
 	network: "none" | "all";
+	/** Web research tools: `full` = search + fetch any public host, `search` = search only, `off`. */
+	web: "off" | "search" | "full";
 	memory: MemoryConfig;
 	/** Container image used by the container isolation mode and `--container`. */
 	containerImage?: string;
@@ -150,6 +152,7 @@ export function defaultConfig(): BedrockConfig {
 		permissions: "standard",
 		isolation: "worktree",
 		network: "none",
+		web: "full",
 		memory: { playbook: true, refineRequiresHoldout: true, sharePlaybook: false },
 		stateDir: ".bedrock",
 	};

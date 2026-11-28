@@ -282,4 +282,33 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(recorded).toEqual(["new goal"]);
 		instance.stop();
 	});
+
+	it("stays in the unified full-width UI and echoes the user message immediately on submit", () => {
+		const submitted: string[] = [];
+		const { app: instance, terminal } = app({ onSubmit: (text) => submitted.push(text) });
+		instance.view.accessWarning = "warning: no sandbox";
+		flush(instance);
+		expect(terminal.transcript()).toContain("warning: no sandbox");
+		typeLine(terminal, "fix the parser");
+		flush(instance);
+		expect(submitted).toEqual(["fix the parser"]);
+		expect(instance.view.busy).toBe(true);
+		expect(instance.view.conversation.filter((line) => line.kind === "user")).toHaveLength(1);
+		// Even after strategy_tree and gate_compiled arrive, there is no vertical split sidebar separator.
+		instance.apply({ type: "mission_start", missionId, goal: "fix the parser", workspace: "/w", at: "t" });
+		instance.apply({
+			type: "gate_compiled",
+			missionId,
+			gateId: createId("gate"),
+			version: 1,
+			checks: 1,
+			checkList: [{ name: "test", command: "npm test", holdout: false }],
+			at: "t",
+		});
+		flush(instance);
+		expect(instance.view.conversation.filter((line) => line.kind === "user")).toHaveLength(1);
+		expect(terminal.screen().some((row) => row.includes("│"))).toBe(false);
+		expect(terminal.screen().join("\n")).toContain("GATE 0/1");
+		instance.stop();
+	});
 });

@@ -353,4 +353,15 @@ describe("transcript ergonomics", () => {
 		expect(top).toContain("more lines below");
 		expect(view.scroll).toBeLessThan(1000);
 	});
+
+	it("renders a full-width Mission HUD without splitting the transcript", () => {
+		const view = populate(new MissionView());
+		const screen = renderMission(view, 100, 30)
+			.map((line) => stripVTControlCharacters(line))
+			.join("\n");
+		expect(screen).toContain("MILESTONES");
+		expect(screen).toContain("APPROACHES (1)");
+		expect(screen).toContain("GATE 3/3");
+		expect(screen).not.toContain("│");
+	});
 });

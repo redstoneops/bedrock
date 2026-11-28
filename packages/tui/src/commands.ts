@@ -9,6 +9,8 @@ export const SLASH_COMMANDS = [
 	{ name: "cost", description: "Show estimated spend and budget" },
 	{ name: "agents", description: "Toggle the agent hub (Ctrl+K)" },
 	{ name: "ledger", description: "Toggle the ledger pane (Ctrl+L)" },
+	{ name: "sidebar", description: "Toggle detailed plan/gate drawer (Ctrl+B)" },
+	{ name: "relentless", description: "Toggle autonomous never-give-up mode" },
 	{ name: "gate", description: "Show gate check status" },
 	{ name: "proof", description: "Show the latest proof path" },
 	{ name: "login", description: "Sign in to a provider", argumentHint: "[provider] [oauth|api-key]" },

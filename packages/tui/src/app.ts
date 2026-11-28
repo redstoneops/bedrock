@@ -100,8 +100,12 @@ export class MissionApp {
 		});
 		this.editor.onSubmit = (text) => this.#submit(text);
 		for (const entry of options.history ?? []) this.editor.addToHistory(entry);
-		// The cockpit fills the screen above the editor (3 rows: border, line, border).
-		this.cockpit.rows = () => Math.max(8, this.terminal.rows - 3);
+		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
+		this.cockpit.rows = () => {
+			const width = Math.max(20, this.terminal.columns || 80);
+			const editorRows = Math.max(3, this.editor.render(width).length);
+			return Math.max(8, this.terminal.rows - editorRows);
+		};
 		this.tui.addChild(this.cockpit);
 		this.tui.addChild(this.editor);
 		this.tui.setFocus(this.editor);
@@ -291,7 +295,20 @@ export class MissionApp {
 			return;
 		}
 		this.view.scroll = 0;
-		if (this.view.busy && this.view.layout === "mission") this.view.note(`(steering) ${trimmed}`, "user");
+		this.view.panel = undefined;
+		if (this.view.busy && this.view.layout === "mission") {
+			this.view.note(`(steering) ${trimmed}`, "user");
+		} else if (!this.view.busy) {
+			// Echo immediately so the unified transcript UI updates the instant the user submits.
+			this.view.note(trimmed, "user");
+			if (this.view.layout === "mission") {
+				this.view.reset();
+				this.view.goal = trimmed;
+			}
+			this.view.busy = true;
+			this.view.startedAt = Date.now();
+			this.view.status = this.view.layout === "chat" ? "thinking…" : "starting mission…";
+		}
 		this.#options.onSubmit?.(trimmed);
 		this.tui.requestRender();
 	}
@@ -326,6 +343,9 @@ export class MissionApp {
 				break;
 			case "ledger":
 				this.view.expanded = this.view.expanded === "ledger" ? "none" : "ledger";
+				break;
+			case "sidebar":
+				this.view.expanded = this.view.expanded === "sidebar" ? "none" : "sidebar";
 				break;
 			case "gate":
 				if (this.view.gate.length === 0) this.view.note("the gate has not run yet");
@@ -447,6 +467,11 @@ export class MissionApp {
 		}
 		if (matchesKey(data, "ctrl+l")) {
 			this.view.expanded = this.view.expanded === "ledger" ? "none" : "ledger";
+			this.tui.requestRender();
+			return { consume: true };
+		}
+		if (matchesKey(data, "ctrl+b")) {
+			this.view.expanded = this.view.expanded === "sidebar" ? "none" : "sidebar";
 			this.tui.requestRender();
 			return { consume: true };
 		}

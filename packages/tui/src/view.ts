@@ -83,9 +83,9 @@ export class MissionView {
 	steering = "";
 	/** Set when the human pressed Esc. */
 	interrupted = false;
-	/** Which extra pane is open: ledger, agents or none. */
-	expanded: "none" | "ledger" | "agents" = "none";
-	/** `mission` shows the strategy and gate panes; `chat` is the quick-mode transcript. */
+	/** Which extra pane is open: ledger, agents, sidebar or none. */
+	expanded: "none" | "ledger" | "agents" | "sidebar" = "none";
+	/** `mission` shows the mission HUD and gate panes; `chat` is the quick-mode transcript. */
 	layout: "mission" | "chat" = "mission";
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
@@ -98,6 +98,10 @@ export class MissionView {
 	model?: string;
 	/** Short access summary for the footer, e.g. "sandboxed", "NO SANDBOX", "allow-all". */
 	access?: string;
+	/** Optional startup permission warning displayed inside the welcome banner. */
+	accessWarning?: string;
+	/** True when relentless autonomous mode is enabled. */
+	relentless = false;
 	/** True while a mission or quick turn is running. */
 	busy = false;
 	/** A pending question from the agent; the next submit answers it. */
@@ -117,7 +121,7 @@ export class MissionView {
 				this.workspace = event.workspace;
 				this.startedAt = Date.now();
 				this.scroll = 0;
-				this.#push({ kind: "user", text: event.goal });
+				this.#pushUserIfNew(event.goal);
 				break;
 			case "mission_phase":
 				this.phase = event.phase;
@@ -253,7 +257,7 @@ export class MissionView {
 				break;
 			}
 			case "notice":
-				if (event.text.startsWith("you: ")) this.#push({ kind: "user", text: event.text.slice(5) });
+				if (event.text.startsWith("you: ")) this.#pushUserIfNew(event.text.slice(5));
 				else
 					this.#push({
 						kind: "notice",
@@ -272,6 +276,12 @@ export class MissionView {
 	#push(line: ConversationLine): void {
 		this.conversation.push(line);
 		if (this.conversation.length > 400) this.conversation.splice(0, this.conversation.length - 400);
+	}
+
+	#pushUserIfNew(text: string): void {
+		const lastUser = [...this.conversation].reverse().find((line) => line.kind === "user");
+		if (lastUser?.text === text) return;
+		this.#push({ kind: "user", text });
 	}
 
 	/** Clears per-mission state so the same view can show the next mission. */

@@ -82,8 +82,9 @@ export function renderHeader(view: MissionView, width: number, now = Date.now())
 		? `${bar(view.costUsd / view.budgetUsd, 6, view.costUsd / view.budgetUsd > 0.8 ? RED : GREEN)} ${money(view.costUsd)}/${money(view.budgetUsd)}`
 		: money(view.costUsd);
 	const phase = view.layout === "chat" ? "quick" : view.phase;
+	const relentless = view.relentless ? ` ${paint("RELENTLESS", `${BOLD}${YELLOW}`)}` : "";
 	const model = view.model ? `${paint(view.model.split("/").at(-1) ?? view.model, MAGENTA)} ${DIM}·${RESET} ` : "";
-	const left = `${spin} ${paint("Bedrock", BOLD)} ${DIM}·${RESET} ${paint(phase, CYAN)} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "no mission yet", DIM)}`;
+	const left = `${spin} ${paint("Bedrock", BOLD)} ${DIM}·${RESET} ${paint(phase, CYAN)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "no mission yet", DIM)}`;
 	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.elapsedMs(now)) : "--"}`;
 	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
 	return `${fit(left, leftWidth)}  ${right}`;
@@ -308,6 +309,12 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 		`${paint("model ", DIM)} ${view.model ?? paint("auto (pick with /model)", DIM)}`,
 		`${paint("access", DIM)} ${view.access ?? "sandboxed"}`,
 		`${paint("web   ", DIM)} ${view.web ?? "off"}`,
+		...(view.relentless
+			? [`${paint("mode  ", DIM)} ${paint("relentless (autonomous · no human prompts)", YELLOW)}`]
+			: []),
+		...(view.accessWarning
+			? ["", ...wrap(view.accessWarning, Math.max(20, width - 4)).map((row) => paint(row, YELLOW))]
+			: []),
 		"",
 		...(narrow
 			? [paint("/login · /model · /btw · Ctrl+P", DIM), paint("↑↓ history · PgUp/PgDn scroll", DIM)]
@@ -317,6 +324,55 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 				]),
 	];
 	return rows.map((row) => `  ${row}`);
+}
+
+/** Compact full-width Mission HUD: milestones, approaches, and gate checks without splitting the screen. */
+export function renderMissionHud(view: MissionView, width: number): string[] {
+	const lines: string[] = [];
+	const milestones = view.milestones();
+	const approaches = view.approaches();
+	if (milestones.length > 0) {
+		const done = milestones.filter((item) => item.status === "passed").length;
+		const items = milestones
+			.slice(0, 6)
+			.map((item) => `${STATUS_ICON[item.status] ?? "○"} ${item.title}`)
+			.join("  ");
+		lines.push(
+			...wrap(
+				`${paint("MILESTONES", BOLD)} ${bar(done / milestones.length, 5, GREEN)} ${done}/${milestones.length}  ${items}`,
+				width,
+			),
+		);
+	}
+	if (approaches.length > 0) {
+		const shown = approaches.slice(-4);
+		const items = shown.map((item) => `${STATUS_ICON[item.status] ?? "·"} ${item.title}`).join("  ");
+		const prefix = approaches.length > shown.length ? `+${approaches.length - shown.length} ` : "";
+		lines.push(...wrap(`${paint(`APPROACHES (${approaches.length})`, BOLD)} ${prefix}${items}`, width));
+	}
+	if (view.gate.length > 0) {
+		const passed = view.gate.filter((row) => row.status === "passed").length;
+		const checks = view.gate
+			.slice(0, 8)
+			.map((row) => {
+				const icon =
+					row.status === "passed"
+						? paint("✓", GREEN)
+						: row.status === "failed"
+							? paint("✗", RED)
+							: row.status === "error"
+								? paint("!", YELLOW)
+								: paint("·", DIM);
+				const lock = row.holdout ? ` ${paint("🔒", DIM)}` : "";
+				const time = row.durationMs !== undefined ? paint(` ${(row.durationMs / 1000).toFixed(1)}s`, DIM) : "";
+				return `${icon} ${row.name}${lock}${time}`;
+			})
+			.join("  ");
+		const more = view.gate.length > 8 ? paint(` +${view.gate.length - 8}`, DIM) : "";
+		lines.push(...wrap(`${paint(`GATE ${passed}/${view.gate.length}`, BOLD)}  ${checks}${more}`, width));
+	}
+	if (lines.length > 0) lines.push(paint("─".repeat(width), GRAY));
+	return lines.map((line) => fit(line, width));
 }
 
 /** The conversation and tool cards, newest at the bottom, clipped to `height`, scrolled by `view.scroll`. */
@@ -433,7 +489,7 @@ export interface RenderOptions {
 	now?: number;
 }
 
-/** The whole screen: header, status, panes, ledger strip and (optionally) input. */
+/** The whole screen: header, status, unified full-width HUD + transcript (or panel), ledger strip and (optionally) input. */
 export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
 	const withInput = options.input !== false;
 	const header = renderHeader(view, width, options.now);
@@ -454,31 +510,40 @@ export function renderMission(view: MissionView, width: number, height: number, 
 				DIM,
 			),
 		);
-	} else if (view.proof && view.layout === "mission") {
-		const proof = renderProof(view, width);
-		const conversation = renderConversation(view, width, Math.max(0, bodyHeight - proof.length - 1));
-		body.push(
-			...conversation,
-			...(conversation.length > 0 ? [fit(paint("─".repeat(width), GRAY), width)] : []),
-			...proof,
-		);
-	} else if (view.conversation.length === 0 && !view.strategy.nodes[view.strategy.rootId] && view.gate.length === 0) {
-		body.push(...renderConversation(view, width, bodyHeight));
-	} else if (view.layout === "chat" || width < 76) {
-		const extra = view.layout === "mission" ? [...renderStrategy(view, width), ...renderGate(view, width)] : [];
-		const conversation = renderConversation(view, width, Math.max(1, bodyHeight - extra.length));
-		body.push(...extra, ...conversation);
 	} else {
-		const leftWidth = Math.max(28, Math.floor(width * 0.34));
-		const rightWidth = width - leftWidth - 1;
-		const left = [...renderStrategy(view, leftWidth), "", ...renderGate(view, leftWidth)];
-		if (view.expanded === "agents") left.push("", ...renderAgents(view, leftWidth));
-		if (view.expanded === "ledger") left.push("", ...renderLedgerPane(view, leftWidth));
-		const conversation = renderConversation(view, rightWidth, bodyHeight);
-		const pad = bodyHeight - conversation.length;
-		for (let index = 0; index < bodyHeight; index++) {
-			const right = index >= pad ? conversation[index - pad] : "";
-			body.push(`${fit(left[index] ?? "", leftWidth)}${paint("│", GRAY)}${right ?? ""}`);
+		const isWelcome =
+			view.conversation.length === 0 &&
+			!view.busy &&
+			!view.strategy.nodes[view.strategy.rootId] &&
+			view.gate.length === 0 &&
+			!view.proof;
+		if (isWelcome) {
+			body.push(...renderConversation(view, width, bodyHeight));
+		} else {
+			const top: string[] = [];
+			if (view.layout === "mission") {
+				const hud = renderMissionHud(view, width);
+				// Only reserve at most ~45% of body height for the HUD so the transcript stays spacious.
+				const maxHud = Math.max(2, Math.floor(bodyHeight * 0.45));
+				top.push(...hud.slice(0, maxHud));
+				if (view.expanded === "agents")
+					top.push(...renderAgents(view, width).slice(0, 6), paint("─".repeat(width), GRAY));
+				else if (view.expanded === "ledger")
+					top.push(...renderLedgerPane(view, width).slice(0, 6), paint("─".repeat(width), GRAY));
+				else if (view.expanded === "sidebar")
+					top.push(
+						...renderStrategy(view, width).slice(0, 6),
+						...renderGate(view, width).slice(0, 6),
+						paint("─".repeat(width), GRAY),
+					);
+			}
+			const proofLines =
+				view.proof && view.layout === "mission"
+					? [fit(paint("─".repeat(width), GRAY), width), ...renderProof(view, width)]
+					: [];
+			const convHeight = Math.max(2, bodyHeight - top.length - proofLines.length);
+			const conversation = renderConversation(view, width, convHeight);
+			body.push(...top, ...conversation, ...proofLines);
 		}
 	}
 	while (body.length < bodyHeight) body.unshift("");

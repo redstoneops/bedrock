@@ -532,6 +532,18 @@ async function missionMode(
 			finished(exitCode);
 		},
 		onCommand: (command, args) => {
+			if (command === "relentless") {
+				cli.relentless = !cli.relentless;
+				cli.longHorizon = Boolean(cli.relentless || number(cli.values.hours) !== undefined);
+				config.loop.relentless = cli.relentless;
+				app.view.relentless = cli.relentless;
+				app.note(
+					cli.relentless
+						? "relentless mode ON: autonomous never-give-up loop, no human prompts, cross-model rotation"
+						: "relentless mode OFF",
+				);
+				return true;
+			}
 			if (networkCommand(app, config, command, args)) return true;
 			if (btwCommand(app, command, args, sideAi)) return true;
 			if (account.command(command, args)) return true;
@@ -704,6 +716,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 /** Tells the human what the agent may touch, once, at startup. */
 function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
 	app.view.model ??= config.roles.roles.worker?.model;
+	app.view.relentless = Boolean(cli.relentless);
 	app.view.web = cli.web
 		? `search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
 		: "off";
@@ -713,12 +726,13 @@ function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void 
 		: config.permissions === "yolo"
 			? "NO SANDBOX"
 			: `sandboxed · net ${config.network === "all" ? "on" : "ask"}`;
-	// The welcome screen and footer show access; only the dangerous modes earn a transcript warning.
+	// Show startup warnings inside the welcome screen so the screen stays cohesive until the user submits.
 	if (skip) {
 		app.setAllowAll(true);
-		app.note("warning: skipping all permissions — no sandbox, no prompts; the agent can run anything as you");
+		app.view.accessWarning =
+			"warning: skipping all permissions — no sandbox, no prompts; the agent can run anything as you";
 	} else if (config.permissions === "yolo")
-		app.note("warning: no sandbox — commands run as you with full filesystem and network access");
+		app.view.accessWarning = "warning: no sandbox — commands run as you with full filesystem and network access";
 	app.tui.requestRender();
 }
 

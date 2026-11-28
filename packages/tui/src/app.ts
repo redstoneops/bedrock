@@ -19,7 +19,7 @@ import {
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { SLASH_COMMANDS, SLASH_HELP } from "./commands.ts";
-import { Picker } from "./picker.ts";
+import { Picker, type PickerOptions } from "./picker.ts";
 import { MissionControl, paint } from "./render.ts";
 import { MissionView } from "./view.ts";
 
@@ -77,6 +77,8 @@ export class MissionApp {
 	#permitQueue: Promise<void> = Promise.resolve();
 	#lastCtrlC = 0;
 	#started = false;
+	#asking = false;
+	#askWaiters: Array<() => void> = [];
 
 	constructor(options: MissionAppOptions = {}) {
 		this.#options = options;
@@ -216,7 +218,12 @@ export class MissionApp {
 	}
 
 	/** Opens a searchable picker without putting the typed filter into the editor history. */
-	choose(title: string, items: readonly SelectItem[], signal?: AbortSignal): Promise<string | undefined> {
+	choose(
+		title: string,
+		items: readonly SelectItem[],
+		signal?: AbortSignal,
+		pickerOptions?: PickerOptions,
+	): Promise<string | undefined> {
 		if (signal?.aborted || this.#answer || this.#closePicker) return Promise.resolve(undefined);
 		this.view.panel = undefined;
 		return new Promise((resolve) => {
@@ -227,7 +234,13 @@ export class MissionApp {
 				resolve(value);
 			};
 			const cancel = () => close();
-			const picker = new Picker(title, items, Math.max(1, Math.min(10, this.terminal.rows - 7)), close);
+			const picker = new Picker(
+				title,
+				items,
+				Math.max(1, Math.min(10, this.terminal.rows - 7)),
+				close,
+				pickerOptions,
+			);
 			const overlay = this.tui.showOverlay(picker, { width: "85%", maxHeight: "95%", anchor: "center" });
 			this.#closePicker = cancel;
 			signal?.addEventListener("abort", cancel, { once: true });
@@ -241,9 +254,29 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
-	/** Shows a question and resolves with the next submission (Esc resolves undefined). */
+	/** Shows a prompt (picking among suggested options or entering custom text; Esc resolves undefined). */
 	ask(question: string, options?: string[], signal?: AbortSignal): Promise<string | undefined> {
-		return this.#ask(question, options, false, signal);
+		if (signal?.aborted) return Promise.resolve(undefined);
+		if (this.#asking) {
+			return new Promise<void>((resolve) => {
+				const onAbort = () => {
+					const idx = this.#askWaiters.indexOf(wake);
+					if (idx >= 0) this.#askWaiters.splice(idx, 1);
+					resolve();
+				};
+				const wake = () => {
+					signal?.removeEventListener("abort", onAbort);
+					resolve();
+				};
+				signal?.addEventListener("abort", onAbort, { once: true });
+				this.#askWaiters.push(wake);
+			}).then(() => (signal?.aborted ? undefined : this.ask(question, options, signal)));
+		}
+		this.#asking = true;
+		return this.#ask(question, options, false, signal).finally(() => {
+			this.#asking = false;
+			this.#askWaiters.shift()?.();
+		});
 	}
 
 	/** Keeps sensitive input out of the Editor, its history and the transcript. */
@@ -258,10 +291,44 @@ export class MissionApp {
 		signal?: AbortSignal,
 	): Promise<string | undefined> {
 		if (signal?.aborted || this.#answer) return Promise.resolve(undefined);
-		if (secret) this.#secret = "";
 		this.view.panel = undefined;
 		this.view.question = options?.length ? `${question} [${options.join(" / ")}]` : question;
 		this.view.note(`question: ${this.view.question}`);
+		this.tui.requestRender();
+		if (!secret && options && options.length > 0) {
+			const CUSTOM_SENTINEL = "__bedrock_custom_answer__";
+			const items: SelectItem[] = [
+				...options.map((opt, index) => ({
+					value: opt,
+					label: opt,
+					description: `Option ${index + 1}`,
+				})),
+				{
+					value: CUSTOM_SENTINEL,
+					label: "✎ Custom answer…",
+					description: "Switch to the editor to type a custom response",
+				},
+			];
+			return this.choose(`Prompt · ${question}`, items, signal, { allowCustom: true }).then((picked) => {
+				if (picked === CUSTOM_SENTINEL) {
+					return this.#promptEditor(`${question} (custom reply)`, false, signal);
+				}
+				this.view.question = undefined;
+				this.tui.requestRender();
+				return picked;
+			});
+		}
+		return this.#promptEditor(this.view.question, secret, signal);
+	}
+
+	#promptEditor(questionText: string, secret: boolean, signal?: AbortSignal): Promise<string | undefined> {
+		if (signal?.aborted || this.#answer) {
+			this.view.question = undefined;
+			this.tui.requestRender();
+			return Promise.resolve(undefined);
+		}
+		if (secret) this.#secret = "";
+		this.view.question = questionText;
 		this.tui.requestRender();
 		return new Promise((resolve) => {
 			const cancel = () => this.#answer?.(undefined);

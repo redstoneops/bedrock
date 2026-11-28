@@ -17,6 +17,10 @@ const theme = {
 	noMatch: () => paint("  No matching options", "\x1b[90m"),
 };
 
+export interface PickerOptions {
+	allowCustom?: boolean;
+}
+
 export class Picker {
 	readonly capturesViewportInput = true;
 	#query = "";
@@ -25,20 +29,36 @@ export class Picker {
 	#items: SelectItem[];
 	#onPick: (value?: string) => void;
 	#rows: number;
+	#allowCustom: boolean;
 
-	constructor(title: string, items: readonly SelectItem[], rows: number, onPick: (value?: string) => void) {
+	constructor(
+		title: string,
+		items: readonly SelectItem[],
+		rows: number,
+		onPick: (value?: string) => void,
+		options: PickerOptions = {},
+	) {
 		this.#title = title;
 		this.#items = [...items];
 		this.#rows = rows;
 		this.#onPick = onPick;
+		this.#allowCustom = options.allowCustom === true;
 		this.#list = this.#filteredList();
 	}
 
 	#filteredList(): SelectList {
-		const query = this.#query.toLowerCase().trim();
+		const rawQuery = this.#query.trim();
+		const query = rawQuery.toLowerCase();
 		const matches = this.#items.filter(({ value, label, description }) =>
 			`${value} ${label} ${description ?? ""}`.toLowerCase().includes(query),
 		);
+		if (this.#allowCustom && rawQuery.length > 0 && !matches.some((item) => item.value.toLowerCase() === query)) {
+			matches.push({
+				value: rawQuery,
+				label: `✎ Custom: "${rawQuery}"`,
+				description: "Submit custom reply",
+			});
+		}
 		const list = new SelectList(matches, this.#rows, theme, { maxPrimaryColumnWidth: 46 });
 		list.onSelect = (item) => this.#onPick(item.value);
 		list.onCancel = () => this.#onPick();
@@ -47,9 +67,10 @@ export class Picker {
 
 	render(width: number): string[] {
 		const inner = Math.max(0, width - 2);
+		const filterPrompt = this.#allowCustom ? "type to filter or enter custom reply" : "type to search";
 		return [
 			paint(`╭${fit(` ${this.#title} `, inner).trimEnd().padEnd(inner, "─")}╮`, "\x1b[36m"),
-			`│${fit(` Filter: ${this.#query || "type to search"}`, inner)}│`,
+			`│${fit(` Filter: ${this.#query || filterPrompt}`, inner)}│`,
 			...this.#list.render(inner).map((line) => `│${fit(line, inner)}│`),
 			`│${fit(" ↑/↓ move · Enter select · Esc close", inner)}│`,
 			paint(`╰${"─".repeat(inner)}╯`, "\x1b[36m"),

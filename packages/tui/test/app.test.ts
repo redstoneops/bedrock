@@ -357,4 +357,37 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(terminal.screen().some((row) => row.includes("│"))).toBe(false);
 		instance.stop();
 	});
+
+	it("lets the user answer an ask prompt via offered options, direct custom text, or the custom editor fallback", async () => {
+		const { app: instance, terminal } = app();
+		// 1. Pick offered option with arrows + Enter.
+		const p1 = instance.ask("Pick deploy target", ["staging", "production"]);
+		flush(instance);
+		expect(terminal.transcript()).toContain("staging");
+		expect(terminal.transcript()).toContain("production");
+		expect(terminal.transcript()).toContain("Custom answer");
+		terminal.type("\x1b[B");
+		terminal.type("\r");
+		await expect(p1).resolves.toBe("production");
+
+		// 2. Type custom answer directly into the option prompt and press Enter.
+		const p2 = instance.ask("Start Redis and confirm", ["Started", "Skip"]);
+		flush(instance);
+		typeLine(terminal, "Started on custom port 6380");
+		await expect(p2).resolves.toBe("Started on custom port 6380");
+
+		// 3. Choose "Custom answer…" and write in the editor.
+		const p3 = instance.ask("Confirm migration", ["Run", "Abort"]);
+		flush(instance);
+		terminal.type("\x1b[B");
+		terminal.type("\x1b[B");
+		terminal.type("\r");
+		await Promise.resolve();
+		flush(instance);
+		expect(instance.view.question).toContain("custom reply");
+		typeLine(terminal, "I ran alembic upgrade head");
+		await expect(p3).resolves.toBe("I ran alembic upgrade head");
+		expect(instance.view.question).toBeUndefined();
+		instance.stop();
+	});
 });

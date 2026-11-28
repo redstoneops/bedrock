@@ -54,6 +54,7 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | `/model [provider\|provider/model\|auto]` | refresh and pick an available worker model, optionally filter by provider, or clear the saved choice |
 | `/skills [add <path>]` | list or install local Markdown skills |
 | `/skill [name\|off]` | pick, select or disable a skill for this session |
+| interactive `ask` prompt | when an agent asks for action/clarification, select an offered option, type a custom answer directly, or pick `Custom answer…` without stopping the run |
 | permission popup | Allow / Don't allow / Allow all (the rest of the session); `--dangerously-skip-permissions` starts in allow-all |
 | `/btw <question>` | ask about the current work from the visible transcript; answered by a separate model call, never steered into the workers |
 | `/sidechat [question\|close\|clear]` | open a parallel read-only split-pane chat about the live task without interrupting or steering workers (`Ctrl+O` toggles focus, `Esc` returns focus) |

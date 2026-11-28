@@ -128,6 +128,10 @@ export interface RunWorkerOptions {
 	stallTurns?: number;
 	/** Autonomous relentless mode: higher persistence, more finish/nudge retries, never asks a human. */
 	relentless?: boolean;
+	/** Explicit user-selected model lock (`/model` or `--model`); refuses silent cross-provider jumps. */
+	pinnedModel?: boolean;
+	/** Called when provider recovery switches the active model mid-run. */
+	onModelSwitch?: (model: string) => void;
 	web?: WebToolsOptions;
 }
 
@@ -258,6 +262,13 @@ export function lastProviderError(messages: readonly AgentMessage[]): string | u
 	const last = messages.at(-1) as AssistantMessage | undefined;
 	if (!last || last.role !== "assistant" || last.stopReason !== "error") return undefined;
 	return last.errorMessage ?? "provider error";
+}
+
+/** Billing, balance, and account quota errors fail across every model of the same provider. */
+export function isBillingOrQuotaError(message: string): boolean {
+	return /\b402\b|insufficient[_\s-]?balance|insufficient_quota|billing|payment_required|exceeded your current quota/i.test(
+		message,
+	);
 }
 
 /** Rate limits, overload and network blips are worth a retry; auth and model errors are not. */
@@ -575,15 +586,38 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				await sleep(Math.min(30_000, 2000 * 2 ** transient), options.controller?.signal);
 				note = `transient provider error, retrying (${transient}/3): ${failure.slice(0, 160)}`;
 			} else {
-				const next = ai.fallbackModels(spec.role).find((candidate) => !tried.has(modelKey(candidate)));
+				const currentProvider = agent.state.model.provider;
+				const currentRef = modelKey(agent.state.model);
+				const candidates = ai.fallbackModels(spec.role).filter((candidate) => !tried.has(modelKey(candidate)));
+				const sameProvider = isBillingOrQuotaError(failure)
+					? undefined
+					: candidates.find((candidate) => candidate.provider === currentProvider);
+				const next = sameProvider ?? candidates[0];
 				if (!next) {
 					error = failure;
 					break;
 				}
+				if (next.provider !== currentProvider && options.pinnedModel && !options.relentless) {
+					const nextRef = modelKey(next);
+					if (!options.ask) {
+						error = failure;
+						break;
+					}
+					const decision = await options.ask(
+						`${currentRef} failed (${failure.slice(0, 140)}). Switch to ${nextRef}?`,
+						[`Stop (stay on ${currentRef})`, `Switch to ${nextRef}`],
+					);
+					if (!decision?.startsWith("Switch")) {
+						error = failure;
+						break;
+					}
+				}
 				tried.add(modelKey(next));
 				agent.state.model = next;
 				transient = 0;
-				note = `provider error on ${failure.slice(0, 120)}; switching to ${next.provider}/${next.id}`;
+				const nextRef = modelKey(next);
+				options.onModelSwitch?.(nextRef);
+				note = `provider error on ${failure.slice(0, 120)}; switching to ${nextRef}`;
 			}
 			options.onEvent?.({ type: "stopped", reason: note });
 			await agent.prompt(promptMessage);

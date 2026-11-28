@@ -340,6 +340,50 @@ describe("completion guarantees", () => {
 		expect(result.finalState).toBe("passed");
 	});
 
+	it("never silently jumps to another provider on 402 Insufficient Balance when model is pinned", async () => {
+		const root = repo({ "package.json": failing });
+		const deepseek = fauxProvider({ provider: "deepseek-faux", models: [{ id: "deepseek-chat" }] });
+		const anthropic = fauxProvider({ provider: "anthropic-faux", models: [{ id: "claude-opus" }] });
+		const models = createModels();
+		models.setProvider(deepseek.provider);
+		models.setProvider(anthropic.provider);
+
+		let anthropicCalls = 0;
+		deepseek.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: '402: {"message":"Insufficient Balance"}' }),
+		]);
+		anthropic.setResponses([
+			() => {
+				anthropicCalls += 1;
+				return fauxAssistantMessage("should not run without confirmation");
+			},
+		]);
+
+		const config = defaultConfig();
+		config.roles.default = "deepseek-faux/deepseek-chat";
+		config.roles.roles.worker = { model: "deepseek-faux/deepseek-chat" };
+		const ledger = new Ledger({ path: ":memory:" });
+		const errors: string[] = [];
+
+		const result = await runMission({
+			mission: mission(root),
+			ai: new Ai({ config, models }),
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: ledger as unknown as LedgerSink & never,
+			maxAttempts: 1,
+			guardFinish: false,
+			pinnedModel: true,
+			onEvent: (e) => {
+				if (e.type === "notice" && e.level === "error") errors.push(e.text);
+			},
+		});
+		expect(anthropicCalls).toBe(0);
+		expect(result.finalState).toBe("failed");
+		expect(errors.some((msg) => msg.includes("Insufficient Balance"))).toBe(true);
+		ledger.close();
+	});
+
 	it("ends UNVERIFIED, never PASSED, when nothing can be checked", async () => {
 		const root = repo({ "README.md": "notes\n" });
 		const { ai } = aiWith([finish("wrote notes")]);

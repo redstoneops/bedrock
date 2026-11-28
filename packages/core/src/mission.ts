@@ -147,9 +147,14 @@ export interface MissionOptions {
 	/** Give workers the persistent Python kernel as a tool (auto-enabled in `--hours`/`--relentless` when python3 exists). */
 	kernel?: boolean;
 	contextBudgetTokens?: number;
+	/** Budget policy override. */
 	policy?: BudgetPolicy;
 	/** Edit tools for workers (default hashline). */
 	edits?: EditTool[];
+	/** Explicit user-selected model lock; prevents silent cross-provider fallback unless relentless. */
+	pinnedModel?: boolean;
+	/** Called when the active worker model changes due to recovery or rotation. */
+	onModel?: (model: string) => void;
 	web?: WebToolsOptions;
 }
 
@@ -605,6 +610,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					contextBudgetTokens: contextBudget,
 					compactWithModel: Boolean(options.modelPlanning),
 					relentless: options.relentless,
+					pinnedModel: options.pinnedModel,
+					onModelSwitch: (nextModel) => {
+						options.onModel?.(nextModel);
+						notice(`switched active worker model to ${nextModel}`, "warning");
+					},
 					edits: options.edits,
 					web: options.web,
 					minEffortTurns: options.minEffortTurns ?? (options.longHorizon || options.relentless ? 150 : 40),
@@ -683,7 +693,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			}),
 		);
 		workersUsed += workers.length;
-		for (const outcome of outcomes) summaries.push(outcome.report.summary);
+		for (const outcome of outcomes) {
+			summaries.push(outcome.report.summary);
+			if (outcome.error) notice(outcome.error, "error");
+		}
 		if (controller?.cancelled) break;
 
 		// 5. Verify each candidate in its own tree, sequentially (suites share ports and caches).

@@ -513,6 +513,8 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 				workerGuidance: hooks.workerGuidance,
 				longHorizon: cli.longHorizon,
 				relentless: cli.relentless,
+				pinnedModel: Boolean(str(cli.values.model) || config.roles.roles.worker?.model),
+				onModel: hooks.onModel,
 				resume: cli.values.resume === true,
 				advisor: config.loop.advisor && !runtime.scripted,
 				redTeam: config.loop.redTeam && !runtime.scripted,

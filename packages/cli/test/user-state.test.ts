@@ -59,3 +59,13 @@ it("persists the selected worker model without overriding a project pin on next 
 	saveModel();
 	expect(savedModel()).toBeUndefined();
 });
+
+it("keeps prompt history across sessions, collapsing repeats", async () => {
+	const root = fixture();
+	const { appendHistory, loadHistory, historyPath } = await import("../src/history.ts");
+	appendHistory("fix the parser");
+	appendHistory("fix the parser");
+	appendHistory("/model");
+	expect(loadHistory()).toEqual(["fix the parser", "/model"]);
+	expect(historyPath().startsWith(root)).toBe(true);
+});

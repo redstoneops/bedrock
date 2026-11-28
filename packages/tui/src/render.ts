@@ -67,44 +67,84 @@ function duration(ms: number): string {
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/** The header: spinner, mission, phase, budget, elapsed time. */
+/** A compact progress bar: `▰▰▰▱▱`. */
+export function bar(fraction: number, cells = 8, color = CYAN): string {
+	const filled = Math.max(0, Math.min(cells, Math.round(fraction * cells)));
+	return `${paint("▰".repeat(filled), color)}${paint("▱".repeat(cells - filled), GRAY)}`;
+}
+
+/** The header: spinner, phase, goal on the left; model, spend bar and elapsed time on the right. */
 export function renderHeader(view: MissionView, width: number, now = Date.now()): string {
 	const spin = view.busy
 		? paint(SPINNER[Math.floor(now / 100) % SPINNER.length] ?? "·", CYAN)
-		: paint("■", view.proof?.finalState === "passed" ? GREEN : GRAY);
-	const budget = view.budgetUsd ? `${money(view.costUsd)} / ${money(view.budgetUsd)}` : money(view.costUsd);
+		: paint("■", view.proof?.finalState === "passed" ? GREEN : view.proof ? YELLOW : GRAY);
+	const spend = view.budgetUsd
+		? `${bar(view.costUsd / view.budgetUsd, 6, view.costUsd / view.budgetUsd > 0.8 ? RED : GREEN)} ${money(view.costUsd)}/${money(view.budgetUsd)}`
+		: money(view.costUsd);
 	const phase = view.layout === "chat" ? "quick" : view.phase;
-	const left = `${spin} ${paint("Bedrock", BOLD)} ${DIM}·${RESET} ${phase} ${DIM}·${RESET} ${view.goal || paint("no mission yet", DIM)}`;
-	const right = `${budget} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.elapsedMs(now)) : "--"}`;
+	const model = view.model ? `${paint(view.model.split("/").at(-1) ?? view.model, MAGENTA)} ${DIM}·${RESET} ` : "";
+	const left = `${spin} ${paint("Bedrock", BOLD)} ${DIM}·${RESET} ${paint(phase, CYAN)} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "no mission yet", DIM)}`;
+	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.elapsedMs(now)) : "--"}`;
 	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
 	return `${fit(left, leftWidth)}  ${right}`;
+}
+
+/** The line under the header: live activity while busy, otherwise the status or the pending question. */
+export function renderStatus(view: MissionView, width: number, now = Date.now()): string {
+	if (view.question) return fit(paint(`? ${view.question}`, `${BOLD}${YELLOW}`), width);
+	if (!view.busy) return fit(paint(view.status, DIM), width);
+	const parts: string[] = [];
+	const milestones = view.milestones();
+	if (milestones.length) {
+		const done = milestones.filter((item) => item.status === "passed").length;
+		parts.push(`${bar(done / milestones.length, 5, GREEN)} M ${done}/${milestones.length}`);
+	}
+	const approaches = view.approaches();
+	if (approaches.length) parts.push(`round ${approaches.at(-1)?.title.split(".")[0] ?? "1"}`);
+	const running = [...view.workers.values()].filter(
+		(worker) => worker.status === "running" || worker.status === "starting",
+	);
+	if (running.length)
+		parts.push(
+			`${running.length} worker${running.length > 1 ? "s" : ""} · turn ${Math.max(...running.map((worker) => worker.turns))}`,
+		);
+	const activity = view.activity();
+	const doing = activity
+		? `${paint("▸", CYAN)} ${activity.label} ${paint(duration(Math.max(0, now - activity.since)), DIM)}`
+		: paint(view.status || "thinking…", DIM);
+	const meta = parts.length ? `${paint(parts.join(" · "), DIM)}  ` : "";
+	return fit(`${meta}${doing}`, width);
 }
 
 const STATUS_ICON: Record<string, string> = {
 	passed: paint("✓", GREEN),
 	failed: paint("✗", RED),
 	running: paint("◐", YELLOW),
-	planned: paint("·", DIM),
+	planned: paint("○", DIM),
 	pruned: paint("✗", DIM),
 	abandoned: paint("·", DIM),
 };
 
-/** The strategy tree, with status per branch. */
+/** Milestones with a progress bar, then the approaches tried, newest last. */
 export function renderStrategy(view: MissionView, width: number): string[] {
-	const lines: string[] = [paint("STRATEGY", BOLD)];
-	const nodes = view.strategy.nodes;
-	const root = nodes[view.strategy.rootId];
-	if (!root) {
-		lines.push(paint("  (no plan yet)", DIM));
-		return lines.map((line) => fit(line, width));
+	const lines: string[] = [];
+	const root = view.strategy.nodes[view.strategy.rootId];
+	if (!root) return [paint("PLAN", BOLD), paint("  (no plan yet)", DIM)].map((line) => fit(line, width));
+	const milestones = view.milestones();
+	if (milestones.length) {
+		const done = milestones.filter((item) => item.status === "passed").length;
+		lines.push(
+			`${paint("MILESTONES", BOLD)} ${bar(done / milestones.length, 6, GREEN)} ${done}/${milestones.length}`,
+		);
+		for (const item of milestones) lines.push(`  ${STATUS_ICON[item.status] ?? "○"} ${item.title}`);
 	}
-	lines.push(`  ${STATUS_ICON[root.status] ?? "·"} ${root.title}`);
-	for (const [index, id] of (root.children ?? []).entries()) {
-		const node = nodes[id];
-		if (!node) continue;
-		const branch = index === root.children.length - 1 ? "└─" : "├─";
-		lines.push(`  ${branch} ${STATUS_ICON[node.status] ?? "·"} ${node.title}`);
-	}
+	const approaches = view.approaches();
+	lines.push(paint(`APPROACHES${approaches.length ? ` (${approaches.length})` : ""}`, BOLD));
+	if (!approaches.length) lines.push(paint("  (planning…)", DIM));
+	// Show the latest attempts when there are many; the count says how many came before.
+	const shown = approaches.slice(-6);
+	if (approaches.length > shown.length) lines.push(paint(`  … ${approaches.length - shown.length} earlier`, DIM));
+	for (const item of shown) lines.push(`  ${STATUS_ICON[item.status] ?? "·"} ${item.title}`);
 	return lines.map((line) => fit(line, width));
 }
 
@@ -195,16 +235,23 @@ export function renderConversation(view: MissionView, width: number, height: num
 	return out.slice(-height).map((line) => fit(line, width));
 }
 
-/** Ledger strip: counts a reader scans for "is this grounded?". */
+/** Footer: ledger counts (is this grounded?) on the left, access mode and key hints on the right. */
 export function renderLedger(view: MissionView, width: number): string {
 	const parts = [
 		`facts ${view.ledger.byKind.fact}`,
-		`hyp ${view.ledger.openHypotheses} open`,
 		`evidence ${view.ledger.byKind.evidence}`,
+		`hyp ${view.ledger.openHypotheses}`,
 		`risks ${view.ledger.risks}`,
 	];
-	const budget = view.budgetAction ? ` · next: ${view.budgetAction.action}` : "";
-	return fit(paint(`LEDGER  ${parts.join(" · ")}${budget}`, DIM), width);
+	const next = view.budgetAction ? ` · next: ${view.budgetAction.action}` : "";
+	const keys = view.busy ? "type to steer · Esc interrupt · Ctrl+K agents" : "↑↓ history · Ctrl+P commands · /help";
+	const access = view.access
+		? `${view.access.startsWith("NO") || view.access === "allow-all" ? paint(view.access, RED) : paint(view.access, DIM)} · `
+		: "";
+	const right = `${access}${paint(keys, DIM)}`;
+	const left = paint(`LEDGER ${parts.join(" · ")}${next}`, DIM);
+	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
+	return `${fit(left, leftWidth)}  ${right}`;
 }
 
 /** The ledger pane, when expanded. */
@@ -276,10 +323,7 @@ export interface RenderOptions {
 export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
 	const withInput = options.input !== false;
 	const header = renderHeader(view, width, options.now);
-	const status = fit(
-		paint(view.question ? `question: ${view.question}` : view.status, view.question ? YELLOW : DIM),
-		width,
-	);
+	const status = renderStatus(view, width, options.now);
 	const chrome = 3 + (withInput ? 1 : 0);
 	const bodyHeight = Math.max(3, height - chrome);
 	const body: string[] = [];

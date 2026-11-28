@@ -51,6 +51,10 @@ export interface MissionAppOptions {
 	onQuit?: () => void;
 	/** Extra slash commands owned by the surface; return true when handled. */
 	onCommand?: (command: string, args: string) => boolean;
+	/** Prompts from earlier sessions, oldest first; ↑ in the editor recalls them. */
+	history?: string[];
+	/** Called with every submitted prompt or command (never answers to questions or secrets). */
+	onHistory?: (text: string) => void;
 	/** Ticks the clock and spinner; 0 disables (tests). */
 	tickMs?: number;
 }
@@ -95,6 +99,7 @@ export class MissionApp {
 			applyCompletion: (...args) => commands.applyCompletion(...args),
 		});
 		this.editor.onSubmit = (text) => this.#submit(text);
+		for (const entry of options.history ?? []) this.editor.addToHistory(entry);
 		// The cockpit fills the screen above the editor (3 rows: border, line, border).
 		this.cockpit.rows = () => Math.max(8, this.terminal.rows - 3);
 		this.tui.addChild(this.cockpit);
@@ -193,6 +198,7 @@ export class MissionApp {
 			);
 			if (choice === "all") {
 				this.#allowAll = true;
+				this.view.access = "allow-all";
 				this.view.note("permissions: allowing everything for the rest of this session");
 			}
 			this.view.note(`permission ${choice === "deny" || !choice ? "denied" : "granted"}: ${title}`);
@@ -275,6 +281,7 @@ export class MissionApp {
 		}
 		if (trimmed.length === 0) return;
 		this.editor.addToHistory(trimmed);
+		this.#options.onHistory?.(trimmed);
 		if (trimmed.startsWith("/")) {
 			const boundary = trimmed.search(/\s/);
 			this.#command(

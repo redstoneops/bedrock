@@ -186,7 +186,7 @@ describe("MissionApp on a virtual terminal", () => {
 		flush(instance);
 		const text = terminal.transcript();
 		expect(text).toContain("quick");
-		expect(text).not.toContain("STRATEGY");
+		expect(text).not.toContain("APPROACHES");
 		instance.stop();
 	});
 
@@ -260,6 +260,22 @@ describe("MissionApp on a virtual terminal", () => {
 		await expect(second).resolves.toBe(true);
 		expect(instance.allowAll).toBe(true);
 		await expect(instance.permit("anything", "else")).resolves.toBe(true);
+		instance.stop();
+	});
+
+	it("recalls prompts from earlier sessions with the up arrow and reports new ones", () => {
+		const recorded: string[] = [];
+		const { app: instance, terminal } = app({
+			history: ["older goal", "yesterday's goal"],
+			onHistory: (text) => recorded.push(text),
+		});
+		terminal.type("\x1b[A");
+		expect(instance.editor.getText()).toBe("yesterday's goal");
+		terminal.type("\x1b[A");
+		expect(instance.editor.getText()).toBe("older goal");
+		instance.editor.setText("");
+		typeLine(terminal, "new goal");
+		expect(recorded).toEqual(["new goal"]);
 		instance.stop();
 	});
 });

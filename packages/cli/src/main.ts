@@ -37,6 +37,7 @@ import { shortId } from "@bedrock/protocol";
 import { validateWebHost } from "@bedrock/sandbox";
 import { MissionApp } from "@bedrock/tui";
 import { applyOverrides, loadConfig } from "./config.ts";
+import { appendHistory, loadHistory } from "./history.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
 import {
 	assertExternalAuth,
@@ -351,6 +352,8 @@ interface MissionHooks {
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
 	onPermission?: (request: PermissionRequest, decision: PermissionDecision) => Promise<boolean>;
 	requestNetwork?: (command: string) => Promise<boolean>;
+	/** Called with `provider/model` once the worker model is resolved. */
+	onModel?: (model: string) => void;
 	approveGate?: Parameters<typeof runMission>[0]["approveGate"];
 	/** Called with the running cost before each event is emitted. */
 	onCost?: (usd: number) => void;
@@ -393,6 +396,8 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 				at: new Date().toISOString(),
 			}),
 		);
+		const worker = runtime.ai.resolve("worker").model;
+		hooks.onModel?.(`${worker.provider}/${worker.id}`);
 		return await runMission({
 			mission: newMission(runtime, config, workspace, goal, list(cli.values.gate)),
 			ai: runtime.ai,
@@ -476,6 +481,8 @@ async function missionMode(
 	let exitCode = 0;
 	const models = providerModels();
 	const app: MissionApp = new MissionApp({
+		history: loadHistory(),
+		onHistory: appendHistory,
 		onSubmit: (text) => {
 			if (account.pending) return;
 			if (controller && app.view.busy) {
@@ -511,6 +518,9 @@ async function missionMode(
 				controller,
 				workerGuidance: skills.context(),
 				onCost: (usd) => app.setCost(usd, config.budget.usd),
+				onModel: (model) => {
+					app.view.model = model;
+				},
 				emit: (event) => app.apply(event),
 				ask: (question, options) => app.ask(question, options),
 				requestNetwork: (command) => askNetwork(app, command),
@@ -570,6 +580,8 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 		let turnGeneration = 0;
 		const app: MissionApp = new MissionApp({
 			layout: "chat",
+			history: loadHistory(),
+			onHistory: appendHistory,
 			onSubmit: (text) => {
 				if (!account.pending) void send(text);
 			},
@@ -620,6 +632,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				await prepareAi(runtime.ai, runtime.scripted, (text) => app.note(text));
 				if (generation !== turnGeneration) return;
 				const model = runtime.ai.resolve("worker").model;
+				app.view.model = `${model.provider}/${model.id}`;
 				const guidance = skills.context();
 				const previous = session?.agent.state.model;
 				if (previous && (previous.provider !== model.provider || previous.id !== model.id)) {
@@ -654,6 +667,13 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 
 /** Tells the human what the agent may touch, once, at startup. */
 function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
+	app.view.model ??= config.roles.roles.worker?.model;
+	app.view.access =
+		cli.values["dangerously-skip-permissions"] === true
+			? "allow-all"
+			: config.permissions === "yolo"
+				? "NO SANDBOX"
+				: `sandboxed · net ${config.network === "all" ? "on" : "ask"}`;
 	if (cli.values["dangerously-skip-permissions"] === true) {
 		app.setAllowAll(true);
 		app.note("DANGEROUSLY SKIPPING PERMISSIONS: no sandbox, no prompts; the agent can run anything as you");

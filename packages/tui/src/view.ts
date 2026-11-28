@@ -90,6 +90,10 @@ export class MissionView {
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
 	panel?: { title: string; lines: string[]; offset: number };
+	/** `provider/model` of the worker role, for the header. */
+	model?: string;
+	/** Short access summary for the footer, e.g. "sandboxed", "NO SANDBOX", "allow-all". */
+	access?: string;
 	/** True while a mission or quick turn is running. */
 	busy = false;
 	/** A pending question from the agent; the next submit answers it. */
@@ -221,7 +225,7 @@ export class MissionView {
 				this.holdoutHidden = event.result.holdout.length === 0;
 				this.#push({
 					kind: "verification",
-					text: `${event.result.passed ? "PASSED" : "FAILED"} (${event.result.visible.filter((run) => run.status === "passed").length}/${event.result.visible.length} visible, ${event.result.holdout.length} holdout)`,
+					text: `${event.result.visible.length + event.result.holdout.length === 0 ? "NO CHECKS RAN — unverified" : event.result.passed ? "PASSED" : "FAILED"} (${event.result.visible.filter((run) => run.status === "passed").length}/${event.result.visible.length} visible, ${event.result.holdout.length} holdout)`,
 				});
 				break;
 			case "suspicion":
@@ -319,6 +323,30 @@ export class MissionView {
 		const printable = data.replace(/[\u0000-\u001f]/g, "");
 		this.steering += printable;
 		return "none";
+	}
+
+	/** The tool card currently running, newest first: what the agent is doing right now. */
+	activity(): { label: string; since: number } | undefined {
+		for (let index = this.conversation.length - 1; index >= 0; index--) {
+			const line = this.conversation[index];
+			if (line.kind === "tool" && line.card?.status === "running")
+				return { label: line.text, since: Date.parse(line.card.startedAt) || Date.now() };
+		}
+		return undefined;
+	}
+
+	/** Milestone nodes (titles `M1 …`) and how many have passed. */
+	milestones(): { title: string; status: string }[] {
+		return Object.values(this.strategy.nodes)
+			.filter((node) => /^M\d+ /.test(node.title))
+			.map((node) => ({ title: node.title, status: node.status }));
+	}
+
+	/** Approach nodes (titles `r.i …`), the attempts the mission has made. */
+	approaches(): { title: string; status: string }[] {
+		return Object.values(this.strategy.nodes)
+			.filter((node) => /^\d+\.\d+ /.test(node.title))
+			.map((node) => ({ title: node.title, status: node.status }));
 	}
 
 	/** Total wall clock since the mission started, for the header. */

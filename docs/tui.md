@@ -51,7 +51,14 @@ terminal scrollback when you quit.
 | `/status` `/cost` | session information and estimated model spend |
 | `/help` `/gate` `/agents` `/ledger` `/proof` `/clear` `/quit` | help, inspection and navigation |
 
-Editor history, paste handling and line editing come from pi-tui's `Editor`.
+Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in
+`~/.bedrock/history.jsonl` (`packages/cli/src/history.ts`, last 1000, owner-only); ↑/↓ recall them. Answers to
+questions and secrets are never recorded.
+
+The header shows phase, goal, worker model, a spend bar and elapsed time. The line below shows live activity:
+milestone progress, round, running workers and turn, and the tool running right now with its duration. The
+left pane lists milestones with a progress bar and the approaches tried; the footer shows ledger counts, the
+access mode (`sandboxed · net ask`, `NO SANDBOX`, `allow-all`) and context-sensitive key hints.
 Command panels scroll with arrows or Page Up/Down and close with Esc. Menus do not require a search
 query: arrows and Enter suffice. A Quick chat starts a fresh model conversation when its selected
 model or skill changes; previous turns are not sent to the new conversation.

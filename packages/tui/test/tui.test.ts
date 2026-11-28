@@ -142,13 +142,23 @@ function populate(view: MissionView): MissionView {
 		view.strategy.nodes[child] = {
 			id: child,
 			parentId: root,
-			title: "B incremental",
+			title: "1.1 B incremental",
 			hypothesis: "h",
 			risks: [],
 			status: "passed",
 			children: [],
 		};
-		view.strategy.nodes[root].children = [child];
+		const milestone = createId("strategy");
+		view.strategy.nodes[milestone] = {
+			id: milestone,
+			parentId: root,
+			title: "M1 lexer compiles",
+			hypothesis: "h",
+			risks: [],
+			status: "passed",
+			children: [],
+		};
+		view.strategy.nodes[root].children = [milestone, child];
 	}
 	return view;
 }
@@ -223,7 +233,9 @@ describe("renderMission", () => {
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(80);
 		const text = lines.map((line) => stripVTControlCharacters(line)).join("\n");
 		expect(text).toContain("Bedrock");
-		expect(text).toContain("STRATEGY");
+		expect(text).toContain("MILESTONES");
+		expect(text).toContain("M1 lexer compiles");
+		expect(text).toContain("1.1 B incremental");
 		expect(text).toContain("GATE 3/3");
 		expect(text).toContain("LEDGER");
 		expect(text).toContain("edit src/lexer.rs");
@@ -236,7 +248,7 @@ describe("renderMission", () => {
 		const lines = renderMission(view, 40, 24);
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
 		const text = lines.map((line) => stripVTControlCharacters(line)).join("\n");
-		expect(text).toContain("STRATEGY");
+		expect(text).toContain("GATE");
 	});
 
 	it("shows a locked holdout row when holdouts ran", () => {

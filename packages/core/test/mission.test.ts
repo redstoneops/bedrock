@@ -157,6 +157,7 @@ describe("runMission", () => {
 			maxAttempts: 1,
 			worktreeRoot: worktreeRoot(),
 			guardFinish: false,
+			minEffortTurns: 0,
 		});
 		expect(result.finalState).toBe("failed");
 		expect(result.proof.summary).toContain("No candidate passed");
@@ -374,6 +375,7 @@ describe("long-horizon missions", () => {
 			maxParallel: 1,
 			worktreeRoot: worktreeRoot(),
 			guardFinish: false,
+			minEffortTurns: 0,
 			milestones: true,
 			onEvent: (event) => {
 				if (event.type === "notice") events.push(event.text);
@@ -383,5 +385,70 @@ describe("long-horizon missions", () => {
 		expect(result.finalState).toBe("passed");
 		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("a\n");
 		expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("b\n");
+	});
+});
+
+describe("persistence and delegation", () => {
+	it("refuses an early finish when nothing can verify it, honestly and without claiming the task is easy", async () => {
+		const root = repo({ "README.md": "x\n" });
+		const seen: string[] = [];
+		const { ai } = aiWith([
+			fauxAssistantMessage([
+				fauxToolCall("finish", { summary: "impossible, stopping", checks: [], unverified: [] }),
+			]),
+			(context: { messages: readonly unknown[] }) => {
+				seen.push(JSON.stringify(context.messages.at(-1)));
+				return fauxAssistantMessage([fauxToolCall("write", { path: "notes.md", content: "lemma 1\n" })]);
+			},
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "partial", checks: [], unverified: ["rest"] })]),
+		]);
+		await runMission({
+			mission: mission(root),
+			ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			maxAttempts: 1,
+			worktreeRoot: worktreeRoot(),
+			minEffortTurns: 2,
+		});
+		expect(seen[0]).toContain("finish rejected");
+		expect(seen[0]).toContain("Never fake a result");
+		expect(seen[0]).not.toMatch(/easy|definitely solvable/i);
+	});
+
+	it("runs a subagent with its own report and refuses more than two at once", async () => {
+		const { ai, faux } = aiWith([]);
+		const root = repo({ "a.txt": "hello\n" });
+		const { createSubagentTool } = await import("../src/index.ts");
+		const context = {
+			workspace: root,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+		};
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		faux.setResponses([
+			async () => {
+				await gate;
+				return fauxAssistantMessage("report one: a.txt says hello");
+			},
+			async () => {
+				await gate;
+				return fauxAssistantMessage("report two");
+			},
+		]);
+		const tool = createSubagentTool({ ai, context });
+		const first = tool.execute("1", { task: "read a.txt" });
+		const second = tool.execute("2", { task: "other" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const third = await tool.execute("3", { task: "too many" });
+		expect(third.isError).toBe(true);
+		expect(JSON.stringify(third.content)).toContain("already running");
+		release();
+		expect(JSON.stringify((await first).content)).toContain("report one");
+		expect((await second).isError).toBeUndefined();
 	});
 });

@@ -52,7 +52,7 @@ export function digestMessages(messages: AgentMessage[], limit = 8, maxChars = 6
 
 /** True for notes that tell the worker to stop, give up or settle for reporting a blocker. */
 export function recommendsStopping(text: string): boolean {
-	return /\b(stop|halt|give up|giving up|abandon|bail|cease|terminate the attempt|report (this|the) (blocker|obstruction)|should not (continue|proceed)|cannot be completed|is unsolvable|unprovable)\b/i.test(
+	return /\b(stop\w*|halt\w*|give up|giving up|abandon|bail|cease|terminate the attempt|report (this|the) (blocker|obstruction)|should not (continue|proceed)|cannot be completed|is unsolvable|unprovable)\b/i.test(
 		text,
 	);
 }

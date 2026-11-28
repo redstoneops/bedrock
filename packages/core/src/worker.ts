@@ -26,6 +26,7 @@ import type { AdvisorVerdict } from "./advisor.ts";
 import { maskOldObservations } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
 import { gateText } from "./prompts.ts";
+import { createSubagentTool } from "./subagent.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
 export type WorkerEvent =
@@ -104,10 +105,12 @@ export interface RunWorkerOptions {
 	 */
 	verifyFinish?: (signal?: AbortSignal) => Promise<string | undefined>;
 	/**
-	 * Without checks to verify a finish, one early finish with no file changes is rejected when it
-	 * comes before this many turns, so a worker cannot quit after a quick look (default 0: off).
+	 * Persistence when nothing can verify a finish: finishes before this many turns are rejected
+	 * (up to 4 times) with a push to keep making verifiable progress (default 0: off).
 	 */
 	minEffortTurns?: number;
+	/** Expose the `subagent` tool (default true). */
+	subagents?: boolean;
 	/** How many failing finishes are rejected before the worker may stop anyway (default 3). */
 	maxFinishRejections?: number;
 	web?: WebToolsOptions;
@@ -203,6 +206,22 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 	return undefined;
 }
 
+/**
+ * Why an early finish was refused. Honest on purpose: the harness never claims a problem is easy
+ * or solvable (that invites fabricated solutions); it demands more verified progress.
+ */
+export function persistenceMessage(turns: number, minimum: number, edits: number): string {
+	return [
+		`[harness] finish rejected: ${turns} of at least ${minimum} turns used${edits === 0 ? ", and no file in the workspace has changed" : ""}. The budget allows much more work; stopping now wastes it.`,
+		"Whether the full goal is reachable is unknown, and that is fine. What matters is verified progress. Keep going:",
+		"- Write down the sub-problems and attack the most tractable one first: a special case, a weaker statement, a lemma, a smaller reproduction.",
+		"- Produce real artifacts in the workspace (code, formal statements, partial proofs, experiments) and check each with a command.",
+		"- If an approach is stuck, try a genuinely different one: research it (web_search, web_fetch), delegate an exploration to a subagent, or reformulate the problem.",
+		"- Never fake a result: no hardcoded answers, no `sorry`/axioms passed off as proofs, no weakened checks. The verifier and the human will check.",
+		"Finish only when the goal is met, or when the remaining obstruction is precise, evidenced, and you have exhausted concrete approaches to it.",
+	].join("\n");
+}
+
 function modelKey(model: { provider: string; id: string }): string {
 	return `${model.provider}/${model.id}`;
 }
@@ -290,6 +309,18 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let report: FinishReport | undefined;
 	const tools: AgentTool[] = [
 		...createTools(toolContext, { edits: options.edits, web: options.web }),
+		...(options.subagents === false
+			? []
+			: [
+					createSubagentTool({
+						ai,
+						context: toolContext,
+						edits: options.edits,
+						web: options.web,
+						signal: () => options.controller?.signal,
+						onEvent: (text) => options.onEvent?.({ type: "stopped", reason: text }),
+					}) as AgentTool,
+				]),
 		createLedgerTool({
 			missionId: mission.id,
 			workerId: options.workerId,
@@ -311,7 +342,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let nudges = 0;
 	let toolsThisTurn = 0;
 	let edits = 0;
-	let effortChallenged = false;
+	let effortRejections = 0;
 	const maxRejections = options.maxFinishRejections ?? 3;
 
 	const agent = new Agent({
@@ -371,16 +402,16 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		},
 		afterToolCall: async (context, signal) => {
 			if (context.toolCall.name !== "finish") return undefined;
-			if (!options.verifyFinish && !effortChallenged && edits === 0 && stats.turns < (options.minEffortTurns ?? 0)) {
-				effortChallenged = true;
+			if (
+				!options.verifyFinish &&
+				effortRejections < 4 &&
+				stats.turns < (options.minEffortTurns ?? 0) &&
+				!options.controller?.cancelled
+			) {
+				effortRejections += 1;
 				report = undefined;
 				return {
-					content: [
-						{
-							type: "text",
-							text: `[harness] finish rejected: ${stats.turns} turns in and no file has changed. Nothing can verify this finish, so make a genuine attempt first: set up the workspace, produce the artifacts the task asks for (even partial ones), and check them with real commands. Finish again once you have real work or a precise, evidenced obstruction you tried to get around.`,
-						},
-					],
+					content: [{ type: "text", text: persistenceMessage(stats.turns, options.minEffortTurns ?? 0, edits) }],
 					isError: true,
 					terminate: false,
 				};

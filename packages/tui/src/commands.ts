@@ -3,6 +3,7 @@
 export const SLASH_COMMANDS = [
 	{ name: "help", description: "Browse commands and shortcuts" },
 	{ name: "goal", description: "Start a verified mission", argumentHint: "<goal>" },
+	{ name: "btw", description: "Ask about the current work without interrupting it", argumentHint: "<question>" },
 	{ name: "plan", description: "Inspect the current strategy, or preview a goal", argumentHint: "[goal]" },
 	{ name: "status", description: "Show the current session status" },
 	{ name: "cost", description: "Show estimated spend and budget" },

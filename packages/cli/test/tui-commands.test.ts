@@ -49,3 +49,42 @@ it("routes /goal to the mission start, guards a busy run and displays the record
 		app.stop();
 	}
 });
+
+it("answers /btw from the transcript while busy, without submitting a steer", async () => {
+	const { Ai } = await import("@bedrock/ai");
+	const { defaultConfig } = await import("@bedrock/protocol");
+	const { createModels, fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+	const { btwCommand } = await import("../src/btw.ts");
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	let prompt = "";
+	faux.setResponses([
+		(context) => {
+			prompt = JSON.stringify(context.messages);
+			return fauxAssistantMessage("It is running the parser tests.");
+		},
+	]);
+	const ai = new Ai({ config: defaultConfig(), models });
+	const terminal = new VirtualTerminal(100, 28);
+	const submitted: string[] = [];
+	const app: MissionApp = new MissionApp({
+		terminal,
+		tickMs: 0,
+		onSubmit: (text) => submitted.push(text),
+		onCommand: (command, args) => btwCommand(app, command, args, async () => ai),
+	});
+	app.start();
+	try {
+		app.setBusy(true);
+		app.note("$ npm test -- parser");
+		for (const char of "/btw what is it doing?") terminal.type(char);
+		terminal.type("\r");
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(submitted).toEqual([]);
+		expect(prompt).toContain("npm test -- parser");
+		expect(app.view.conversation.at(-1)?.text).toBe("↳ It is running the parser tests.");
+	} finally {
+		app.stop();
+	}
+});

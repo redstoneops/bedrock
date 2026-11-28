@@ -9,8 +9,9 @@ import type { ArtifactStore } from "@bedrock/context";
 import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
-import { Agent } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { forwardWorkerEvent } from "./mission.ts";
+import { createSubagentTool } from "./subagent.ts";
 import { toWorkerEvent } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
@@ -46,18 +47,19 @@ export class QuickSession {
 	constructor(options: QuickSessionOptions) {
 		this.#options = options;
 		const resolved = options.ai.resolve("worker");
-		const tools = createTools(
-			{
-				workspace: options.workspace,
-				sandbox: options.sandbox,
-				artifacts: options.artifacts,
-				todos: [],
-				ask: options.ask,
-				onPermission: options.onPermission,
-				requestNetwork: options.requestNetwork,
-			},
-			{ edits: options.edits, web: options.web },
-		);
+		const context: ToolContext = {
+			workspace: options.workspace,
+			sandbox: options.sandbox,
+			artifacts: options.artifacts,
+			todos: [],
+			ask: options.ask,
+			onPermission: options.onPermission,
+			requestNetwork: options.requestNetwork,
+		};
+		const tools = [
+			...createTools(context, { edits: options.edits, web: options.web }),
+			createSubagentTool({ ai: options.ai, context, edits: options.edits, web: options.web }) as AgentTool,
+		];
 		this.agent = new Agent({
 			initialState: {
 				systemPrompt: options.systemPrompt ?? QUICK_SYSTEM_PROMPT,

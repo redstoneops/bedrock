@@ -36,6 +36,7 @@ import type {
 import { shortId } from "@bedrock/protocol";
 import { validateWebHost } from "@bedrock/sandbox";
 import { MissionApp } from "@bedrock/tui";
+import { btwCommand } from "./btw.ts";
 import { applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
@@ -420,6 +421,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
 			modelPlanning: !runtime.scripted,
 			workerGuidance: hooks.workerGuidance,
+			longHorizon: cli.longHorizon,
 			advisor: config.loop.advisor && !runtime.scripted,
 			redTeam: config.loop.redTeam && !runtime.scripted,
 			reflect: config.memory.playbook && !runtime.scripted,
@@ -480,6 +482,15 @@ async function missionMode(
 	});
 	let exitCode = 0;
 	const models = providerModels();
+	let side: Promise<Ai> | undefined;
+	const sideAi = () => {
+		side ??= (async () => {
+			const ai = new Ai({ config, models });
+			await prepareAi(ai);
+			return ai;
+		})();
+		return side;
+	};
 	const app: MissionApp = new MissionApp({
 		history: loadHistory(),
 		onHistory: appendHistory,
@@ -502,6 +513,7 @@ async function missionMode(
 		},
 		onCommand: (command, args) => {
 			if (networkCommand(app, config, command, args)) return true;
+			if (btwCommand(app, command, args, sideAi)) return true;
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			return missionCommand(app, command, args, { workspace, proof: lastProof, start: (text) => void start(text) });
@@ -598,6 +610,10 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 			},
 			onCommand: (command, args) =>
 				networkCommand(app, config, command, args, runtime.sandbox) ||
+				btwCommand(app, command, args, async () => {
+					await prepareAi(runtime.ai, runtime.scripted);
+					return runtime.ai;
+				}) ||
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				missionCommand(app, command, args, { workspace }),

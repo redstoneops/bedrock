@@ -38,6 +38,13 @@ mission_start
 - `finish` records the worker's claim. It never decides the outcome. When the gate has visible checks,
   calling `finish` runs them first (`verifyFinish`); a failing gate rejects the finish with the failing
   output, up to 3 times, so a worker cannot quit early by claiming success.
+- When nothing can verify a finish (no checks), finishes before `minEffortTurns` (40; 150 with `--hours`) are
+  rejected up to 4 times with an honest push for verified progress (`persistenceMessage`): attack a special
+  case or lemma, produce real artifacts, research or delegate, never fake results. The harness never tells
+  the model a problem is easy or solvable; that invites fabricated solutions.
+- `subagent` (`core/subagent.ts`) delegates a bounded side task to a fresh agent in the same workspace:
+  at most 2 at once and 8 per worker run, 30 turns each (max 60), no nested subagents. Its report is a claim
+  the worker must check; costs are tracked on the worker role.
 - A turn that ends without any tool call is not a finish: the harness steers the worker back up to 3 times.
 - Provider failures are recovered inside the worker: rate limits, overload and network blips retry with
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`

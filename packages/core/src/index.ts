@@ -13,5 +13,6 @@ export * from "./quick.ts";
 export * from "./reflect.ts";
 export * from "./scout.ts";
 export * from "./strategist.ts";
+export * from "./subagent.ts";
 export * from "./tools.ts";
 export * from "./worker.ts";

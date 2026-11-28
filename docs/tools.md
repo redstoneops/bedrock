@@ -15,6 +15,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `todo` / `ask` | `todo.ts` | checklist; human question (in autonomous runs the answer is "no human available") |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |
+| `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 8 per run, no nesting |
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true` or `--kernel`) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |

@@ -111,7 +111,9 @@ export interface MissionOptions {
 	draftGate?: boolean;
 	/** Plan checkable milestones and continue each round from the furthest candidate (default with modelPlanning). */
 	milestones?: boolean;
-	/** Without checks, reject one change-free finish before this many turns (default 12; 0 disables). */
+	/** Long-horizon run (`--hours`): more persistence and rounds continue even without checks. */
+	longHorizon?: boolean;
+	/** Without checks, reject finishes before this many turns (default 40, 150 long-horizon; 0 disables). */
 	minEffortTurns?: number;
 	/** Reject a worker's `finish` while the visible gate fails (default true). */
 	guardFinish?: boolean;
@@ -514,7 +516,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					contextBudgetTokens: contextBudget,
 					edits: options.edits,
 					web: options.web,
-					minEffortTurns: options.minEffortTurns ?? 12,
+					minEffortTurns: options.minEffortTurns ?? (options.longHorizon ? 150 : 40),
 					verifyFinish:
 						options.guardFinish !== false && gate.checks.some((check) => check.visibility === "visible")
 							? async (signal) => {
@@ -718,7 +720,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 
 		// Without checks more rounds cannot change the verdict; stop honestly instead of burning budget.
-		if (gate.checks.length === 0) {
+		if (gate.checks.length === 0 && !options.longHorizon) {
 			notice("no checks to verify against: stopping after one round, result UNVERIFIED", "warning");
 			break;
 		}

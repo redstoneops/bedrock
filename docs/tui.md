@@ -36,6 +36,7 @@ terminal scrollback when you quit.
 | Esc | interrupt the mission (or decline a question) |
 | Ctrl+C | interrupt; twice within 1.5s quits |
 | Ctrl+K / Ctrl+L | agent hub / ledger pane |
+| PgUp / PgDn / End | scroll the transcript back; End (or sending anything) follows the live end again |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
 | Tab | complete a slash command |
 | `/goal <task>` | start a verified mission; not available in quick mode |
@@ -55,6 +56,12 @@ terminal scrollback when you quit.
 Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in
 `~/.bedrock/history.jsonl` (`packages/cli/src/history.ts`, last 1000, owner-only); ↑/↓ recall them. Answers to
 questions and secrets are never recorded.
+
+Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
+In the transcript, your prompts and steering appear as highlighted `▌` blocks; tool calls are compact cards
+(`●` status, a glyph per tool type, red exit codes, the first output line); with several workers each line
+carries a colored `w1`/`w2` badge. Verification results stand out in green or red, and the proof of work is
+a framed card.
 
 The header shows phase, goal, worker model, a spend bar and elapsed time. The line below shows live activity:
 milestone progress, round, running workers and turn, and the tool running right now with its duration. The

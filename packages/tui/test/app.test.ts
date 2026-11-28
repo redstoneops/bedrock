@@ -150,7 +150,11 @@ describe("MissionApp on a virtual terminal", () => {
 		instance.setBusy(true);
 		typeLine(terminal, "try the lexer");
 		expect(submitted).toEqual(["fix the parser", "try the lexer"]);
-		expect(instance.view.conversation.some((line) => line.text.includes("you (steering): try the lexer"))).toBe(true);
+		expect(
+			instance.view.conversation.some(
+				(line) => line.kind === "user" && line.text.includes("(steering) try the lexer"),
+			),
+		).toBe(true);
 		terminal.type("\u001b");
 		// pi-tui waits briefly to tell a lone Esc from an escape sequence.
 		return new Promise<void>((resolve) => {

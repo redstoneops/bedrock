@@ -290,7 +290,8 @@ export class MissionApp {
 			);
 			return;
 		}
-		if (this.view.busy && this.view.layout === "mission") this.view.note(`you (steering): ${trimmed}`);
+		this.view.scroll = 0;
+		if (this.view.busy && this.view.layout === "mission") this.view.note(`(steering) ${trimmed}`, "user");
 		this.#options.onSubmit?.(trimmed);
 		this.tui.requestRender();
 	}
@@ -388,6 +389,17 @@ export class MissionApp {
 			// Leave the panel when the user starts another command or prompt.
 			this.view.panel = undefined;
 			this.tui.requestRender();
+		}
+		// PgUp/PgDn scroll the transcript; End (or any submit) jumps back to the live end.
+		if (
+			!this.#closePicker &&
+			(matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || matchesKey(data, "end"))
+		) {
+			const page = Math.max(3, this.terminal.rows - 10);
+			if (matchesKey(data, "end")) this.view.scroll = 0;
+			else this.view.scroll = Math.max(0, this.view.scroll + (matchesKey(data, "pageUp") ? page : -page));
+			this.tui.requestRender();
+			return { consume: true };
 		}
 		if (this.#secret !== undefined) {
 			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) this.#answer?.(undefined);

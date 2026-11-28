@@ -684,26 +684,22 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 /** Tells the human what the agent may touch, once, at startup. */
 function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
 	app.view.model ??= config.roles.roles.worker?.model;
-	app.view.access =
-		cli.values["dangerously-skip-permissions"] === true
-			? "allow-all"
-			: config.permissions === "yolo"
-				? "NO SANDBOX"
-				: `sandboxed · net ${config.network === "all" ? "on" : "ask"}`;
-	if (cli.values["dangerously-skip-permissions"] === true) {
+	app.view.web = cli.web
+		? `search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
+		: "off";
+	const skip = cli.values["dangerously-skip-permissions"] === true;
+	app.view.access = skip
+		? "allow-all"
+		: config.permissions === "yolo"
+			? "NO SANDBOX"
+			: `sandboxed · net ${config.network === "all" ? "on" : "ask"}`;
+	// The welcome screen and footer show access; only the dangerous modes earn a transcript warning.
+	if (skip) {
 		app.setAllowAll(true);
-		app.note("DANGEROUSLY SKIPPING PERMISSIONS: no sandbox, no prompts; the agent can run anything as you");
-		return;
-	}
-	const web = cli.web
-		? `web: search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
-		: "web: off";
-	if (cli.values.sandbox === false || config.permissions === "yolo")
-		app.note(`NO SANDBOX: commands run as you with full filesystem and network access · ${web}`);
-	else
-		app.note(
-			`sandbox: commands and project writes allowed · network ${config.network === "all" ? "on" : "asks when a command needs it"} · ${web} · destructive commands ask`,
-		);
+		app.note("warning: skipping all permissions — no sandbox, no prompts; the agent can run anything as you");
+	} else if (config.permissions === "yolo")
+		app.note("warning: no sandbox — commands run as you with full filesystem and network access");
+	app.tui.requestRender();
 }
 
 /** Asks once whether a command that hit the sandboxed network may use it. */

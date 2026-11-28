@@ -239,7 +239,7 @@ describe("renderMission", () => {
 		expect(text).toContain("GATE 3/3");
 		expect(text).toContain("LEDGER");
 		expect(text).toContain("edit src/lexer.rs");
-		expect(text).toContain("advisor concern");
+		expect(text).toContain("concern:");
 		expect(text).toContain("> ");
 	});
 
@@ -319,5 +319,38 @@ describe("pending gate rows", () => {
 			.join("\n");
 		expect(text).toContain("GATE 0/2");
 		expect(text).toContain("· test");
+	});
+});
+
+describe("transcript ergonomics", () => {
+	it("shows a welcome screen with model and access before anything happens", () => {
+		const view = new MissionView();
+		view.model = "anthropic/claude-opus-5-5";
+		view.access = "sandboxed · net ask";
+		const text = renderMission(view, 100, 30)
+			.map((line) => stripVTControlCharacters(line))
+			.join("\n");
+		expect(text).toContain("agents that stand on verified ground");
+		expect(text).toContain("claude-opus-5-5");
+		expect(text).toContain("sandboxed · net ask");
+	});
+
+	it("renders user messages as highlighted bubbles and scrolls back through history", () => {
+		const view = new MissionView();
+		view.layout = "chat";
+		view.note("first question", "user");
+		for (let index = 0; index < 60; index++) view.note(`line ${index}`);
+		const live = renderMission(view, 80, 20)
+			.map((line) => stripVTControlCharacters(line))
+			.join("\n");
+		expect(live).toContain("line 59");
+		expect(live).not.toContain("first question");
+		view.scroll = 1000;
+		const top = renderMission(view, 80, 20)
+			.map((line) => stripVTControlCharacters(line))
+			.join("\n");
+		expect(top).toContain("▌ first question");
+		expect(top).toContain("more lines below");
+		expect(view.scroll).toBeLessThan(1000);
 	});
 });

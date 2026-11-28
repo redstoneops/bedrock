@@ -9,6 +9,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
@@ -811,8 +812,16 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		const applied = applyCandidate(primary, base, winner.commit);
 		if (applied.ok) {
 			notice(`applied the verified candidate to the workspace (${applied.files.length} files, ${applied.detail})`);
-			const same =
-				spawnSync("git", ["diff", "--quiet", winner.commit, "--", ...applied.files], { cwd: primary }).status === 0;
+			// Compare bytes per file: `git diff <commit>` treats new, untracked files as missing.
+			const same = applied.files.every((file) => {
+				const expected = spawnSync("git", ["show", `${winner?.commit}:${file}`], {
+					cwd: primary,
+					maxBuffer: 256 * 1024 * 1024,
+				});
+				const path = join(primary, file);
+				if (expected.status !== 0) return !existsSync(path);
+				return existsSync(path) && readFileSync(path).equals(expected.stdout);
+			});
 			appendEntry({
 				id: createId("entry"),
 				missionId: mission.id,

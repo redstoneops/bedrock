@@ -183,56 +183,162 @@ function renderMarkdown(line: ConversationLine, width: number): string[] {
 	return cached.markdown.render(Math.max(10, width));
 }
 
+const WORKER_COLORS = [CYAN, MAGENTA, YELLOW, BLUE, GREEN];
+
+/** A colored `w2` badge when several workers share the transcript. */
+function badge(view: MissionView, line: ConversationLine): string {
+	if (view.workers.size < 2) return "";
+	const index = view.workerIndex(line.workerId);
+	return index ? `${paint(`w${index}`, WORKER_COLORS[(index - 1) % WORKER_COLORS.length] ?? CYAN)} ` : "";
+}
+
+const TOOL_GLYPH: Record<string, string> = {
+	bash: "$",
+	read: "◇",
+	write: "✎",
+	edit: "✎",
+	str_replace: "✎",
+	apply_patch: "✎",
+	grep: "⌕",
+	find: "⌕",
+	ls: "⌕",
+	web_search: "◎",
+	web_fetch: "◎",
+	subagent: "⑂",
+	checks: "▶",
+	ledger: "≡",
+	finish: "⚑",
+	todo: "☐",
+};
+
 /** Renders one transcript entry. */
-function renderLine(line: ConversationLine, width: number): string[] {
+function renderLine(view: MissionView, line: ConversationLine, width: number): string[] {
 	switch (line.kind) {
+		case "user":
+			return [
+				"",
+				...wrap(line.text, width - 4).map(
+					(row, index) => `${paint(" ▌", CYAN)} ${index === 0 ? paint(row, BOLD) : row}`,
+				),
+				"",
+			];
 		case "text":
-			return line.text.trim().length === 0 ? [] : [...renderMarkdown(line, width), ""];
+			return line.text.trim().length === 0
+				? []
+				: [
+						...renderMarkdown(line, width - 2 - (badge(view, line) ? 3 : 0)).map(
+							(row, index) => `  ${index === 0 ? badge(view, line) : badge(view, line) ? "   " : ""}${row}`,
+						),
+						"",
+					];
 		case "tool": {
 			const card = line.card;
 			const status =
 				card?.status === "running"
-					? paint("…", YELLOW)
+					? paint("●", YELLOW)
 					: card?.status === "ok"
-						? paint("✓", GREEN)
-						: paint("✗", RED);
+						? paint("●", GREEN)
+						: paint("●", RED);
 			const meta: string[] = [];
 			if (card?.diffStat)
 				meta.push(`${paint(`+${card.diffStat.additions}`, GREEN)} ${paint(`-${card.diffStat.deletions}`, RED)}`);
-			if (card?.exitCode !== undefined)
-				meta.push(card.exitCode === 0 ? paint("exit 0", DIM) : paint(`exit ${card.exitCode}`, RED));
+			if (card?.exitCode !== undefined && card.exitCode !== 0) meta.push(paint(`exit ${card.exitCode}`, RED));
 			if (card?.durationMs !== undefined && card.durationMs >= 1000)
 				meta.push(paint(`${(card.durationMs / 1000).toFixed(1)}s`, DIM));
-			const out = [`${status} ${paint(line.text, CYAN)} ${meta.join(" ")}`];
+			const glyph = paint(TOOL_GLYPH[card?.name ?? ""] ?? "·", DIM);
+			const label = line.text.replace(/^\$ /, "");
+			const out = [
+				`  ${badge(view, line)}${status} ${glyph} ${paint(label, card?.status === "error" ? RED : CYAN)} ${meta.join(" ")}`,
+			];
 			if (card?.status === "error" && card.head) {
-				for (const row of card.head.split("\n").slice(0, 3)) out.push(paint(`    ${row}`, DIM));
+				for (const row of card.head
+					.split("\n")
+					.filter((item) => item.trim())
+					.slice(0, 3))
+					out.push(paint(`      │ ${row}`, DIM));
 			} else if (card?.head && card.status !== "running") {
-				const first = card.head.split("\n").find((row) => row.trim().length > 0 && !row.startsWith("¶"));
-				if (first) out.push(paint(`    ${first}`, GRAY));
+				const first = card.head
+					.split("\n")
+					.find((row) => row.trim().length > 0 && !row.startsWith("¶") && !/^exit \d+ · \d+ms$/.test(row.trim()));
+				if (first) out.push(paint(`      ${first.trim()}`, GRAY));
 			}
 			return out;
 		}
 		case "advisor": {
 			const color = line.tag === "blocker" ? RED : line.tag === "concern" ? YELLOW : MAGENTA;
-			return wrap(`advisor ${line.tag}: ${line.text}`, width - 2).map((row) => paint(`  ${row}`, color));
+			return wrap(`${line.tag}: ${line.text}`, width - 4).map((row, index) =>
+				paint(`${index === 0 ? "  ✦ " : "    "}${row}`, color),
+			);
 		}
-		case "verification":
-			return [paint(`▶ ${line.text}`, `${BOLD}${BLUE}`)];
-		default:
-			return wrap(line.text, width - 2).map((row) => paint(`  ${row}`, GRAY));
+		case "verification": {
+			const passed = line.text.startsWith("PASSED");
+			const color = passed ? GREEN : line.text.startsWith("NO CHECKS") ? YELLOW : RED;
+			return ["", paint(`  ${passed ? "✔" : "✘"} verification · ${line.text}`, `${BOLD}${color}`), ""];
+		}
+		default: {
+			const warn = /^(warning|error): /.test(line.text);
+			return wrap(line.text, width - 4).map((row, index) =>
+				paint(`${index === 0 ? (warn ? "  ! " : "  · ") : "    "}${row}`, warn ? YELLOW : GRAY),
+			);
+		}
 	}
 }
 
-/** The conversation and tool cards, newest at the bottom, clipped to `height`. */
+const LOGO = ["█▀▄ █▀▀ █▀▄ █▀█ █▀█ █▀▀ █▄▀", "█▀▄ █▀▀ █ █ █▀▄ █ █ █   █▀▄", "▀▀  ▀▀▀ ▀▀  ▀ ▀ ▀▀▀ ▀▀▀ ▀ ▀"];
+
+/** The empty state: what Bedrock is, what it will use, and how to start. */
+export function renderWelcome(view: MissionView, width: number): string[] {
+	const tips =
+		view.layout === "chat"
+			? [
+					"Ask for a change; the agent edits, runs commands and reports what it verified.",
+					"/goal is not available here: quick mode has no gate.",
+				]
+			: [
+					"Describe a task. Bedrock compiles a gate (the checks that define done), works in",
+					"isolated worktrees until the gate passes, and writes a proof of work.",
+				];
+	const narrow = width < 84;
+	const rows = [
+		...(width < 34 ? [paint("BEDROCK", `${BOLD}${CYAN}`)] : LOGO.map((row) => paint(row, CYAN))),
+		paint("agents that stand on verified ground", DIM),
+		"",
+		...tips.flatMap((tip) => wrap(tip, Math.max(20, width - 4))),
+		"",
+		`${paint("model ", DIM)} ${view.model ?? paint("auto (pick with /model)", DIM)}`,
+		`${paint("access", DIM)} ${view.access ?? "sandboxed"}`,
+		`${paint("web   ", DIM)} ${view.web ?? "off"}`,
+		"",
+		...(narrow
+			? [paint("/login · /model · /btw · Ctrl+P", DIM), paint("↑↓ history · PgUp/PgDn scroll", DIM)]
+			: [
+					paint("/login  connect a provider     /model  choose a model     /btw  side question", DIM),
+					paint("Ctrl+P  all commands           ↑↓  prompt history         PgUp/PgDn  scroll", DIM),
+				]),
+	];
+	return rows.map((row) => `  ${row}`);
+}
+
+/** The conversation and tool cards, newest at the bottom, clipped to `height`, scrolled by `view.scroll`. */
 export function renderConversation(view: MissionView, width: number, height: number): string[] {
-	const out: string[] = [];
-	// Render from the end until the pane is full: long missions stay O(visible lines).
-	for (let index = view.conversation.length - 1; index >= 0 && out.length < height; index--) {
-		out.unshift(...renderLine(view.conversation[index], width));
+	if (view.conversation.length === 0) {
+		const welcome = renderWelcome(view, width);
+		const pad = Math.max(0, Math.floor((height - welcome.length) / 2));
+		return [...Array(pad).fill(""), ...welcome].slice(0, height).map((line) => fit(line, width));
 	}
-	if (view.conversation.length === 0)
-		out.push(paint("  Describe the task. Bedrock will compile a gate, then work until it passes.", DIM));
-	return out.slice(-height).map((line) => fit(line, width));
+	const out: string[] = [];
+	const want = height + view.scroll;
+	// Render from the end until the pane plus the scrolled distance is full: cost stays O(visible).
+	for (let index = view.conversation.length - 1; index >= 0 && out.length < want; index--) {
+		out.unshift(...renderLine(view, view.conversation[index], width));
+	}
+	const maxScroll = Math.max(0, out.length - height);
+	if (view.scroll > maxScroll) view.scroll = maxScroll;
+	const end = out.length - view.scroll;
+	const page = out.slice(Math.max(0, end - height), end);
+	if (view.scroll > 0)
+		page[page.length - 1] = paint(`  ↓ ${view.scroll} more lines below · PgDn / End to follow`, `${BOLD}${YELLOW}`);
+	return page.map((line) => fit(line, width));
 }
 
 /** Footer: ledger counts (is this grounded?) on the left, access mode and key hints on the right. */
@@ -310,7 +416,15 @@ export function renderProof(view: MissionView, width: number): string[] {
 	if (proof.risks.length > 0) lines.push(paint("risks:", YELLOW), ...proof.risks.map((item) => `- ${item}`));
 	if (proof.checkpoints.length > 0)
 		lines.push(paint("branches kept:", DIM), ...proof.checkpoints.map((item) => `- ${item.label}`));
-	return lines.flatMap((line) => wrap(line, width)).map((line) => fit(line, width));
+	const inner = Math.max(10, width - 4);
+	const frame = proof.finalState === "passed" ? GREEN : proof.finalState === "partial" ? YELLOW : RED;
+	return [
+		paint(`╭${"─".repeat(width - 2)}╮`, frame),
+		...lines
+			.flatMap((line) => wrap(line, inner))
+			.map((line) => `${paint("│", frame)} ${fit(line, inner)} ${paint("│", frame)}`),
+		paint(`╰${"─".repeat(width - 2)}╯`, frame),
+	].map((line) => fit(line, width));
 }
 
 export interface RenderOptions {
@@ -348,6 +462,8 @@ export function renderMission(view: MissionView, width: number, height: number, 
 			...(conversation.length > 0 ? [fit(paint("─".repeat(width), GRAY), width)] : []),
 			...proof,
 		);
+	} else if (view.conversation.length === 0 && !view.strategy.nodes[view.strategy.rootId] && view.gate.length === 0) {
+		body.push(...renderConversation(view, width, bodyHeight));
 	} else if (view.layout === "chat" || width < 76) {
 		const extra = view.layout === "mission" ? [...renderStrategy(view, width), ...renderGate(view, width)] : [];
 		const conversation = renderConversation(view, width, Math.max(1, bodyHeight - extra.length));

@@ -28,7 +28,7 @@ export interface WorkerRow {
 
 export interface ConversationLine {
 	workerId?: Id<"worker">;
-	kind: "text" | "tool" | "advisor" | "notice" | "verification";
+	kind: "text" | "tool" | "advisor" | "notice" | "verification" | "user";
 	text: string;
 	/** Tool card data, for tool lines. */
 	card?: ToolCallCard;
@@ -90,6 +90,10 @@ export class MissionView {
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
 	panel?: { title: string; lines: string[]; offset: number };
+	/** Lines scrolled up from the bottom of the transcript; 0 follows the live end. */
+	scroll = 0;
+	/** Web research summary for the welcome screen, e.g. "search + fetch any host". */
+	web?: string;
 	/** `provider/model` of the worker role, for the header. */
 	model?: string;
 	/** Short access summary for the footer, e.g. "sandboxed", "NO SANDBOX", "allow-all". */
@@ -112,6 +116,8 @@ export class MissionView {
 				this.goal = event.goal;
 				this.workspace = event.workspace;
 				this.startedAt = Date.now();
+				this.scroll = 0;
+				this.#push({ kind: "user", text: event.goal });
 				break;
 			case "mission_phase":
 				this.phase = event.phase;
@@ -236,7 +242,7 @@ export class MissionView {
 				this.#push({ kind: "notice", text: `budget: ${event.decision.action} — ${event.decision.reason}` });
 				break;
 			case "steer":
-				this.#push({ kind: "notice", text: `you: ${event.text}` });
+				this.#push({ kind: "user", text: event.text });
 				break;
 			case "heartbeat": {
 				const worker = this.workers.get(event.heartbeat.workerId);
@@ -247,7 +253,12 @@ export class MissionView {
 				break;
 			}
 			case "notice":
-				this.#push({ kind: "notice", text: event.text });
+				if (event.text.startsWith("you: ")) this.#push({ kind: "user", text: event.text.slice(5) });
+				else
+					this.#push({
+						kind: "notice",
+						text: event.level === "info" ? event.text : `${event.level}: ${event.text}`,
+					});
 				break;
 			case "crash_recovered":
 				this.#push({ kind: "notice", text: `recovered ${event.replayedEvents} events after a crash` });
@@ -297,6 +308,17 @@ export class MissionView {
 	}
 
 	/** Adds a local line (slash command output, prompts) to the transcript. */
+	/** Workers in spawn order, so each gets a stable short badge (w1, w2, ...). */
+	workerIndex(id: Id<"worker"> | undefined): number | undefined {
+		if (!id) return undefined;
+		let index = 0;
+		for (const key of this.workers.keys()) {
+			index += 1;
+			if (key === id) return index;
+		}
+		return undefined;
+	}
+
 	note(text: string, kind: ConversationLine["kind"] = "notice"): void {
 		this.#push({ kind, text });
 	}

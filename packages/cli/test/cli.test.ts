@@ -20,6 +20,8 @@ describe("bedrock cli", () => {
 		expect(help.stdout).toContain("bedrock quick");
 		expect(help.stdout).toContain("bedrock run");
 		expect(help.stdout).toContain("--gate");
+		expect(help.stdout).toContain("--relentless");
+		expect(help.stdout).toContain("--resume");
 	});
 
 	it("lists models from the pi catalog", () => {

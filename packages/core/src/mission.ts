@@ -29,7 +29,14 @@ import {
 	type Worktree,
 } from "@bedrock/isolation";
 import { Kernel } from "@bedrock/kernel";
-import { type Playbook, recordFailure, recordProgress, writeChest } from "@bedrock/memory";
+import {
+	type Playbook,
+	readCheckpoint,
+	recordFailure,
+	recordProgress,
+	writeCheckpoint,
+	writeChest,
+} from "@bedrock/memory";
 import {
 	type BedrockEvent,
 	type BudgetPolicy,
@@ -39,6 +46,7 @@ import {
 	type GateResult,
 	type Id,
 	type LedgerEntry,
+	type LedgerQuery,
 	type LedgerSummary,
 	type Mission,
 	type MissionPhase,
@@ -59,12 +67,14 @@ import {
 } from "@bedrock/verify";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { advise } from "./advisor.ts";
+import { CandidateArchive } from "./archive.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
 import type { MissionController } from "./controller.ts";
-import { draftAcceptanceChecks, withDraftedChecks } from "./gate-draft.ts";
+import { draftAcceptanceChecks, filterVacuousDraftedChecks, withDraftedChecks } from "./gate-draft.ts";
 import { type Milestone, measureMilestones, milestoneText, planMilestones } from "./milestones.ts";
 import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
+import { ParallelDistillRefiner } from "./refiner.ts";
 import { reflect } from "./reflect.ts";
 import { readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
@@ -74,6 +84,7 @@ import { runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
 export type MissionLedger = LedgerSink & {
 	refineBrief(missionId: Id<"mission">, failing: Array<{ name: string; reason: string }>): RefineBrief;
 	summary?(missionId: Id<"mission">): LedgerSummary;
+	query?(query: LedgerQuery): LedgerEntry[];
 };
 
 export interface MissionOptions {
@@ -114,6 +125,10 @@ export interface MissionOptions {
 	milestones?: boolean;
 	/** Long-horizon run (`--hours`): more persistence and rounds continue even without checks. */
 	longHorizon?: boolean;
+	/** Autonomous never-give-up mode (`--relentless`): never asks human, cross-model rotation, max persistence. */
+	relentless?: boolean;
+	/** Resume archive, milestones and counters from `<stateDir>/chest/checkpoint.json` when compatible. */
+	resume?: boolean;
 	/** Without checks, reject finishes before this many turns (default 40, 150 long-horizon; 0 disables). */
 	minEffortTurns?: number;
 	/** Reject a worker's `finish` while the visible gate fails (default true). */
@@ -152,6 +167,8 @@ interface RoundWorker {
 	node: StrategyNode;
 	workerId: Id<"worker">;
 	workspace: string;
+	parentCommit: string;
+	complementary?: { commit: string; title: string; extraChecks: string[] };
 	worktree?: Worktree;
 	outcome?: WorkerOutcome;
 	kernel?: Kernel;
@@ -241,9 +258,16 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				defaultTimeoutMs: 60_000,
 				signal: controller?.signal,
 			});
-			if (baseline.visible.every((run) => run.status === "passed")) {
+			const { kept, dropped } = filterVacuousDraftedChecks(drafted.checks, baseline);
+			if (kept.length === 0) {
 				notice("the drafted checks already pass before any work, so they were discarded as vacuous", "warning");
 				drafted.checks = [];
+			} else if (dropped.length > 0) {
+				notice(
+					`dropped ${dropped.length} vacuous drafted check(s) that already passed on baseline; keeping ${kept.length}`,
+					"warning",
+				);
+				drafted.checks = kept;
 			}
 		}
 		if (drafted.checks.length === 0 && drafted.error)
@@ -380,14 +404,54 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	let bestPrevious = 0;
 	let exhausted = false;
 	let appliedRisk: string | undefined;
-	// The furthest candidate so far; the next round's first worker continues from its commit.
+	// Evolutionary archive of all verified non-empty candidates across rounds.
+	let archive = new CandidateArchive(base);
 	let furthest: { commit: string; score: number; title: string } | undefined;
 	let bestMilestones = 0;
+
+	if (options.resume && options.stateDir) {
+		const saved = readCheckpoint(options.stateDir);
+		const commitsValid =
+			saved !== undefined &&
+			saved.goal === mission.spec.goal &&
+			(!git ||
+				saved.archive.every(
+					(entry) =>
+						spawnSync("git", ["cat-file", "-e", `${entry.commit}^{commit}`], { cwd: primary }).status === 0,
+				));
+		if (saved && commitsValid) {
+			archive = CandidateArchive.fromSnapshots(base || saved.baseCommit, saved.archive);
+			archive.setStagnantRounds(saved.stagnantRounds);
+			round = saved.round;
+			workersUsed = saved.workersUsed;
+			turns = saved.turns;
+			parallelism = Math.max(1, Math.min(maxParallel, saved.parallelism));
+			bestPrevious = saved.bestPassRatio;
+			if (milestones.length === 0 && saved.milestones.length > 0) {
+				milestones.push(...saved.milestones);
+			}
+			notice(`resumed from checkpoint at round ${round} (${archive.entries.length} archived candidate(s))`);
+		}
+	}
 
 	while (!winner && workersUsed < maxWorkers && !controller?.cancelled) {
 		round += 1;
 		const count = Math.max(1, Math.min(parallelism, maxWorkers - workersUsed, maxParallel));
 		phase("execute");
+		const parents = archive.selectParents(count);
+		const archiveHints =
+			archive.entries.length > 0
+				? [
+						`Covered checks so far: ${archive.coveredChecks().join(", ") || "none"}`,
+						`Best pass ratio: ${Math.round(archive.bestPassRatio * 100)}%, stagnant rounds: ${archive.stagnantRounds}`,
+						...parents
+							.filter((parent) => parent.complementary)
+							.map(
+								(parent) =>
+									`Complementary pair: "${parent.title}" + "${parent.complementary?.title}" (${parent.complementary?.extraChecks.join(", ")})`,
+							),
+					].join("\n")
+				: undefined;
 		const plan = await planApproaches({
 			ai: options.modelPlanning ? ai : undefined,
 			mission,
@@ -396,6 +460,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			count,
 			round,
 			brief: refine,
+			archiveHints,
 		});
 
 		const workers: RoundWorker[] = plan.approaches.map((approach, index) => {
@@ -411,23 +476,33 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			root.children.push(node.id);
 			tree.nodes[node.id] = node;
 			emit({ type: "strategy_node", missionId: mission.id, node, at: now() });
+			const selectedParent = parents[index] ?? { commit: base, title: "base", score: 0, reason: "" };
+			const parentCommit = selectedParent.commit || base;
+			const continues = Boolean(parentCommit && parentCommit !== base);
 			let workspace = primary;
 			let worktree: Worktree | undefined;
-			const continues = index === 0 && furthest !== undefined;
 			if (continues)
-				node.hypothesis = `${node.hypothesis} (continues from "${furthest?.title}", the furthest attempt so far)`;
+				node.hypothesis = `${node.hypothesis} (continues from "${selectedParent.title}": ${selectedParent.reason})`;
 			if (useWorktrees) {
 				worktree = createWorktree({
 					repo: primary,
 					root: worktreeRoot,
 					label: `${mission.id.slice(4, 12)}-r${round}-w${index + 1}`,
-					base: continues && furthest ? furthest.commit : base,
+					base: parentCommit,
 				});
 				linkDependencyDirs(primary, worktree.path);
 				workspace = worktree.path;
 				allWorktrees.push({ worktree });
 			}
-			return { approach, node, workerId: createId("worker"), workspace, worktree };
+			return {
+				approach,
+				node,
+				workerId: createId("worker"),
+				workspace,
+				parentCommit,
+				complementary: selectedParent.complementary,
+				worktree,
+			};
 		});
 
 		const outcomes = await Promise.all(
@@ -502,22 +577,27 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						contextFiles ? `## Repository instructions\n${contextFiles}` : "",
 						options.workerGuidance ?? "",
 						milestoneText(milestones),
-						worker.worktree && furthest && worker.worktree.base === furthest.commit
-							? "## Continuing\nThis workspace already contains the furthest previous attempt. Inspect its state (git log, git diff HEAD~1) and build on it rather than starting over."
+						worker.worktree && worker.parentCommit && worker.parentCommit !== base
+							? `## Continuing\nThis workspace starts from "${worker.node.title}" parent (${worker.parentCommit.slice(0, 10)}). Inspect its state (\`git log -n 3\`, \`git diff ${base.slice(0, 10)}..HEAD\`) and build on what already works rather than starting over.`
+							: "",
+						worker.complementary && base
+							? `## Complementary branch\nCandidate "${worker.complementary.title}" (${worker.complementary.commit.slice(0, 10)}) already passes: ${worker.complementary.extraChecks.join(", ")}. Inspect its diff with \`git diff ${base.slice(0, 10)}..${worker.complementary.commit.slice(0, 10)}\` if you want to synthesize both solutions.`
 							: "",
 					]
 						.filter((part) => part.length > 0)
 						.join("\n\n"),
 					systemNotes: playbookNotes,
 					extraTools,
-					ask: options.ask,
+					ask: options.relentless ? undefined : options.ask,
 					onPermission: options.onPermission,
 					requestNetwork,
 					controller,
 					contextBudgetTokens: contextBudget,
+					compactWithModel: Boolean(options.modelPlanning),
+					relentless: options.relentless,
 					edits: options.edits,
 					web: options.web,
-					minEffortTurns: options.minEffortTurns ?? (options.longHorizon ? 150 : 40),
+					minEffortTurns: options.minEffortTurns ?? (options.longHorizon || options.relentless ? 150 : 40),
 					verifyFinish:
 						options.guardFinish !== false && gate.checks.some((check) => check.visibility === "visible")
 							? async (signal) => {
@@ -668,15 +748,20 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 		emitSummary();
 
-		// Progress beyond pass/fail: milestones reached and pass ratio decide which tree the next round continues.
+		// Progress beyond pass/fail: milestones reached and archive coverage decide parent selection.
 		let roundMilestones = 0;
+		const milestoneCounts: number[] = [];
 		for (const [index, worker] of workers.entries()) {
 			const candidate = roundCandidates[index];
-			if (!candidate) continue;
+			if (!candidate) {
+				milestoneCounts.push(0);
+				continue;
+			}
 			const reached = milestones.length
 				? await measureMilestones(milestones, worker.workspace, gate, controller?.signal)
 				: [];
 			const count = reached.filter(Boolean).length;
+			milestoneCounts.push(count);
 			roundMilestones = Math.max(roundMilestones, count);
 			const score = candidate.gate.passRatio * 100 + count;
 			if (candidate.diffStat.files > 0 && worker.worktree && (!furthest || score > furthest.score)) {
@@ -686,6 +771,21 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				});
 			}
 		}
+		const roundProgress = archive.recordRound(
+			workers
+				.map((worker, index) => {
+					const candidate = roundCandidates[index];
+					if (!candidate) return undefined;
+					return {
+						candidate,
+						parentCommit: worker.parentCommit,
+						round,
+						title: worker.approach.title,
+						milestoneCount: milestoneCounts[index] ?? 0,
+					};
+				})
+				.filter((item): item is NonNullable<typeof item> => item !== undefined),
+		);
 		if (milestones.length) {
 			milestones.forEach((milestone, at) => {
 				const node = milestoneNodes[at];
@@ -721,12 +821,12 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 
 		// Without checks more rounds cannot change the verdict; stop honestly instead of burning budget.
-		if (gate.checks.length === 0 && !options.longHorizon) {
+		if (gate.checks.length === 0 && !options.longHorizon && !options.relentless) {
 			notice("no checks to verify against: stopping after one round, result UNVERIFIED", "warning");
 			break;
 		}
 
-		// 7. Decide what to buy next.
+		// 7. Distill parallel attempts (PDR) and decide what to buy next.
 		const best = roundCandidates.reduce((max, candidate) => Math.max(max, candidate.gate.passRatio), 0);
 		const bestCandidate =
 			roundCandidates.find((candidate) => candidate.gate.passRatio === best) ?? roundCandidates[0];
@@ -739,14 +839,36 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					.map((run) => ({ name: run.name, reason: run.failureReason ?? run.status }))
 			: [];
 		phase("refine");
-		refine = ledger.refineBrief(mission.id, failing);
-		refine.ruledOut.push(
-			...workers.map(
-				(worker) => `approach "${worker.approach.title}" (${worker.outcome?.report.summary ?? "no report"})`,
-			),
-		);
+		const ledgerBrief = ledger.refineBrief(mission.id, failing);
+		const refiner = new ParallelDistillRefiner({
+			ai: options.modelPlanning ? ai : undefined,
+			baseBrief: ledgerBrief,
+		});
+		const ledgerEntries = ledger.query ? ledger.query({ missionId: mission.id, order: "asc" }) : [];
+		refine = await refiner.distill(roundCandidates, gate, ledgerEntries, now());
+		for (const worker of workers) {
+			const line = `approach "${worker.approach.title}" (${worker.outcome?.report.summary ?? "no report"})`;
+			if (!refine.ruledOut.includes(line)) refine.ruledOut.push(line);
+		}
 		briefs.push(refine);
-		if (options.stateDir) recordFailure(options.stateDir, refine);
+		if (options.stateDir) {
+			recordFailure(options.stateDir, refine);
+			writeCheckpoint(options.stateDir, {
+				version: 1,
+				missionId: mission.id,
+				goal: mission.spec.goal,
+				baseCommit: base,
+				round,
+				workersUsed,
+				turns,
+				parallelism,
+				stagnantRounds: roundProgress.stagnantRounds,
+				bestPassRatio: roundProgress.bestPassRatio,
+				archive: archive.toSnapshots(),
+				milestones,
+				updatedAt: now(),
+			});
+		}
 		progress(`round ${round}: ${workers.length} worker(s), best ${Math.round(best * 100)}% of checks`);
 		const diffHashes = new Set(
 			roundCandidates.map((candidate) =>
@@ -757,6 +879,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		);
 		const snapshot = {
 			mission,
+			autonomous: Boolean(options.relentless || !options.ask),
 			signals: signalsFrom({
 				turns,
 				turnsSinceNewFact: Math.min(...outcomes.map((outcome) => outcome.stats.turnsSinceNewFact)),
@@ -773,6 +896,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				tokens: ai.cost.tokens,
 				wallClockMs: Date.now() - startedAt,
 				attempts: workersUsed,
+				stagnantRounds: roundProgress.stagnantRounds,
 			}),
 			workers: [],
 			limits: { ...mission.spec.budget, maxParallelWorkers: maxParallel },
@@ -797,14 +921,21 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 		if (decision.action === "ask_human") {
 			// Without a human, asking means stopping; prefer a different approach and keep going.
-			if (options.ask) {
+			if (options.ask && !options.relentless) {
 				const answer = await options.ask(decision.question ?? "Continue?", ["continue", "stop"]);
 				if (answer?.toLowerCase().startsWith("stop")) break;
 			} else notice(`${decision.reason}; no human available, branching to a different approach instead of stopping`);
 		}
 		if (decision.action === "widen")
 			parallelism = Math.max(1, Math.min(maxParallel, decision.parallelism ?? parallelism + 1));
-		if (decision.action === "escalate") notice(`escalated worker effort to ${ai.escalateEffort("worker")}`);
+		if (decision.action === "escalate") {
+			const nextEffort = ai.escalateEffort("worker");
+			notice(`escalated worker effort to ${nextEffort}`);
+			if (roundProgress.stagnantRounds >= 2 || nextEffort === "xhigh" || nextEffort === "max") {
+				const rotated = ai.rotateModel("worker");
+				if (rotated) notice(`rotated worker model to ${rotated.provider}/${rotated.id} to escape stagnation`);
+			}
+		}
 	}
 
 	// 8. Apply the verified winner to the user's working tree.

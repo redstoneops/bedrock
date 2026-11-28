@@ -417,6 +417,63 @@ describe("persistence and delegation", () => {
 		expect(seen[0]).not.toMatch(/easy|definitely solvable/i);
 	});
 
+	it("persists a checkpoint after a failed round and resumes from the archived candidate", async () => {
+		const root = repo({
+			"package.json": JSON.stringify({ scripts: { test: "node check.js" } }),
+			"check.js":
+				"const fs=require('fs');if(!fs.existsSync('step1.txt')||!fs.existsSync('step2.txt'))process.exit(1);\n",
+		});
+		const stateDir = worktreeRoot();
+		const wtRoot = worktreeRoot();
+		const task = mission(root);
+
+		const run1Ai = aiWith([
+			fauxAssistantMessage([fauxToolCall("write", { path: "step1.txt", content: "one\n" })]),
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "did step1", checks: [], unverified: ["step2"] })]),
+		]);
+		const res1 = await runMission({
+			mission: task,
+			ai: run1Ai.ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			stateDir,
+			worktreeRoot: wtRoot,
+			maxAttempts: 1,
+			guardFinish: false,
+			minEffortTurns: 0,
+			relentless: true,
+		});
+		expect(res1.finalState).toBe("failed");
+
+		const notices: string[] = [];
+		const run2Ai = aiWith([
+			fauxAssistantMessage([fauxToolCall("write", { path: "step2.txt", content: "two\n" })]),
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "did step2", checks: [], unverified: [] })]),
+		]);
+		const res2 = await runMission({
+			mission: mission(root),
+			ai: run2Ai.ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			stateDir,
+			worktreeRoot: wtRoot,
+			maxAttempts: 2,
+			resume: true,
+			guardFinish: false,
+			minEffortTurns: 0,
+			relentless: true,
+			onEvent: (event) => {
+				if (event.type === "notice") notices.push(event.text);
+			},
+		});
+		expect(notices.some((text) => text.includes("resumed from checkpoint at round 1"))).toBe(true);
+		expect(res2.finalState).toBe("passed");
+		expect(readFileSync(join(root, "step1.txt"), "utf8")).toBe("one\n");
+		expect(readFileSync(join(root, "step2.txt"), "utf8")).toBe("two\n");
+	});
+
 	it("runs a subagent with its own report and refuses more than two at once", async () => {
 		const { ai, faux } = aiWith([]);
 		const root = repo({ "a.txt": "hello\n" });

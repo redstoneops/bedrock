@@ -92,6 +92,8 @@ Options:
   --dangerously-skip-permissions
                        --no-sandbox and never ask: every command, write, network and web call is allowed
   --hours <n>          long-horizon mode: keep trying new rounds for up to n hours (and --max-usd)
+  --relentless         never-give-up autonomous mode: no human prompts, cross-model rotation, max persistence
+  --resume             resume evolutionary archive and milestones from the last checkpoint
   --max-usd <n>        budget in dollars
   --max-attempts <n>   total workers across all rounds (default 3)
   --parallel <n>       maximum parallel workers per round (default from config, 4)
@@ -117,6 +119,7 @@ interface Cli {
 	values: Record<string, string | string[] | boolean | undefined>;
 	web?: MissionOptions["web"];
 	longHorizon?: boolean;
+	relentless?: boolean;
 }
 
 function parseCli(): Cli {
@@ -133,6 +136,8 @@ function parseCli(): Cli {
 			sandbox: { type: "boolean" },
 			"dangerously-skip-permissions": { type: "boolean" },
 			hours: { type: "string" },
+			relentless: { type: "boolean" },
+			resume: { type: "boolean" },
 			role: { type: "string" },
 			"max-usd": { type: "string" },
 			"max-attempts": { type: "string" },
@@ -264,6 +269,17 @@ async function main(): Promise<number> {
 		config.budget = { ...config.budget, wallClockMs: Math.round(hours * 3_600_000) };
 		config.loop = { ...config.loop, workerTurnCap: Math.max(config.loop.workerTurnCap, 400) };
 		cli.longHorizon = true;
+	}
+	if (cli.values.relentless === true || config.loop.relentless === true) {
+		cli.relentless = true;
+		cli.longHorizon = true;
+		config.loop = {
+			...config.loop,
+			workerTurnCap: Math.max(config.loop.workerTurnCap, 400),
+			advisor: true,
+			redTeam: true,
+			relentless: true,
+		};
 	}
 	for (const warning of loaded.warnings) process.stderr.write(`config: ${warning}\n`);
 
@@ -411,17 +427,21 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 				hooks.emit(event);
 			},
 			controller: hooks.controller,
-			ask: hooks.ask,
+			ask: cli.relentless ? undefined : hooks.ask,
 			onPermission: hooks.onPermission,
 			requestNetwork: hooks.requestNetwork,
-			approveGate: hooks.approveGate,
+			approveGate: cli.relentless
+				? async (gate) => ({ ...gate, approved: true, approvedBy: "policy" })
+				: hooks.approveGate,
 			stateDir: config.stateDir,
-			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
+			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon || cli.relentless ? 1000 : 6),
 			maxParallel: config.loop.maxParallelWorkers,
 			turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
 			modelPlanning: !runtime.scripted,
 			workerGuidance: hooks.workerGuidance,
 			longHorizon: cli.longHorizon,
+			relentless: cli.relentless,
+			resume: cli.values.resume === true,
 			advisor: config.loop.advisor && !runtime.scripted,
 			redTeam: config.loop.redTeam && !runtime.scripted,
 			reflect: config.memory.playbook && !runtime.scripted,

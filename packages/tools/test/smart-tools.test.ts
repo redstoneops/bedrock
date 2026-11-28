@@ -5,6 +5,7 @@ import { ArtifactStore } from "@bedrock/context";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	createAskTool,
 	createComputeTool,
 	createEditTool,
 	createOutlineTool,
@@ -122,5 +123,19 @@ describe("inline edit tag recovery and card labels", () => {
 		);
 		expect(describeToolCall("outline", { path: "src/app.ts" })).toBe("outline src/app.ts");
 		expect(describeToolCall("save_skill", { name: "fast-tests" })).toBe("save_skill fast-tests");
+	});
+
+	it("forwards ask options to ctx.ask and does not terminate the agent turn", async () => {
+		const { ctx } = workspace({});
+		const seen: Array<{ q: string; opts?: string[] }> = [];
+		ctx.ask = async (q, opts) => {
+			seen.push({ q, opts });
+			return "Started service on 8081";
+		};
+		const ask = createAskTool(ctx);
+		const res = await ask.execute("1", { question: "Start local API?", options: ["Running on 8080", "Skip"] });
+		expect(seen).toEqual([{ q: "Start local API?", opts: ["Running on 8080", "Skip"] }]);
+		expect(res.terminate).toBeUndefined();
+		expect((res.content[0] as { text: string }).text).toContain("Started service on 8081");
 	});
 });

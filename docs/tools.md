@@ -15,7 +15,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
 | `grep` / `find` / `ls` | `search.ts` | ripgrep when installed, built-in walker otherwise; skip build dirs |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, truncates with an artifact handle |
-| `todo` / `ask` | `todo.ts` | checklist; human question (in autonomous runs the answer is "no human available") |
+| `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |
 | `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 16 per run (max 60 turns), no nesting |

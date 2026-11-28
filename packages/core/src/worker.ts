@@ -170,6 +170,7 @@ export function workerSystemPrompt(options: {
 		"- If you are stuck after two different attempts at the same problem, step back: write down what you ruled out, then try a genuinely different approach.",
 		"- If the task allows stopping when it cannot be done, use that only after a genuine, substantial attempt: many turns of real work, partial results written down and checked. A literature check alone is never an attempt.",
 		"- Persist. Hard problems are solved by many small verified steps, not by one leap. Break the goal into milestones, keep a todo list, and keep going until the gate passes or the budget ends.",
+		"- If you need the human to perform an external action, grant access, or answer a clarification while keeping the session alive, call `ask(question, options)` — execution pauses for their selected option or custom reply and resumes immediately with the result.",
 		"- Environment problems are yours to solve: if a command fails because of the network, retry it (the harness asks the human for access) or use web_search/web_fetch when available; if a tool is missing, install it locally or find an alternative. Never stop just because something is inconvenient.",
 		"- Research when knowledge is the bottleneck: use web_search (arxiv for papers, github for code, stackoverflow for errors) and web_fetch to read sources, then cite what you used.",
 		"- Prefer the smallest change that makes the checks pass. Do not refactor unrelated code. Do not add dependencies unless the task needs them.",

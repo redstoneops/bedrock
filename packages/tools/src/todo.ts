@@ -52,11 +52,11 @@ export function createTodoTool(ctx: ToolContext): AgentTool<typeof todoParameter
 	};
 }
 
-const ASK_DESCRIPTION = `Ask the human a question when the answer changes what you do next: an ambiguous requirement, a decision with real cost, or a permission you cannot get. State the options briefly. In autonomous runs this returns "no human available"; do not block on it, pick the safest option and record the assumption in the ledger.`;
+const ASK_DESCRIPTION = `Ask the human to perform an action (e.g. authenticate, start a service, confirm a step) or clarify a choice while pausing safely — execution waits for their reply (picked from \`options\` or typed as a custom answer) and continues immediately afterward without stopping. Pass suggested choices in \`options\` whenever applicable. In autonomous runs this returns "no human available"; pick the safest option and record the assumption in the ledger.`;
 
 const askParameters = obj({
-	question: str({ description: "The question, one or two sentences." }),
-	options: opt(arr(str(), { description: "Suggested answers, if the question is multiple choice." })),
+	question: str({ description: "Clear prompt explaining what you need the human to do or choose." }),
+	options: opt(arr(str(), { description: "Suggested answers; the human can still enter any custom response." })),
 });
 
 export function createAskTool(ctx: ToolContext): AgentTool<typeof askParameters, JsonValue | undefined> {
@@ -80,13 +80,18 @@ export function createAskTool(ctx: ToolContext): AgentTool<typeof askParameters,
 					details: toDetails({ answered: false }),
 				};
 			}
-			const answer = await ctx.ask(params.question);
+			const answer = await ctx.ask(params.question, params.options);
 			return {
 				content: [
-					{ type: "text", text: answer ?? "no answer; continue with the safest option and record the assumption" },
+					{
+						type: "text",
+						text:
+							answer !== undefined
+								? `User answered: ${answer}`
+								: "no answer (prompt dismissed); continue with the safest option and record the assumption",
+					},
 				],
-				details: toDetails({ answered: answer !== undefined, answer }),
-				terminate: true,
+				details: toDetails({ answered: answer !== undefined, answer, options: params.options ?? [] }),
 			};
 		},
 	};

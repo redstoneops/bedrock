@@ -59,6 +59,8 @@ export interface BudgetSignals {
 	tokens: number;
 	wallClockMs: number;
 	attempts: number;
+	/** Consecutive rounds without improving the best pass ratio or discovering newly-passing checks. */
+	stagnantRounds?: number;
 }
 
 export interface BudgetSnapshot {
@@ -66,6 +68,8 @@ export interface BudgetSnapshot {
 	signals: BudgetSignals;
 	workers: WorkerState[];
 	limits: { usd?: number; tokens?: number; wallClockMs?: number; turns?: number; maxParallelWorkers: number };
+	/** True when no human is available to answer questions (never emit `ask_human`). */
+	autonomous?: boolean;
 }
 
 export interface BudgetDecision {

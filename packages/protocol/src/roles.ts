@@ -82,6 +82,8 @@ export interface LoopConfig {
 	redTeam: boolean;
 	/** Run the kernel-backed execution substrate alongside first-class tools. */
 	kernel: boolean;
+	/** Autonomous never-give-up mode: never ask a human, rotate models on stagnation, polish warnings. */
+	relentless?: boolean;
 }
 
 export interface EditsConfig {

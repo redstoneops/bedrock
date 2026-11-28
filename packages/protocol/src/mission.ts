@@ -155,3 +155,39 @@ export interface ScoutReport {
 	notes: string[];
 	services: { name: string; reachable: boolean; detail?: string }[];
 }
+
+/** One persisted candidate in the evolutionary archive, used for crash-resilient resume. */
+export interface ArchiveCandidateSnapshot {
+	id: string;
+	commit: string;
+	parentCommit: string;
+	branch: string;
+	round: number;
+	title: string;
+	summary: string;
+	passRatio: number;
+	passedChecks: string[];
+	failingChecks: string[];
+	milestoneCount: number;
+	rubricScore?: number;
+	diffSize: number;
+	integrityClean: boolean;
+	childrenCount: number;
+}
+
+/** Durable mission checkpoint written after every round so crashed runs can resume. */
+export interface MissionCheckpoint {
+	version: 1;
+	missionId: Id<"mission">;
+	goal: string;
+	baseCommit: string;
+	round: number;
+	workersUsed: number;
+	turns: number;
+	parallelism: number;
+	stagnantRounds: number;
+	bestPassRatio: number;
+	archive: ArchiveCandidateSnapshot[];
+	milestones: Array<{ index: number; title: string; detail: string; check?: string; status: "pending" | "passed" }>;
+	updatedAt: Timestamp;
+}

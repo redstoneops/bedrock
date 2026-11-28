@@ -51,6 +51,8 @@ export interface MissionAppOptions {
 	onQuit?: () => void;
 	/** Extra slash commands owned by the surface; return true when handled. */
 	onCommand?: (command: string, args: string) => boolean;
+	/** A submission made while the parallel Side Chat pane is focused. */
+	onSideChat?: (question: string) => void;
 	/** Prompts from earlier sessions, oldest first; ↑ in the editor recalls them. */
 	history?: string[];
 	/** Called with every submitted prompt or command (never answers to questions or secrets). */
@@ -120,7 +122,7 @@ export class MissionApp {
 		const tick = this.#options.tickMs ?? 250;
 		if (tick > 0) {
 			this.#ticker = setInterval(() => {
-				if (this.view.busy) this.tui.requestRender();
+				if (this.view.busy || this.view.sideChat.busy) this.tui.requestRender();
 			}, tick);
 			this.#ticker.unref?.();
 		}
@@ -296,6 +298,12 @@ export class MissionApp {
 		}
 		this.view.scroll = 0;
 		this.view.panel = undefined;
+		if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
+			this.view.sideChat.messages.push({ role: "user", text: trimmed });
+			this.#options.onSideChat?.(trimmed);
+			this.tui.requestRender();
+			return;
+		}
 		if (this.view.busy && this.view.layout === "mission") {
 			this.view.note(`(steering) ${trimmed}`, "user");
 		} else if (!this.view.busy) {
@@ -355,6 +363,26 @@ export class MissionApp {
 			case "clear":
 				this.view.conversation = [];
 				break;
+			case "sidechat": {
+				const arg = args.trim();
+				if (arg === "close" || arg === "off") {
+					this.view.sideChat.open = false;
+					this.view.sideChat.focus = "main";
+				} else if (arg === "clear") {
+					this.view.sideChat.messages = [];
+				} else if (arg === "main") {
+					if (this.view.sideChat.open) this.view.sideChat.focus = "main";
+				} else if (arg) {
+					this.view.sideChat.open = true;
+					this.view.sideChat.focus = "sidechat";
+					this.view.sideChat.messages.push({ role: "user", text: arg });
+					this.#options.onSideChat?.(arg);
+				} else {
+					this.view.sideChat.open = !this.view.sideChat.open;
+					this.view.sideChat.focus = this.view.sideChat.open ? "sidechat" : "main";
+				}
+				break;
+			}
 			case "quit":
 			case "exit":
 				this.#options.onQuit?.();
@@ -436,6 +464,11 @@ export class MissionApp {
 				this.#answer(undefined);
 				return { consume: true };
 			}
+			if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
+				this.view.sideChat.focus = "main";
+				this.tui.requestRender();
+				return { consume: true };
+			}
 			if (this.view.busy) {
 				this.view.note("interrupting… (the mission stops after the current step)");
 				this.#options.onInterrupt?.();
@@ -443,6 +476,16 @@ export class MissionApp {
 				return { consume: true };
 			}
 			return undefined;
+		}
+		if (matchesKey(data, "ctrl+o")) {
+			if (!this.view.sideChat.open) {
+				this.view.sideChat.open = true;
+				this.view.sideChat.focus = "sidechat";
+			} else {
+				this.view.sideChat.focus = this.view.sideChat.focus === "sidechat" ? "main" : "sidechat";
+			}
+			this.tui.requestRender();
+			return { consume: true };
 		}
 		if (matchesKey(data, "ctrl+c")) {
 			if (this.#answer) {

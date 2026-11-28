@@ -35,6 +35,18 @@ export interface ConversationLine {
 	tag?: AdvisorNote["tag"];
 }
 
+export interface SideChatMessage {
+	role: "user" | "assistant" | "notice";
+	text: string;
+}
+
+export interface SideChatState {
+	open: boolean;
+	focus: "main" | "sidechat";
+	busy: boolean;
+	messages: SideChatMessage[];
+}
+
 export interface GateRow {
 	name: string;
 	status: CheckRun["status"];
@@ -108,6 +120,8 @@ export class MissionView {
 	question?: string;
 	/** Recent ledger entries, newest last, for the ledger pane. */
 	recentLedger: string[] = [];
+	/** Parallel read-only side conversation about the running task. */
+	sideChat: SideChatState = { open: false, focus: "main", busy: false, messages: [] };
 	/** Rolling count of streamed deltas for the current message. */
 	#streamingWorker?: Id<"worker">;
 

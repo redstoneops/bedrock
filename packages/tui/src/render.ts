@@ -93,6 +93,13 @@ export function renderHeader(view: MissionView, width: number, now = Date.now())
 /** The line under the header: live activity while busy, otherwise the status or the pending question. */
 export function renderStatus(view: MissionView, width: number, now = Date.now()): string {
 	if (view.question) return fit(paint(`? ${view.question}`, `${BOLD}${YELLOW}`), width);
+	if (view.sideChat.open && view.sideChat.focus === "sidechat") {
+		const mainState = view.busy ? `main: ${view.phase}` : "main: idle";
+		return fit(
+			`${paint("SIDE CHAT", `${BOLD}${CYAN}`)} ${DIM}· parallel read-only (${mainState}) · Ctrl+O main · Esc back · /sidechat close${RESET}`,
+			width,
+		);
+	}
 	if (!view.busy) return fit(paint(view.status, DIM), width);
 	const parts: string[] = [];
 	const milestones = view.milestones();
@@ -317,10 +324,14 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 			: []),
 		"",
 		...(narrow
-			? [paint("/login · /model · /btw · Ctrl+P", DIM), paint("↑↓ history · PgUp/PgDn scroll", DIM)]
+			? [
+					paint("/sidechat · /btw · /resume · /fork · Ctrl+P", DIM),
+					paint("/login · /model · ↑↓ history · PgUp/PgDn scroll", DIM),
+				]
 			: [
-					paint("/login  connect a provider     /model  choose a model     /btw  side question", DIM),
-					paint("Ctrl+P  all commands           ↑↓  prompt history         PgUp/PgDn  scroll", DIM),
+					paint("/login  connect a provider     /model     choose a model     /btw       one-shot question", DIM),
+					paint("/sidechat  parallel split chat  /resume    project sessions   /fork      branch session", DIM),
+					paint("Ctrl+P  all commands            Ctrl+O     toggle side chat   PgUp/PgDn  scroll", DIM),
 				]),
 	];
 	return rows.map((row) => `  ${row}`);
@@ -406,7 +417,12 @@ export function renderLedger(view: MissionView, width: number): string {
 		`risks ${view.ledger.risks}`,
 	];
 	const next = view.budgetAction ? ` · next: ${view.budgetAction.action}` : "";
-	const keys = view.busy ? "type to steer · Esc interrupt · Ctrl+K agents" : "↑↓ history · Ctrl+P commands · /help";
+	const keys =
+		view.sideChat.open && view.sideChat.focus === "sidechat"
+			? "sidechat focused · Ctrl+O main · /sidechat close"
+			: view.busy
+				? `type to steer · Esc interrupt · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat · Ctrl+K"}`
+				: `↑↓ history · Ctrl+P commands · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat"}`;
 	const access = view.access
 		? `${view.access.startsWith("NO") || view.access === "allow-all" ? paint(view.access, RED) : paint(view.access, DIM)} · `
 		: "";
@@ -489,13 +505,65 @@ export interface RenderOptions {
 	now?: number;
 }
 
-/** The whole screen: header, status, unified full-width HUD + transcript (or panel), ledger strip and (optionally) input. */
-export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
-	const withInput = options.input !== false;
-	const header = renderHeader(view, width, options.now);
-	const status = renderStatus(view, width, options.now);
-	const chrome = 3 + (withInput ? 1 : 0);
-	const bodyHeight = Math.max(3, height - chrome);
+const sideChatCache = new WeakMap<object, { markdown: Markdown; text: string }>();
+
+function renderSideChatMarkdown(entry: { text: string }, width: number): string[] {
+	let cached = sideChatCache.get(entry);
+	if (!cached) {
+		cached = { markdown: new Markdown(entry.text, 0, 0, MARKDOWN_THEME), text: entry.text };
+		sideChatCache.set(entry, cached);
+	} else if (cached.text !== entry.text) {
+		cached.markdown.setText(entry.text);
+		cached.text = entry.text;
+	}
+	return cached.markdown.render(Math.max(10, width));
+}
+
+/** Renders the parallel read-only Side Chat pane, newest messages at the bottom. */
+export function renderSideChat(view: MissionView, width: number, height: number, now = Date.now()): string[] {
+	const focused = view.sideChat.focus === "sidechat";
+	const spin = view.sideChat.busy ? `${paint(SPINNER[Math.floor(now / 100) % SPINNER.length] ?? "⠋", CYAN)} ` : "";
+	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}`;
+	const titleHint = paint("Ctrl+O · Esc · /sidechat close", DIM);
+	const titleWidth = Math.max(8, width - visibleWidth(titleHint) - 1);
+	const titleRow = `${fit(titleLeft, titleWidth)} ${titleHint}`;
+	const divider = paint("─".repeat(Math.max(1, width)), focused ? CYAN : GRAY);
+	const bodyHeight = Math.max(1, height - 2);
+	const content: string[] = [];
+	if (view.sideChat.messages.length === 0) {
+		content.push(
+			"",
+			...wrap(
+				"Ask anything about the active task without interrupting or steering workers.",
+				Math.max(12, width - 2),
+			).map((row) => paint(` ${row}`, DIM)),
+			"",
+			...wrap("Examples: Why is worker 1 stuck? Summarize the diff so far.", Math.max(12, width - 2)).map((row) =>
+				paint(` ${row}`, GRAY),
+			),
+		);
+	} else {
+		for (const entry of view.sideChat.messages) {
+			if (entry.role === "user") {
+				content.push(
+					...wrap(entry.text, Math.max(10, width - 3)).map((row, index) =>
+						index === 0 ? `${paint("›", CYAN)} ${paint(row, BOLD)}` : `  ${row}`,
+					),
+				);
+			} else if (entry.role === "notice") {
+				content.push(...wrap(entry.text, Math.max(10, width - 2)).map((row) => paint(`· ${row}`, YELLOW)));
+			} else {
+				content.push(...renderSideChatMarkdown(entry, Math.max(12, width - 2)).map((row) => ` ${row}`), "");
+			}
+		}
+	}
+	if (view.sideChat.busy) content.push(paint(" · thinking about task context…", DIM));
+	const visible = content.slice(-bodyHeight);
+	while (visible.length < bodyHeight) visible.push("");
+	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));
+}
+
+function renderMainBody(view: MissionView, width: number, bodyHeight: number): string[] {
 	const body: string[] = [];
 	if (view.panel) {
 		const { title, lines, offset } = view.panel;
@@ -547,6 +615,34 @@ export function renderMission(view: MissionView, width: number, height: number, 
 		}
 	}
 	while (body.length < bodyHeight) body.unshift("");
+	return body.slice(-bodyHeight);
+}
+
+/** The whole screen: header, status, main HUD + transcript (or split with Side Chat), ledger strip and (optionally) input. */
+export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
+	const withInput = options.input !== false;
+	const header = renderHeader(view, width, options.now);
+	const status = renderStatus(view, width, options.now);
+	const chrome = 3 + (withInput ? 1 : 0);
+	const bodyHeight = Math.max(3, height - chrome);
+	let body: string[];
+	if (!view.sideChat.open) {
+		body = renderMainBody(view, width, bodyHeight);
+	} else if (width >= 90 && !view.panel) {
+		const leftWidth = Math.max(40, Math.floor(width * 0.58));
+		const rightWidth = Math.max(24, width - leftWidth - 1);
+		const leftLines = renderMainBody(view, leftWidth, bodyHeight);
+		const rightLines = renderSideChat(view, rightWidth, bodyHeight, options.now);
+		const sep = paint("│", view.sideChat.focus === "sidechat" ? CYAN : GRAY);
+		body = Array.from(
+			{ length: bodyHeight },
+			(_, i) => `${fit(leftLines[i] ?? "", leftWidth)}${sep}${fit(rightLines[i] ?? "", rightWidth)}`,
+		);
+	} else {
+		const mainHeight = Math.max(3, Math.floor(bodyHeight * 0.55));
+		const sideHeight = Math.max(3, bodyHeight - mainHeight);
+		body = [...renderMainBody(view, width, mainHeight), ...renderSideChat(view, width, sideHeight, options.now)];
+	}
 	const lines = [header, status, ...body.slice(-bodyHeight), renderLedger(view, width)];
 	if (withInput) lines.push(renderInput(view, width));
 	return lines.map((line) => fit(line, width));

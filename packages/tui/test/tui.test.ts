@@ -364,4 +364,27 @@ describe("transcript ergonomics", () => {
 		expect(screen).toContain("GATE 3/3");
 		expect(screen).not.toContain("│");
 	});
+
+	it("splits into a right-hand Side Chat pane on wide terminals and stacks on narrow ones, within width", () => {
+		const view = populate(new MissionView());
+		view.sideChat = {
+			open: true,
+			focus: "sidechat",
+			busy: false,
+			messages: [
+				{ role: "user", text: "why is worker 1 still running?" },
+				{ role: "assistant", text: "It is testing **unicode** cases in the parser." },
+			],
+		};
+		for (const width of [120, 72]) {
+			const rows = renderMission(view, width, 28);
+			expect(rows).toHaveLength(28);
+			for (const row of rows) expect(visibleWidth(stripVTControlCharacters(row))).toBeLessThanOrEqual(width);
+			const plain = rows.map((row) => stripVTControlCharacters(row)).join("\n");
+			expect(plain).toContain("SIDE CHAT");
+			expect(plain).toContain("why is worker 1 still running?");
+			expect(plain).toContain("unicode cases in the parser.");
+			if (width >= 90) expect(plain).toContain("│");
+		}
+	});
 });

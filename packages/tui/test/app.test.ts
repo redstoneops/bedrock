@@ -311,4 +311,50 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(terminal.screen().join("\n")).toContain("GATE 0/1");
 		instance.stop();
 	});
+
+	it("opens a parallel /sidechat split pane without affecting main task input, steering, or interrupts", async () => {
+		const submitted: string[] = [];
+		const sideQuestions: string[] = [];
+		let interrupted = 0;
+		const { app: instance, terminal } = app({
+			onSubmit: (text) => submitted.push(text),
+			onSideChat: (question) => sideQuestions.push(question),
+			onInterrupt: () => {
+				interrupted += 1;
+			},
+		});
+		instance.apply({ type: "mission_start", missionId, goal: "solve PDE solver", workspace: "/w", at: "t" });
+		flush(instance);
+		expect(instance.view.busy).toBe(true);
+
+		typeLine(terminal, "/sidechat what is worker 1 checking?");
+		flush(instance);
+		expect(instance.view.sideChat.open).toBe(true);
+		expect(instance.view.sideChat.focus).toBe("sidechat");
+		expect(sideQuestions).toEqual(["what is worker 1 checking?"]);
+		expect(submitted).toEqual([]);
+		expect(terminal.screen().some((row) => row.includes("│"))).toBe(true);
+
+		// Follow-up plain message goes to parallel side chat, never steering the running mission.
+		typeLine(terminal, "explain the boundary error");
+		expect(sideQuestions).toEqual(["what is worker 1 checking?", "explain the boundary error"]);
+		expect(submitted).toEqual([]);
+
+		// Esc inside sidechat focuses main without aborting the running mission.
+		terminal.type("\x1b");
+		await new Promise((r) => setTimeout(r, 150));
+		expect(interrupted).toBe(0);
+		expect(instance.view.sideChat.open).toBe(true);
+		expect(instance.view.sideChat.focus).toBe("main");
+
+		// Ctrl+O focuses sidechat again; /sidechat close closes the split pane cleanly.
+		terminal.type("\x0f");
+		expect(instance.view.sideChat.focus).toBe("sidechat");
+		typeLine(terminal, "/sidechat close");
+		flush(instance);
+		expect(instance.view.sideChat.open).toBe(false);
+		expect(instance.view.sideChat.focus).toBe("main");
+		expect(terminal.screen().some((row) => row.includes("│"))).toBe(false);
+		instance.stop();
+	});
 });

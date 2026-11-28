@@ -111,4 +111,25 @@ describe("Ai", () => {
 		expect(tracker.snapshot()).toEqual({ usd: 0.09, tokens: 45, calls: 3 });
 		expect(tracker.byRole().worker).toEqual({ usd: 0.06, tokens: 30 });
 	});
+
+	it("rotates across provider families first and cycles cleanly", () => {
+		const fauxA = fauxProvider({ provider: "provA", models: [{ id: "m1" }, { id: "m2" }] });
+		const fauxB = fauxProvider({ provider: "provB", models: [{ id: "b1" }] });
+		const models = createModels();
+		models.setProvider(fauxA.provider);
+		models.setProvider(fauxB.provider);
+		const config = defaultConfig();
+		config.roles.default = "provA/m1";
+		config.roles.roles.worker = { model: "provA/m1", effort: "high", fallback: ["provA/m2", "provB/b1"] };
+		const ai = new Ai({ config, models });
+
+		// Different provider family is preferred on first rotation.
+		const first = ai.rotateModel("worker");
+		expect(`${first?.provider}/${first?.id}`).toBe("provB/b1");
+		const second = ai.rotateModel("worker");
+		expect(`${second?.provider}/${second?.id}`).toBe("provA/m2");
+		// Escalating effort reaches xhigh then max.
+		expect(ai.escalateEffort("worker")).toBe("xhigh");
+		expect(ai.escalateEffort("worker")).toBe("max");
+	});
 });

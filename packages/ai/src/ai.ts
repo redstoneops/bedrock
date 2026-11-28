@@ -83,6 +83,7 @@ export class Ai {
 	#overrides = new Map<Role, ModelRef>();
 	#effortOverrides = new Map<Role, Effort>();
 	#available?: Set<string>;
+	#rotated = new Map<Role, Set<string>>();
 
 	constructor(options: AiOptions) {
 		this.config = options.config;
@@ -92,10 +93,43 @@ export class Ai {
 
 	/** Raises a role's reasoning effort one step (the budget policy's `escalate`). Returns the new effort. */
 	escalateEffort(role: Role): Effort {
-		const ladder: Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+		const ladder: Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 		const current = this.#effortOverrides.get(role) ?? this.config.roles.roles[role]?.effort ?? "off";
 		const next = ladder[Math.min(ladder.length - 1, Math.max(0, ladder.indexOf(current)) + 1)] ?? "high";
 		this.#effortOverrides.set(role, next);
+		return next;
+	}
+
+	/**
+	 * Rotates a role to an alternative model (preferring a different provider family
+	 * first) to escape single-model blind spots on stagnation. Returns the newly active
+	 * model, or undefined when no distinct model exists.
+	 */
+	rotateModel(role: Role): Model<string> | undefined {
+		const current = this.resolve(role).model;
+		const currentKey = `${current.provider}/${current.id}`;
+		const visited = this.#rotated.get(role) ?? new Set<string>();
+		visited.add(currentKey);
+		this.#rotated.set(role, visited);
+
+		const candidates = this.fallbackModels(role);
+		if (candidates.length === 0) return undefined;
+
+		// Prefer unvisited models from a different provider family, then any unvisited, then cycle.
+		const unvisitedDiff = candidates.find(
+			(m) => m.provider !== current.provider && !visited.has(`${m.provider}/${m.id}`),
+		);
+		const unvisitedAny = candidates.find((m) => !visited.has(`${m.provider}/${m.id}`));
+		let next = unvisitedDiff ?? unvisitedAny;
+		if (!next) {
+			visited.clear();
+			visited.add(currentKey);
+			next = candidates.find((m) => m.provider !== current.provider) ?? candidates[0];
+		}
+		if (!next) return undefined;
+		const nextKey = `${next.provider}/${next.id}`;
+		visited.add(nextKey);
+		this.#overrides.set(role, nextKey);
 		return next;
 	}
 

@@ -10,7 +10,8 @@ Interface: `BudgetPolicy.decide(snapshot) → { action, reason, parallelism?, qu
 
 Signals (all harness-computed): turns, turnsSinceNewFact (turns without an edit, check run or fact),
 gatePassRatio and gateTrend, verifierDisagreement, repeatedActionRatio, candidateCount and
-candidateDiversity, blockerCount, costUsd, tokens, wallClockMs, attempts.
+candidateDiversity, blockerCount, costUsd, tokens, wallClockMs, attempts, stagnantRounds.
+Snapshot also passes `autonomous` (true when `--relentless` or no human is present; never emit `ask_human`).
 
 Actions the mission loop honors: `stop`, `ask_human`, `widen` (next round runs `parallelism` workers),
 `escalate` (raises worker effort), `refine`/`branch`/`continue` (next round with the refine brief and a new

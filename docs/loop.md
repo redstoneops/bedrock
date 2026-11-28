@@ -29,49 +29,62 @@ mission_start
 
 - Tools: read, write, the configured edit format (hashline by default), artifact, grep, find, ls, bash, todo,
   ask, ledger, finish, plus `checks` (visible gate, recorded as evidence) and `python` (kernel) when enabled.
-- Live stats after every turn: turns, tool calls, repeated-action ratio, turns since progress (an edit, a
+- Live stats after every turn: turns, tool calls, sliding-window repeated-action ratio, turns since progress (an edit, a
   check run or a new ledger fact), failed calls, advisor blockers.
-- `shouldStop` ends a worker early: budget exhausted, 15+ turns without progress, or ≥50% repeated calls.
+- `StuckDetector` (`core/stuck-detector.ts`) monitors a sliding window for exact repeats, normalized repeated errors,
+  period-2/3 oscillations, single-file edit thrashing, and no-progress stalls: it injects targeted Reflexion steers
+  first (`maxStuckInterventions`, default 2, 3 in `--relentless`) before stopping a worker.
+- `shouldStop` enforces hard mission budget limits and outer progress/repetition caps.
 - `advise` runs the advisor every 3 turns; its note is steered into the next turn and blockers are counted.
-- `transformContext` masks old tool outputs past ~60% of the model's context window
-  (`core/compaction.ts`); full outputs stay in the event log and artifact store.
+- `transformContext` applies two-tier compaction (`core/compaction.ts`): Tier 1 masks old tool outputs while preserving
+  failing output tails; Tier 2 collapses older turns past the hard budget into an artifact-preserving checkpoint
+  (modified/read files, commands, errors, optional `smol` summary). Full outputs stay in the event log and artifact store.
 - `finish` records the worker's claim. It never decides the outcome. When the gate has visible checks,
   calling `finish` runs them first (`verifyFinish`); a failing gate rejects the finish with the failing
-  output, up to 3 times, so a worker cannot quit early by claiming success.
-- When nothing can verify a finish (no checks), finishes before `minEffortTurns` (40; 150 with `--hours`) are
+  output, up to 3 times (8 in `--relentless`), so a worker cannot quit early by claiming success.
+- When nothing can verify a finish (no checks), finishes before `minEffortTurns` (40; 150 with `--hours`/`--relentless`) are
   rejected up to 4 times with an honest push for verified progress (`persistenceMessage`): attack a special
   case or lemma, produce real artifacts, research or delegate, never fake results. The harness never tells
   the model a problem is easy or solvable; that invites fabricated solutions.
 - `subagent` (`core/subagent.ts`) delegates a bounded side task to a fresh agent in the same workspace:
-  at most 2 at once and 8 per worker run, 30 turns each (max 60), no nested subagents. Its report is a claim
+  at most 2 at once and 16 per worker run, 30 turns each (max 60), with transient/fallback provider recovery and no nested subagents. Its report is a claim
   the worker must check; costs are tracked on the worker role.
-- A turn that ends without any tool call is not a finish: the harness steers the worker back up to 3 times.
-- Provider failures are recovered inside the worker: rate limits, overload and network blips retry with
+- A turn that ends without any tool call is not a finish: the harness steers the worker back up to 3 times (6 in `--relentless`).
+- Provider failures are recovered inside the worker: context-length overflows trigger forced Tier-2 compaction and
+  continuation (2×); rate limits, overload and network blips retry with
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
-## Milestones and long horizons
+## Milestones, evolutionary archive and long horizons
 
 With model planning on, `core/milestones.ts` splits the goal into 2–8 ordered milestones, each with an
 optional offline shell check. They appear as `M1…` nodes in the strategy tree. After every round the
-harness measures them on every candidate; the furthest candidate (pass ratio, then milestones reached)
-becomes the starting commit for the next round's first worker, so progress accumulates instead of
-restarting from the base. Workers see `[x]/[ ]` milestone status and the next focus in their brief.
+harness measures them on every candidate.
+
+`CandidateArchive` (`core/archive.ts`) stores every clean, non-empty candidate across rounds and selects
+next-round parents via a UCT + quality-diversity score (balancing pass ratio, milestones, rare-check
+novelty, and child-count exploration penalties), detects complementary pairs covering disjoint checks so
+workers can inspect and synthesize sibling diffs, and forces clean restarts from base after consecutive
+stagnant rounds. After every round, `.bedrock/chest/checkpoint.json` is written atomically so `--resume`
+can continue across crashes or restarts.
 
 `--hours N` sets the wall-clock budget to N hours, raises the worker turn cap to 400 and lifts the attempt
-limit, so a mission keeps buying rounds until the gate passes or the budget ends. Without a human the
+limit. `--relentless` enables full autonomous mode (no human prompts, higher finish/stuck persistence,
+cross-model family rotation on stagnation via `Ai.rotateModel`). Without a human the
 policy's `ask_human` becomes "branch to a different approach" instead of stopping.
 
 ## Rounds and the budget policy
 
 Round 1 runs one worker. If it fails, `DefaultBudgetPolicy` (`core/budget-policy.ts`) sees the signals and
 returns an action. Priority order: hard budget → pass → verifier disagreement (escalate) → advisor blockers
-(ask) → repetition (branch) → stall (refine) → first failed attempt with parallelism allowed (widen to 2) →
-turn cap → similar failing attempts (widen) → continue.
+(ask, or branch when autonomous) → stagnation (`stagnantRounds >= 2`: widen or escalate) → repetition (branch) → stall (refine) → first failed attempt with parallelism allowed (widen to 2) →
+turn cap → similar failing attempts (widen) → continue. When `escalate` fires on stagnation, the harness
+raises effort (`off..max`) and rotates `worker` across provider families (`Ai.rotateModel`).
 
-Every round gets a refine brief: failing checks of the best candidate (holdout failures are named only as
-"a holdout check"), refuted hypotheses, established facts, and every approach already tried. Rounds rotate
-strategist stances, so a second round is never a copy of the first.
+Every round gets a distilled `ParallelDistillRefiner` brief (`core/refiner.ts`): failing check error tails
+(holdout failures remain named only as `"a holdout check"`), refuted hypotheses, established facts,
+complementary candidate strengths, and concrete next steps. Rounds rotate strategist stances (6 distinct
+methods), so later rounds never repeat the same framing.
 
 ## Steering and interrupts
 

@@ -25,6 +25,7 @@ loop:
   advisor: true              # --[no-]advisor
   redTeam: true              # --[no-]red-team
   kernel: false              # --kernel
+  relentless: false          # --relentless (autonomous never-give-up mode)
 budget:
   usd: 20                    # --max-usd; hard limit enforced by the harness
   wallClockMs: 14400000

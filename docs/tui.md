@@ -12,21 +12,27 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 
 ## Layout
 
+Mission Control keeps one unified full-width layout from the welcome screen through active execution and
+proof of work (never jumping to a cramped split sidebar):
+
 ```
 ⠴ Bedrock · execute · <goal>                                        $0.42 / $20.00 · 1m12s
-status line (scout summary, questions, final state)
-STRATEGY                       │ transcript: Markdown text, tool cards, advisor notes,
-  ◐ mission                    │ verification results, notices
-  ├─ ✗ 1.1 direct fix          │   ✓ $ npm test exit 0 3.1s
-  └─ ◐ 2.1 reproduce first     │   ✓ edit src/a.ts +3 -1
-GATE 3/4                       │ ▶ PASSED (4/4 visible, 1 holdout)
-  ✓ build  ✗ test  🔒 holdout   │
+status line (live activity, milestone bar, round, workers, turn, pending question)
+MILESTONES ▰▰▱▱▱ 1/2  ✓ M1 lexer  ○ M2 parser
+APPROACHES (2)  ✗ 1.1 direct fix  ◐ 2.1 reproduce first
+GATE 3/4  ✓ build 0.1s  ✗ test_unicode  ✓ holdout 🔒
+──────────────────────────────────────────────────────────────────────────────────────────
+  ▌ <your prompt>
+  Reading the lexer first…
+  ● $ npm test +0 -0
+  ✔ verification · PASSED (3/3 visible, 1 holdout)
 LEDGER  facts 4 · hyp 1 open · evidence 9 · risks 0 · next: widen
-┌ editor ─────────────────────────────────────────────────────────────────────────┐
+┌ editor ─────────────────────────────────────────────────────────────────────────────────┐
 ```
 
-Below 76 columns the panes stack. After a mission the proof of work replaces the panes and stays in the
-terminal scrollback when you quit.
+After a mission finishes, the proof of work card renders inline at the bottom of the transcript and stays
+in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` agents, `Ctrl+L` ledger,
+`Ctrl+B` strategy/gate sidebar).
 
 ## Keys
 
@@ -35,7 +41,8 @@ terminal scrollback when you quit.
 | Enter | send: a new mission goal when idle, steering while busy, an answer when asked |
 | Esc | interrupt the mission (or decline a question) |
 | Ctrl+C | interrupt; twice within 1.5s quits |
-| Ctrl+K / Ctrl+L | agent hub / ledger pane |
+| Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
+| `/relentless` | toggle autonomous never-give-up mode |
 | PgUp / PgDn / End | scroll the transcript back; End (or sending anything) follows the live end again |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
 | Tab | complete a slash command |

@@ -51,7 +51,7 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | `/login [provider] [oauth\|api-key]` | open the provider/method pickers or connect directly; secrets are entered without echo |
 | `/logout [provider]` | pick or name a saved credential to remove |
 | `/providers [query]` | find available login methods and see which providers are configured |
-| `/model [provider\|provider/model\|auto]` | refresh and pick an available worker model, optionally filter by provider, or clear the saved choice |
+| `/model [provider\|provider/model\|auto]` | choose the global model across all roles (saved in `~/.bedrock/settings.json` for future sessions and shown in the header & welcome card) |
 | `/skills [add <path>]` | list or install local Markdown skills |
 | `/skill [name\|off]` | pick, select or disable a skill for this session |
 | interactive `ask` prompt | when an agent asks for action/clarification, select an offered option, type a custom answer directly, or pick `Custom answer…` without stopping the run |

@@ -387,4 +387,17 @@ describe("transcript ergonomics", () => {
 			if (width >= 90) expect(plain).toContain("│");
 		}
 	});
+
+	it("shows the active global model inside both header badge and welcome SESSION card within width", () => {
+		const view = new MissionView();
+		view.model = "anthropic/claude-opus-4-6";
+		view.access = "sandboxed · net ask";
+		view.web = "search + fetch any public host";
+		const rows = renderMission(view, 100, 30);
+		for (const row of rows) expect(visibleWidth(stripVTControlCharacters(row))).toBeLessThanOrEqual(100);
+		const screen = rows.map((row) => stripVTControlCharacters(row)).join("\n");
+		expect(screen).toContain("SESSION");
+		expect(screen).toContain("anthropic/claude-opus-4-6");
+		expect(screen).toContain("(all roles)");
+	});
 });

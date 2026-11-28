@@ -73,18 +73,25 @@ export function bar(fraction: number, cells = 8, color = CYAN): string {
 	return `${paint("▰".repeat(filled), color)}${paint("▱".repeat(cells - filled), GRAY)}`;
 }
 
-/** The header: spinner, phase, goal on the left; model, spend bar and elapsed time on the right. */
+/** The header: spinner, phase, goal on the left; model pill, spend bar and elapsed time on the right. */
 export function renderHeader(view: MissionView, width: number, now = Date.now()): string {
 	const spin = view.busy
 		? paint(SPINNER[Math.floor(now / 100) % SPINNER.length] ?? "·", CYAN)
-		: paint("■", view.proof?.finalState === "passed" ? GREEN : view.proof ? YELLOW : GRAY);
+		: paint("◆", view.proof?.finalState === "passed" ? GREEN : view.proof ? YELLOW : CYAN);
 	const spend = view.budgetUsd
 		? `${bar(view.costUsd / view.budgetUsd, 6, view.costUsd / view.budgetUsd > 0.8 ? RED : GREEN)} ${money(view.costUsd)}/${money(view.budgetUsd)}`
 		: money(view.costUsd);
 	const phase = view.layout === "chat" ? "quick" : view.phase;
 	const relentless = view.relentless ? ` ${paint("RELENTLESS", `${BOLD}${YELLOW}`)}` : "";
-	const model = view.model ? `${paint(view.model.split("/").at(-1) ?? view.model, MAGENTA)} ${DIM}·${RESET} ` : "";
-	const left = `${spin} ${paint("Bedrock", BOLD)} ${DIM}·${RESET} ${paint(phase, CYAN)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "no mission yet", DIM)}`;
+	const shortModel = view.model
+		? view.model.length > 32
+			? (view.model.split("/").at(-1) ?? view.model)
+			: view.model
+		: undefined;
+	const model = shortModel
+		? `${paint("◆", CYAN)} ${paint(shortModel, `${BOLD}${MAGENTA}`)} ${DIM}·${RESET} `
+		: `${paint("◆ auto", DIM)} ${DIM}·${RESET} `;
+	const left = `${spin} ${paint("Bedrock", `${BOLD}${CYAN}`)} ${DIM}·${RESET} ${paint(phase, BOLD)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "ready", DIM)}`;
 	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.elapsedMs(now)) : "--"}`;
 	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
 	return `${fit(left, leftWidth)}  ${right}`;
@@ -307,31 +314,50 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 					"isolated worktrees until the gate passes, and writes a proof of work.",
 				];
 	const narrow = width < 84;
+	const cardWidth = Math.max(24, Math.min(72, width - 6));
+	const innerCard = Math.max(16, cardWidth - 4);
+	const modelValue = view.model
+		? `${paint("◆", GREEN)} ${paint(view.model, `${BOLD}${MAGENTA}`)} ${paint("(all roles)", DIM)}`
+		: paint("auto (pick with /model)", DIM);
+	const accessValue =
+		view.access === "NO SANDBOX" || view.access === "allow-all"
+			? paint(view.access, `${BOLD}${YELLOW}`)
+			: paint(view.access ?? "sandboxed", GREEN);
+	const cardRows = [
+		`${paint("model ", DIM)} ${modelValue}`,
+		`${paint("access", DIM)} ${accessValue}`,
+		`${paint("web   ", DIM)} ${paint(view.web ?? "off", view.web && view.web !== "off" ? CYAN : DIM)}`,
+		...(view.relentless
+			? [`${paint("mode  ", DIM)} ${paint("relentless (autonomous · no human prompts)", `${BOLD}${YELLOW}`)}`]
+			: []),
+	];
+	const cardTitle = paint(" SESSION ", `${BOLD}${CYAN}`);
+	const topRule = "─".repeat(Math.max(2, cardWidth - 2 - visibleWidth(" SESSION ")));
+	const card = [
+		`${paint("╭─", GRAY)}${cardTitle}${paint(`${topRule}╮`, GRAY)}`,
+		...cardRows.map((line) => `${paint("┃", GRAY)} ${fit(line, innerCard)} ${paint("┃", GRAY)}`),
+		paint(`╰${"─".repeat(cardWidth - 2)}╯`, GRAY),
+	];
 	const rows = [
-		...(width < 34 ? [paint("BEDROCK", `${BOLD}${CYAN}`)] : LOGO.map((row) => paint(row, CYAN))),
+		...(width < 34 ? [paint("BEDROCK", `${BOLD}${CYAN}`)] : LOGO.map((row) => paint(row, `${BOLD}${CYAN}`))),
 		paint("agents that stand on verified ground", DIM),
 		"",
 		...tips.flatMap((tip) => wrap(tip, Math.max(20, width - 4))),
 		"",
-		`${paint("model ", DIM)} ${view.model ?? paint("auto (pick with /model)", DIM)}`,
-		`${paint("access", DIM)} ${view.access ?? "sandboxed"}`,
-		`${paint("web   ", DIM)} ${view.web ?? "off"}`,
-		...(view.relentless
-			? [`${paint("mode  ", DIM)} ${paint("relentless (autonomous · no human prompts)", YELLOW)}`]
-			: []),
+		...card,
 		...(view.accessWarning
 			? ["", ...wrap(view.accessWarning, Math.max(20, width - 4)).map((row) => paint(row, YELLOW))]
 			: []),
 		"",
 		...(narrow
 			? [
-					paint("/sidechat · /btw · /resume · /fork · Ctrl+P", DIM),
-					paint("/login · /model · ↑↓ history · PgUp/PgDn scroll", DIM),
+					paint("/model · /sidechat · /btw · /resume · /fork", DIM),
+					paint("/login · ↑↓ history · PgUp/PgDn scroll · Ctrl+P", DIM),
 				]
 			: [
-					paint("/login  connect a provider     /model     choose a model     /btw       one-shot question", DIM),
-					paint("/sidechat  parallel split chat  /resume    project sessions   /fork      branch session", DIM),
-					paint("Ctrl+P  all commands            Ctrl+O     toggle side chat   PgUp/PgDn  scroll", DIM),
+					paint("/model     global model (saved)  /login    connect provider   /btw       side question", DIM),
+					paint("/sidechat  parallel split chat   /resume   project sessions   /fork      branch session", DIM),
+					paint("Ctrl+P     all commands          Ctrl+O    toggle side chat   PgUp/PgDn  scroll", DIM),
 				]),
 	];
 	return rows.map((row) => `  ${row}`);

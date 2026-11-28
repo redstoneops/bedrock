@@ -8,9 +8,16 @@
 
 import type { Ai } from "@bedrock/ai";
 import { createTools, type EditTool, failure, type ToolContext, toDetails, type WebToolsOptions } from "@bedrock/tools";
-import { Agent, type AgentTool, type AgentToolParams, type AgentToolResult } from "@earendil-works/pi-agent-core";
+import {
+	Agent,
+	type AgentTool,
+	type AgentToolParams,
+	type AgentToolResult,
+	type ThinkingLevel,
+} from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, JsonValue } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { isTransientError, lastProviderError } from "./worker.ts";
 
 const params = obj({
 	task: str({
@@ -41,7 +48,7 @@ export interface SubagentOptions {
 /** The `subagent` tool. Subagents get the normal tool set but no `subagent` tool of their own. */
 export function createSubagentTool(options: SubagentOptions): AgentTool<typeof params, JsonValue | undefined> {
 	const maxConcurrent = options.maxConcurrent ?? 2;
-	const maxTotal = options.maxTotal ?? 8;
+	const maxTotal = options.maxTotal ?? 16;
 	let active = 0;
 	let spawned = 0;
 	return {
@@ -68,7 +75,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 				initialState: {
 					systemPrompt: SUBAGENT_PROMPT,
 					model: resolved.model,
-					thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
+					thinkingLevel: resolved.effort as ThinkingLevel,
 					tools: createTools(options.context, { edits: options.edits, web: options.web }),
 				},
 				streamFn: options.ai.models.streamSimple.bind(options.ai.models),
@@ -86,6 +93,20 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 			options.onEvent?.(`subagent ${id} started: ${args.task.slice(0, 100)}`);
 			try {
 				await agent.prompt(`# Side task\n${args.task}${args.context ? `\n\n## Context\n${args.context}` : ""}`);
+				const tried = new Set([`${agent.state.model.provider}/${agent.state.model.id}`]);
+				for (let retry = 0; retry < 3; retry++) {
+					const err = lastProviderError(agent.state.messages);
+					if (!err || turns >= turnCap || signal?.aborted) break;
+					if (isTransientError(err)) {
+						await new Promise((resolve) => setTimeout(resolve, 1000 * (retry + 1)));
+					} else {
+						const fallback = options.ai.fallbackModels("worker").find((m) => !tried.has(`${m.provider}/${m.id}`));
+						if (!fallback) break;
+						tried.add(`${fallback.provider}/${fallback.id}`);
+						agent.state.model = fallback;
+					}
+					await agent.prompt("[harness] Previous request failed at the provider; continue the side task.");
+				}
 				const last = [...agent.state.messages]
 					.reverse()
 					.find((message): message is AssistantMessage => message.role === "assistant");

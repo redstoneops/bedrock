@@ -19,13 +19,20 @@ import {
 	type ToolContext,
 	type WebToolsOptions,
 } from "@bedrock/tools";
-import type { AgentEvent, AgentMessage, AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
+import type {
+	AgentEvent,
+	AgentMessage,
+	AgentTool,
+	AgentToolResult,
+	ThinkingLevel,
+} from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AdvisorVerdict } from "./advisor.ts";
-import { maskOldObservations } from "./compaction.ts";
+import { compactContext, compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
 import { gateText } from "./prompts.ts";
+import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
@@ -111,8 +118,16 @@ export interface RunWorkerOptions {
 	minEffortTurns?: number;
 	/** Expose the `subagent` tool (default true). */
 	subagents?: boolean;
-	/** How many failing finishes are rejected before the worker may stop anyway (default 3). */
+	/** How many failing finishes are rejected before the worker may stop anyway (default 3, 8 when relentless). */
 	maxFinishRejections?: number;
+	/** Use `smol` model during Tier-2 context compaction when context overflows the soft budget. */
+	compactWithModel?: boolean;
+	/** Maximum self-healing Reflexion interventions from StuckDetector before stopping (default 2, 3 when relentless). */
+	maxStuckInterventions?: number;
+	/** Turns without progress before StuckDetector triggers (default 12). */
+	stallTurns?: number;
+	/** Autonomous relentless mode: higher persistence, more finish/nudge retries, never asks a human. */
+	relentless?: boolean;
 	web?: WebToolsOptions;
 }
 
@@ -134,6 +149,7 @@ export function workerSystemPrompt(options: {
 	gate: Gate;
 	workspace: string;
 	notes?: string[];
+	relentless?: boolean;
 }): string {
 	const { mission, gate } = options;
 	const lines = [
@@ -161,6 +177,13 @@ export function workerSystemPrompt(options: {
 	];
 	if (mission.spec.constraints?.length)
 		lines.push(`Constraints:\n${mission.spec.constraints.map((line) => `- ${line}`).join("\n")}`);
+	if (options.relentless) {
+		lines.push(
+			"",
+			"## Autonomous mode",
+			"No human is available to answer questions. Never stop to ask the user. Resolve environment, tooling, and design obstructions yourself, verify every change with real commands, and keep iterating until all checks pass.",
+		);
+	}
 	lines.push("", "## Gate (the definition of done)", gateText(gate));
 	if (options.notes?.length)
 		lines.push(
@@ -292,6 +315,11 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		failedToolCalls: 0,
 		blockers: 0,
 	};
+	const stuck = new StuckDetector({
+		stallTurns: options.stallTurns ?? 12,
+		maxInterventions: options.maxStuckInterventions ?? (options.relentless ? 3 : 2),
+	});
+	const argsByCallId = new Map<string, unknown>();
 	const signatures = new Map<string, number>();
 	let repeated = 0;
 	let lastFactTurn = 0;
@@ -343,18 +371,29 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let toolsThisTurn = 0;
 	let edits = 0;
 	let effortRejections = 0;
-	const maxRejections = options.maxFinishRejections ?? 3;
+	const maxRejections = options.maxFinishRejections ?? (options.relentless ? 8 : 3);
+	const maxNudges = options.relentless ? 6 : 3;
 
 	const agent = new Agent({
 		initialState: {
-			systemPrompt: workerSystemPrompt({ mission, gate, workspace: options.workspace, notes: options.systemNotes }),
+			systemPrompt: workerSystemPrompt({
+				mission,
+				gate,
+				workspace: options.workspace,
+				notes: options.systemNotes,
+				relentless: options.relentless,
+			}),
 			model: resolved.model,
-			thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
+			thinkingLevel: resolved.effort as ThinkingLevel,
 			tools,
 		},
 		streamFn: ai.models.streamSimple.bind(ai.models),
 		transformContext: options.contextBudgetTokens
-			? async (messages) => maskOldObservations(messages, { maxTokens: options.contextBudgetTokens ?? 0 })
+			? async (messages) =>
+					compactContext(messages, {
+						maxTokens: options.contextBudgetTokens ?? 0,
+						ai: options.compactWithModel ? ai : undefined,
+					})
 			: undefined,
 		finishTurn: async (turn) => {
 			if (finished) return { action: "end" as const };
@@ -362,7 +401,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			toolsThisTurn = 0;
 			// A model that stops talking has not finished: nudge it back to work a few times.
 			if (!usedTools && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
-				if (nudges < 3 && stats.turns < spec.turnCap && !options.controller?.cancelled) {
+				if (nudges < maxNudges && stats.turns < spec.turnCap && !options.controller?.cancelled) {
 					nudges += 1;
 					agent.steer({
 						role: "user",
@@ -392,6 +431,25 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				return { action: "end" as const };
 			}
 			stats.turnsSinceNewFact = stats.turns - lastFactTurn;
+			const stuckDecision = stuck.evaluate(stats.turnsSinceNewFact, stats.turns);
+			if (stuckDecision.action === "steer") {
+				options.onEvent?.({
+					type: "advisor",
+					tag: "concern",
+					text: `self-healing (${stuckDecision.signal.kind}): ${stuckDecision.signal.detail}`,
+				});
+				agent.steer({
+					role: "user",
+					content: stuckDecision.signal.steer,
+					timestamp: Date.now(),
+				});
+				return { action: "continue" as const };
+			}
+			if (stuckDecision.action === "stop") {
+				stoppedReason = `stuck (${stuckDecision.signal.kind}): ${stuckDecision.signal.detail}`;
+				options.onEvent?.({ type: "stopped", reason: stoppedReason });
+				return { action: "end" as const };
+			}
 			const reason = options.shouldStop?.({ ...stats });
 			if (reason) {
 				stoppedReason = reason;
@@ -453,12 +511,23 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		if (event.type === "tool_execution_start") {
 			toolsThisTurn += 1;
 			stats.toolCalls += 1;
+			argsByCallId.set(event.toolCallId, event.args);
 			const signature = `${event.toolName}:${JSON.stringify(event.args)}`;
 			const seen = signatures.get(signature) ?? 0;
 			if (seen > 0) repeated += 1;
 			signatures.set(signature, seen + 1);
-			stats.repeatedActionRatio = stats.toolCalls === 0 ? 0 : repeated / stats.toolCalls;
+			stats.repeatedActionRatio =
+				stats.toolCalls >= 8 ? stuck.recentRepeatRatio() : stats.toolCalls === 0 ? 0 : repeated / stats.toolCalls;
 		} else if (event.type === "tool_execution_end") {
+			const callArgs = argsByCallId.get(event.toolCallId);
+			argsByCallId.delete(event.toolCallId);
+			stuck.record({
+				tool: event.toolName,
+				args: callArgs,
+				ok: !event.isError,
+				output: resultHead(event.result),
+			});
+			stats.repeatedActionRatio = stats.toolCalls >= 8 ? stuck.recentRepeatRatio() : stats.repeatedActionRatio;
 			if (event.isError) stats.failedToolCalls += 1;
 			// Progress is anything that changes or measures the tree, not only ledger facts.
 			else if (["edit", "write", "str_replace", "apply_patch", "checks"].includes(event.toolName)) {
@@ -474,14 +543,30 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let error: string | undefined;
 	try {
 		await agent.prompt(brief);
-		// Recover from provider failures: retry transient ones, switch model on fatal ones.
+		// Recover from provider failures: compact on context overflow, retry transient ones, switch model on fatal ones.
 		const tried = new Set([modelKey(agent.state.model)]);
 		let transient = 0;
-		for (let recovery = 0; recovery < 6; recovery++) {
+		let overflowCompactions = 0;
+		for (let recovery = 0; recovery < 8; recovery++) {
 			const failure = lastProviderError(agent.state.messages);
 			if (!failure || finished || options.controller?.cancelled || stats.turns >= spec.turnCap) break;
 			let note: string;
-			if (isTransientError(failure) && transient < 3) {
+			let promptMessage =
+				"[harness] The previous request failed at the provider. Continue the task from where you left off.";
+			if (isContextOverflowError(failure) && overflowCompactions < 2) {
+				overflowCompactions += 1;
+				const withoutError = agent.state.messages.slice(0, -1);
+				const compactTarget = Math.max(8_000, Math.floor((options.contextBudgetTokens ?? 60_000) * 0.5));
+				agent.state.messages = await compactHistory(withoutError, {
+					maxTokens: compactTarget,
+					force: true,
+					keepRecentMessages: 4,
+					ai: options.compactWithModel ? ai : undefined,
+				});
+				note = `context overflow (${failure.slice(0, 120)}); compacted history (${overflowCompactions}/2) and continuing`;
+				promptMessage =
+					"[harness] Your transcript exceeded the model context limit and was compacted into the checkpoint above. Continue the task from the current workspace state.";
+			} else if (isTransientError(failure) && transient < 3) {
 				transient += 1;
 				await sleep(Math.min(30_000, 2000 * 2 ** transient), options.controller?.signal);
 				note = `transient provider error, retrying (${transient}/3): ${failure.slice(0, 160)}`;
@@ -497,9 +582,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				note = `provider error on ${failure.slice(0, 120)}; switching to ${next.provider}/${next.id}`;
 			}
 			options.onEvent?.({ type: "stopped", reason: note });
-			await agent.prompt(
-				"[harness] The previous request failed at the provider. Continue the task from where you left off.",
-			);
+			await agent.prompt(promptMessage);
 		}
 		const remaining = lastProviderError(agent.state.messages);
 		if (remaining && !finished) error ??= remaining;

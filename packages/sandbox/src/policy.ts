@@ -14,9 +14,11 @@ import type {
 } from "@bedrock/protocol";
 import { classifyCommand } from "./classify.ts";
 
-const WRITE_TOOLS = new Set(["write", "edit", "str_replace", "apply_patch", "ast_edit", "todo"]);
+const WRITE_TOOLS = new Set(["write", "edit", "str_replace", "apply_patch", "ast_edit", "todo", "save_skill"]);
 const READ_TOOLS = new Set([
 	"read",
+	"outline",
+	"compute",
 	"grep",
 	"find",
 	"ls",

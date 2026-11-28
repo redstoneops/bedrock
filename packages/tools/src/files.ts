@@ -185,7 +185,10 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 				if (!existsSync(resolved.absolute)) return failure(`file not found: ${resolved.relative}`);
 				const before = normalize(readFileSync(resolved.absolute, "utf8"));
 				const applied = applySection(before, section);
-				if (!applied.ok) return failure(applied.error);
+				if (!applied.ok) {
+					const fresh = currentHeader(ctx.workspace, resolved.relative);
+					return failure(fresh ? `${applied.error}\nCurrent header: ${fresh}` : applied.error);
+				}
 				planned.push({
 					absolute: resolved.absolute,
 					relative: resolved.relative,

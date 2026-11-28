@@ -1,0 +1,126 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ArtifactStore } from "@bedrock/context";
+import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	createComputeTool,
+	createEditTool,
+	createOutlineTool,
+	createSaveSkillTool,
+	describeToolCall,
+	type ToolContext,
+} from "../src/index.ts";
+
+const dirs: string[] = [];
+function workspace(files: Record<string, string> = {}): { dir: string; ctx: ToolContext } {
+	const dir = mkdtempSync(join(tmpdir(), "bedrock-smart-tools-"));
+	dirs.push(dir);
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(join(dir, path, ".."), { recursive: true });
+		writeFileSync(join(dir, path), content, "utf8");
+	}
+	return {
+		dir,
+		ctx: {
+			workspace: dir,
+			sandbox: new Sandbox({ workspace: dir, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			todos: [],
+		},
+	};
+}
+
+afterEach(() => {
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("compute tool", () => {
+	it("computes exact arithmetic in node and python without shell-quoting bugs", async () => {
+		const { ctx } = workspace();
+		const compute = createComputeTool(ctx);
+
+		const nodeRes = await compute.execute("1", {
+			language: "node",
+			code: "console.log((2n ** 100n).toString());",
+		});
+		expect(nodeRes.isError).toBe(false);
+		expect(JSON.stringify(nodeRes.content)).toContain("1267650600228229401496703205376");
+
+		const pyRes = await compute.execute("2", {
+			code: "print(Fraction(1, 3) + Fraction(1, 6))",
+		});
+		expect(pyRes.isError).toBe(false);
+		expect(JSON.stringify(pyRes.content)).toContain("1/2");
+	});
+});
+
+describe("outline tool", () => {
+	it("extracts TypeScript, Python, and Lean symbols with line numbers and content tag", async () => {
+		const { ctx } = workspace({
+			"src/math.ts":
+				"export interface Vec { x: number }\nexport function add(a: number, b: number) { return a + b; }\n",
+			"proof.lean": "theorem square_peg (n : Nat) : n = n := rfl\nlemma helper : True := trivial\n",
+		});
+		const outline = createOutlineTool(ctx);
+
+		const tsOut = await outline.execute("1", { path: "src/math.ts" });
+		const tsText = (tsOut.content[0] as { text: string }).text;
+		expect(tsText).toContain("¶src/math.ts#");
+		expect(tsText).toContain("1:export interface Vec");
+		expect(tsText).toContain("2:export function add");
+
+		const leanOut = await outline.execute("2", { path: "proof.lean" });
+		const leanText = (leanOut.content[0] as { text: string }).text;
+		expect(leanText).toContain("1:theorem square_peg");
+		expect(leanText).toContain("2:lemma helper");
+
+		const escaped = await outline.execute("3", { path: "../etc/passwd" });
+		expect(escaped.isError).toBe(true);
+	});
+});
+
+describe("save_skill tool", () => {
+	it("writes validated SKILL.md into .agent/skills/<name>/SKILL.md and refuses bad names", async () => {
+		const { dir, ctx } = workspace();
+		const saveSkill = createSaveSkillTool(ctx);
+
+		const bad = await saveSkill.execute("1", {
+			name: "Bad_Name",
+			description: "desc",
+			body: "steps",
+		});
+		expect(bad.isError).toBe(true);
+
+		const ok = await saveSkill.execute("2", {
+			name: "lean-tactics",
+			description: "Verify Lean proofs with lake env lean",
+			body: "Run `lake env lean File.lean` before finishing.",
+		});
+		expect(ok.isError).toBeUndefined();
+		const savedPath = join(dir, ".agent", "skills", "lean-tactics", "SKILL.md");
+		expect(existsSync(savedPath)).toBe(true);
+		const content = readFileSync(savedPath, "utf8");
+		expect(content).toContain("name: lean-tactics");
+		expect(content).toContain("Verify Lean proofs");
+	});
+});
+
+describe("inline edit tag recovery and card labels", () => {
+	it("includes the current ¶path#TAG header when an edit fails on a stale tag", async () => {
+		const { ctx } = workspace({ "a.ts": "const x = 1;\n" });
+		const edit = createEditTool(ctx);
+		const res = await edit.execute("1", { patch: "¶a.ts#0000\nPUT 1\nconst x = 2;" });
+		expect(res.isError).toBe(true);
+		expect((res.content[0] as { text: string }).text).toContain("Current header: ¶a.ts#");
+	});
+
+	it("renders concise card labels for compute, outline, and save_skill", () => {
+		expect(describeToolCall("compute", { language: "python", code: "print(2+2)\nprint(3)" })).toBe(
+			"compute (python) print(2+2)",
+		);
+		expect(describeToolCall("outline", { path: "src/app.ts" })).toBe("outline src/app.ts");
+		expect(describeToolCall("save_skill", { name: "fast-tests" })).toBe("save_skill fast-tests");
+	});
+});

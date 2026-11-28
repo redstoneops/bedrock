@@ -3,9 +3,12 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createArtifactTool } from "./artifact-tool.ts";
 import { createBashTool } from "./bash.ts";
+import { createComputeTool } from "./compute.ts";
 import { createEditTool, createReadTool, createWriteTool } from "./files.ts";
+import { createOutlineTool } from "./outline.ts";
 import { createApplyPatchTool, createStrReplaceTool } from "./patch.ts";
 import { createFindTool, createGrepTool, createListTool } from "./search.ts";
+import { createSaveSkillTool } from "./skill-tool.ts";
 import { createAskTool, createTodoTool } from "./todo.ts";
 import type { ToolContext } from "./types.ts";
 import { createWebFetchTool, createWebSearchTool, type WebToolsOptions } from "./web.ts";
@@ -31,6 +34,9 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 		...(edits.includes("str_replace") ? [createStrReplaceTool(ctx) as AgentTool] : []),
 		...(edits.includes("patch") ? [createApplyPatchTool(ctx) as AgentTool] : []),
 		createArtifactTool(ctx),
+		createOutlineTool(ctx),
+		createComputeTool(ctx),
+		createSaveSkillTool(ctx),
 		createGrepTool(ctx),
 		createFindTool(ctx),
 		createListTool(ctx),
@@ -46,6 +52,7 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 
 export { createArtifactTool } from "./artifact-tool.ts";
 export { createBashTool, looksLikeNetworkDenial } from "./bash.ts";
+export { createComputeTool } from "./compute.ts";
 export { describeToolCall, patchPaths, patchPathsFromApplyPatch } from "./describe.ts";
 export { createEditTool, createReadTool, createWriteTool, currentHeader, removeForTest } from "./files.ts";
 export {
@@ -60,8 +67,10 @@ export {
 } from "./hashline.ts";
 export type { FinishReport, LedgerSink } from "./ledger-tool.ts";
 export { createFinishTool, createLedgerTool } from "./ledger-tool.ts";
+export { createOutlineTool, extractSymbols, type SymbolItem } from "./outline.ts";
 export { applyHunks, createApplyPatchTool, createStrReplaceTool, parseApplyPatch } from "./patch.ts";
 export { createFindTool, createGrepTool, createListTool, globMatch, walkFiles } from "./search.ts";
+export { createSaveSkillTool } from "./skill-tool.ts";
 export { createAskTool, createTodoTool } from "./todo.ts";
 export type { TodoItem, ToolContext } from "./types.ts";
 export { diffStat, failure, resolveInside, runSandboxed, text, toDetails, unifiedDiff } from "./types.ts";

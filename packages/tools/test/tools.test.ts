@@ -294,7 +294,21 @@ describe("registry and helpers", () => {
 		const root = workspace();
 		const ctx = context(root);
 		const names = createTools(ctx).map((tool) => tool.name);
-		expect(names).toEqual(["read", "write", "edit", "artifact", "grep", "find", "ls", "bash", "todo", "ask"]);
+		expect(names).toEqual([
+			"read",
+			"write",
+			"edit",
+			"artifact",
+			"outline",
+			"compute",
+			"save_skill",
+			"grep",
+			"find",
+			"ls",
+			"bash",
+			"todo",
+			"ask",
+		]);
 		expect(createTools(ctx, { edits: ["patch", "str_replace"] }).map((tool) => tool.name)).toEqual(
 			expect.arrayContaining(["apply_patch", "str_replace"]),
 		);

@@ -75,6 +75,12 @@ export function describeToolCall(name: string, args: unknown): string {
 				: "checks (visible gate)";
 		case "python":
 			return clip(`python ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
+		case "compute":
+			return clip(`compute (${str(record.language) ?? "auto"}) ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
+		case "outline":
+			return clip(`outline ${str(record.path) ?? "?"}`);
+		case "save_skill":
+			return clip(`save_skill ${str(record.name) ?? "?"}`);
 		case "artifact":
 			return clip(`artifact ${str(record.id) ?? "?"}${str(record.pattern) ? ` /${record.pattern}/` : ""}`);
 		default:

@@ -57,8 +57,19 @@ describe("decide", () => {
 		expect(decision.reason).toContain("ambiguity");
 	});
 
-	it("asks the human after repeated blockers", () => {
+	it("asks the human after repeated blockers, unless autonomous", () => {
 		expect(decide(snapshot({ blockerCount: 2 })).action).toBe("ask_human");
+		const autoSnap: BudgetSnapshot = { ...snapshot({ blockerCount: 2 }), autonomous: true };
+		expect(decide(autoSnap).action).toBe("branch");
+	});
+
+	it("widens or escalates on consecutive stagnant rounds", () => {
+		const widen = decide(snapshot({ stagnantRounds: 2, candidateCount: 1, attempts: 2 }));
+		expect(widen.action).toBe("widen");
+		expect(widen.parallelism).toBe(2);
+
+		const escalate = decide(snapshot({ stagnantRounds: 3, candidateCount: 4, attempts: 4 }));
+		expect(escalate.action).toBe("escalate");
 	});
 
 	it("refines when stalled, and branches when looping", () => {

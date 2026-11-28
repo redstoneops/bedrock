@@ -16,6 +16,8 @@ export interface PolicyTuning {
 	maxParallelWorkers: number;
 	/** Repeated-action ratio above which a worker is looping. */
 	loopThreshold: number;
+	/** Consecutive rounds without pass-ratio or coverage improvement before escalating/widening. */
+	stagnationRounds?: number;
 }
 
 export const DEFAULT_TUNING: PolicyTuning = {
@@ -24,6 +26,7 @@ export const DEFAULT_TUNING: PolicyTuning = {
 	partialThreshold: 0.999,
 	maxParallelWorkers: 4,
 	loopThreshold: 0.6,
+	stagnationRounds: 2,
 };
 
 /** True when any hard limit is reached. Limits are inclusive: reaching it ends the run. */
@@ -62,10 +65,32 @@ export function decide(
 		};
 	}
 	if (signals.blockerCount >= 2) {
+		if (snapshot.autonomous) {
+			return {
+				action: "branch",
+				reason: `${signals.blockerCount} advisor blockers in autonomous mode; pivoting to a different approach instead of asking`,
+			};
+		}
 		return {
 			action: "ask_human",
 			reason: `${signals.blockerCount} advisor blockers; continuing would likely repeat the same mistake`,
 			question: "Should I widen the sandbox, change the approach, or stop?",
+		};
+	}
+	const stagnant = signals.stagnantRounds ?? 0;
+	const stagnationLimit = tuning.stagnationRounds ?? 2;
+	if (stagnant >= stagnationLimit && signals.gatePassRatio < tuning.partialThreshold) {
+		const maxWorkers = Math.min(limits.maxParallelWorkers, tuning.maxParallelWorkers);
+		if (maxWorkers > 1 && signals.candidateCount < maxWorkers && stagnant % 2 === 0) {
+			return {
+				action: "widen",
+				reason: `${stagnant} stagnant round(s) without pass-ratio or check-coverage gain; widening parallel diversity`,
+				parallelism: Math.min(maxWorkers, Math.max(2, signals.candidateCount + 1)),
+			};
+		}
+		return {
+			action: "escalate",
+			reason: `${stagnant} stagnant round(s) without pass-ratio or check-coverage gain; escalate effort or rotate model`,
 		};
 	}
 	if (signals.repeatedActionRatio >= tuning.loopThreshold) {
@@ -153,6 +178,7 @@ export function signalsFrom(input: {
 	tokens: number;
 	wallClockMs: number;
 	attempts: number;
+	stagnantRounds?: number;
 }): BudgetSignals {
 	return {
 		turns: input.turns,
@@ -168,6 +194,7 @@ export function signalsFrom(input: {
 		tokens: input.tokens,
 		wallClockMs: input.wallClockMs,
 		attempts: input.attempts,
+		stagnantRounds: input.stagnantRounds,
 	};
 }
 

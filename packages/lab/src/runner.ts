@@ -24,6 +24,11 @@ export interface MissionRunnerOptions {
 	keep?: boolean;
 	maxAttempts?: number;
 	turnCap?: number;
+	/** Harness features, so the lab measures the same configuration users run. */
+	features?: Pick<
+		Parameters<typeof runMission>[0],
+		"modelPlanning" | "advisor" | "redTeam" | "web" | "milestones" | "draftGate" | "guardFinish" | "edits"
+	>;
 	/** Called with each mission event, for progress output. */
 	onEvent?: Parameters<typeof runMission>[0]["onEvent"];
 }
@@ -88,6 +93,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				maxParallel: config.loop.maxParallelWorkers,
 				turnCap: options.turnCap ?? config.loop.workerTurnCap,
 				onEvent: options.onEvent,
+				...options.features,
 			});
 			return {
 				taskId: task.id,

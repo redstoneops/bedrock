@@ -80,10 +80,11 @@ function chatCatalog(
 	for (const raw of entries) {
 		if (!raw || typeof raw !== "object") continue;
 		const entry = raw as Entry;
-		const rawId = entry[idField];
+		// ChatGPT sign-in returns the Codex catalog shape (`slug`) even from /v1/models.
+		const rawId = entry[idField] ?? entry.slug;
 		const id = typeof rawId === "string" && provider.id === "google" ? rawId.replace(/^models\//, "") : rawId;
 		if (typeof id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/.test(id)) continue;
-		if (provider.id === "openai-codex" && entry.visibility && entry.visibility !== "list") continue;
+		if (entry.visibility && entry.visibility !== "list") continue;
 		if (
 			provider.id === "google" &&
 			(!Array.isArray(entry.supportedGenerationMethods) ||
@@ -157,7 +158,7 @@ export function enableModelDiscovery(models: MutableModels, fetchCatalog: typeof
 					});
 					if (!response.ok) throw new Error(`model list returned HTTP ${response.status}`);
 					const body = (await response.json()) as Entry | null;
-					const batch = body?.[catalog.field];
+					const batch = body?.[catalog.field] ?? body?.models;
 					if (!Array.isArray(batch)) throw new Error("invalid model catalog response");
 					entries.push(...batch);
 					const parameter = provider.id === "google" ? "pageToken" : "after_id";

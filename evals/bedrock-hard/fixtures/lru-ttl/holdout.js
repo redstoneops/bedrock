@@ -1,0 +1,13 @@
+const assert = require("node:assert");
+const Cache = require("./cache.js");
+let t = 0; const now = () => t;
+const c = new Cache({ capacity: 3, ttlMs: 100, now });
+c.set("a", 1); c.set("b", 2, 10); c.set("c", 3);
+t = 11; assert.strictEqual(c.get("b"), undefined); assert.strictEqual(c.size, 2);
+assert.strictEqual(c.has("a"), true);
+c.set("d", 4); c.set("e", 5);
+assert.strictEqual(c.has("a"), false, "a was LRU (has must not refresh)");
+assert.strictEqual(c.delete("c"), true); assert.strictEqual(c.delete("c"), false);
+t = 200; assert.strictEqual(c.size, 0);
+c.set("x", 1); c.set("x", 2); assert.strictEqual(c.size, 1); assert.strictEqual(c.get("x"), 2);
+console.log("holdout ok");

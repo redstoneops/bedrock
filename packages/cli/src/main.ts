@@ -834,6 +834,19 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 				return ai;
 			},
 			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
+			features: {
+				modelPlanning: !scripted,
+				advisor: config.loop.advisor && !scripted,
+				redTeam: config.loop.redTeam && !scripted,
+				web: cli.web,
+				edits: [config.edits.default],
+			},
+			onEvent: (event) => {
+				if (event.type === "notice" || event.type === "budget_decision" || event.type === "mission_finish")
+					process.stderr.write(
+						`  · ${event.type === "notice" ? event.text : event.type === "budget_decision" ? `budget: ${event.decision.action} (${event.decision.reason})` : `finished: ${event.finalState}`}\n`,
+					);
+			},
 		}),
 		onAttempt: (attempt) =>
 			process.stdout.write(

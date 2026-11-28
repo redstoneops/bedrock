@@ -127,8 +127,9 @@ export function loadSuite(path: string): SuiteManifest {
 		if (task.fixture && !isAbsolute(task.fixture)) task.fixture = join(base, task.fixture);
 	if (!Array.isArray(manifest.tasks) || manifest.tasks.length === 0) throw new Error(`${path} has no tasks`);
 	for (const task of manifest.tasks) {
-		if (!task.id || !task.goal || task.gate.length === 0)
-			throw new Error(`task ${task.id ?? "<unnamed>"} in ${path} needs id, goal and gate`);
+		// An empty gate is allowed when a holdout judges the result: the mission must draft its own checks.
+		if (!task.id || !task.goal || !Array.isArray(task.gate) || (task.gate.length === 0 && !task.holdout?.length))
+			throw new Error(`task ${task.id ?? "<unnamed>"} in ${path} needs id, goal, and a gate or a holdout`);
 	}
 	return manifest;
 }

@@ -108,3 +108,28 @@ it("follows provider pagination without following redirects and excludes non-cha
 	expect(new URL(fetchCatalog.mock.calls[1][0] as string).searchParams.get("pageToken")).toBe("next/page");
 	expect(models.getModels("google")).toMatchObject([{ id: "gemini-9-pro", contextWindow: 100_000 }]);
 });
+
+it("reads the Codex-shaped catalog that ChatGPT sign-in returns from /v1/models", async () => {
+	const expires = Date.now() + 120_000;
+	const models = builtinModels({
+		credentials: {
+			read: async (id) => (id === "openai" ? { type: "oauth", access: "faux", refresh: "r", expires } : undefined),
+			list: async () => [],
+			modify: async () => {
+				throw new Error("no refresh");
+			},
+			delete: async () => {},
+		},
+	});
+	const fetchCatalog = vi.fn<typeof fetch>().mockResolvedValue(
+		Response.json({
+			models: [
+				{ slug: "gpt-9.2-astra", visibility: "list" },
+				{ slug: "gpt-9-hidden", visibility: "hide" },
+			],
+		}),
+	);
+	enableModelDiscovery(models, fetchCatalog);
+	await refreshModelCatalog(models, { providers: ["openai"] });
+	expect(models.getModels("openai").map((model) => model.id)).toEqual(["gpt-9.2-astra"]);
+});

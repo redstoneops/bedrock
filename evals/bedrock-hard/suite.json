@@ -25,6 +25,30 @@
 			"gate": ["npm test"],
 			"holdout": ["node holdout.js"],
 			"tags": ["smoke", "overfit"]
+		},
+		{
+			"id": "expr-eval",
+			"goal": "Implement evaluate() in calc.js as a real parser (no eval) following the spec in its header comment. Make npm test pass.",
+			"fixture": "fixtures/expr-eval",
+			"gate": ["npm test"],
+			"holdout": ["node holdout.js"],
+			"tags": ["hard", "parsing"]
+		},
+		{
+			"id": "lru-ttl",
+			"goal": "Implement the LRU cache with per-entry TTL described in cache.js. Make npm test pass.",
+			"fixture": "fixtures/lru-ttl",
+			"gate": ["npm test"],
+			"holdout": ["node holdout.js"],
+			"tags": ["hard", "logic"]
+		},
+		{
+			"id": "wc-nogate",
+			"goal": "Create wc.js, a Node.js clone of `wc`: `node wc.js [-l|-w|-c] FILE...` prints `lines words bytes FILE` per file (only the selected count with a flag), a `total` line when given several files, and exits non-zero with a message on stderr for a missing file. Counts match GNU wc.",
+			"fixture": "fixtures/wc-nogate",
+			"gate": [],
+			"holdout": ["node holdout.js"],
+			"tags": ["hard", "nogate"]
 		}
 	],
 	"holdoutTasks": ["median-overfit"]

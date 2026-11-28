@@ -75,8 +75,8 @@ import { type Milestone, measureMilestones, milestoneText, planMilestones } from
 import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
 import { ParallelDistillRefiner } from "./refiner.ts";
-import { reflect } from "./reflect.ts";
-import { readContextFiles, scout } from "./scout.ts";
+import { reflect, reflectSkill } from "./reflect.ts";
+import { discoverProjectSkills, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
 import { runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
@@ -141,8 +141,10 @@ export interface MissionOptions {
 	redTeam?: boolean;
 	/** Propose playbook lessons at the end. Needs `playbook`. */
 	reflect?: boolean;
+	/** Distill a reusable project skill into `.agent/skills/` at the end even if `.agent/` does not yet exist. */
+	saveSkills?: boolean;
 	playbook?: Playbook;
-	/** Give workers the persistent Python kernel as a tool. */
+	/** Give workers the persistent Python kernel as a tool (auto-enabled in `--hours`/`--relentless` when python3 exists). */
 	kernel?: boolean;
 	contextBudgetTokens?: number;
 	policy?: BudgetPolicy;
@@ -354,6 +356,13 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			?.recall({ text: mission.spec.goal, limit: 6 })
 			.map((entry) => `${entry.trigger}: ${entry.content}`) ?? [];
 	const contextFiles = readContextFiles(primary, report.contextFiles);
+	const pythonReachable = report.services.find((service) => service.name === "python3")?.reachable ?? false;
+	const enableKernel = options.kernel ?? (Boolean(options.relentless || options.longHorizon) && pythonReachable);
+	const projectSkills = discoverProjectSkills(primary);
+	const projectSkillsSection =
+		projectSkills.length > 0
+			? `## Project skills (.agent/skills/)\nRead any relevant skill before inventing a workflow; use \`save_skill\` to record new reusable workflows/tactics:\n${projectSkills.map((skill) => `- ${skill.name} (\`${skill.path}\`): ${skill.description || "project skill"}`).join("\n")}`
+			: "";
 	const policy =
 		options.policy ??
 		new DefaultBudgetPolicy({
@@ -530,7 +539,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					branch: worker.worktree?.branch,
 					baseCommit: base,
 					turnCap: options.turnCap ?? 120,
-					kernel: options.kernel ?? false,
+					kernel: enableKernel,
 				};
 				emit({ type: "worker_spawned", missionId: mission.id, workerId: worker.workerId, spec, at: now() });
 				emit({
@@ -554,7 +563,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						},
 					}) as AgentTool,
 				];
-				if (options.kernel) {
+				if (enableKernel) {
 					worker.kernel = new Kernel({
 						workspace: worker.workspace,
 						stateDir: options.stateDir ? join(options.stateDir, "kernel", worker.workerId) : undefined,
@@ -574,6 +583,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					ledger,
 					briefExtra: [
 						refine ? refineBriefText(refine) : "",
+						projectSkillsSection,
 						contextFiles ? `## Repository instructions\n${contextFiles}` : "",
 						options.workerGuidance ?? "",
 						milestoneText(milestones),
@@ -1008,6 +1018,18 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		});
 		options.playbook.applyAll(deltas);
 		if (deltas.length > 0) notice(`playbook: ${deltas.length} lesson(s) recorded for future missions`);
+	}
+	if ((options.reflect || options.saveSkills) && !controller?.cancelled) {
+		const skillPath = await reflectSkill({
+			ai,
+			workspace: primary,
+			goal: mission.spec.goal,
+			finalState,
+			workerSummaries: summaries,
+			briefs,
+			force: options.saveSkills,
+		});
+		if (skillPath) notice(`saved reusable project skill to ${skillPath}`);
 	}
 	const shown =
 		winner?.gate ??

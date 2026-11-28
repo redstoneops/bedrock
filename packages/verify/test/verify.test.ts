@@ -190,6 +190,18 @@ describe("RedTeamVerifier", () => {
 		expect(result.passed).toBe(false);
 	});
 
+	it("flags suspicious edge-case findings without blocking integrity clean", async () => {
+		const root = gitWorkspace();
+		const gate = gateWith(root, { checks: [] });
+		const result = await new RedTeamVerifier(
+			testAi([JSON.stringify({ verdict: "suspicious", findings: ["src/math.ts misses n=0 boundary check"] })]),
+		).verify(candidate(root), gate, { workspace: root });
+		expect(result.integrity.clean).toBe(true);
+		expect(result.integrity.suspicious[0].severity).toBe("warning");
+		expect(result.integrity.suspicious[0].detail).toContain("n=0 boundary check");
+		expect(result.passed).toBe(true);
+	});
+
 	it("does not run without a model", () => {
 		expect(new RedTeamVerifier().applies(candidate("/tmp"))).toBe(false);
 	});

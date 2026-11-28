@@ -148,8 +148,9 @@ describe("runMission", () => {
 			fauxAssistantMessage([fauxToolCall("finish", { summary: "gave up", checks: [], unverified: ["everything"] })]),
 		]);
 		const ledger = new Ledger({ path: ":memory:" });
+		const m = mission(root);
 		const result = await runMission({
-			mission: mission(root),
+			mission: { ...m, spec: { ...m.spec, gateCommands: ["test -f mod.txt"] } },
 			ai,
 			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
 			artifacts: new ArtifactStore({ kind: "memory" }),
@@ -252,8 +253,9 @@ describe("runMission", () => {
 			fauxAssistantMessage([fauxToolCall("finish", { summary: "x", checks: [], unverified: [] })]),
 		]);
 		const ledger = new Ledger({ path: ":memory:" });
+		const m = mission(root);
 		const result = await runMission({
-			mission: mission(root),
+			mission: { ...m, spec: { ...m.spec, gateCommands: ["test -f mod.txt"] } },
 			ai,
 			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
 			artifacts: new ArtifactStore({ kind: "memory" }),
@@ -472,6 +474,52 @@ describe("persistence and delegation", () => {
 		expect(res2.finalState).toBe("passed");
 		expect(readFileSync(join(root, "step1.txt"), "utf8")).toBe("one\n");
 		expect(readFileSync(join(root, "step2.txt"), "utf8")).toBe("two\n");
+	});
+
+	it("discovers .agent/skills for workers and distills a project skill on completion when enabled", async () => {
+		const root = repo({
+			".agent/skills/fast-mod/SKILL.md":
+				"---\nname: fast-mod\ndescription: Modular arithmetic tips\n---\nUse BigInt.\n",
+		});
+		const seenPrompts: string[] = [];
+		const { ai, faux } = aiWith([]);
+		faux.setResponses([
+			async (ctx) => {
+				seenPrompts.push(JSON.stringify(ctx));
+				return fauxAssistantMessage([fauxToolCall("write", { path: "mod.txt", content: "ok\n" })]);
+			},
+			fauxAssistantMessage([
+				fauxToolCall("finish", { summary: "implemented fast mod", checks: [], unverified: [] }),
+			]),
+			fauxAssistantMessage(
+				JSON.stringify({
+					skill: {
+						name: "barrett-reduction",
+						description: "Avoid division in tight modular loops",
+						body: "## Steps\n1. Precompute reciprocal.\n2. Reduce with shifts.",
+					},
+				}),
+			),
+		]);
+		const m = mission(root);
+		const result = await runMission({
+			mission: { ...m, spec: { ...m.spec, gateCommands: ["test -f mod.txt"] } },
+			ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			worktreeRoot: mkdtempSync(join(tmpdir(), "bedrock-wt-skills-")),
+			guardFinish: false,
+			minEffortTurns: 0,
+			reflect: true,
+			saveSkills: true,
+		});
+		expect(result.finalState).toBe("passed");
+		expect(seenPrompts[0]).toContain("fast-mod");
+		expect(seenPrompts[0]).toContain(".agent/skills/fast-mod/SKILL.md");
+		expect(readFileSync(join(root, ".agent/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
+			"barrett-reduction",
+		);
 	});
 
 	it("runs a subagent with its own report and refuses more than two at once", async () => {

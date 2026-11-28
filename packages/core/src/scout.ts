@@ -172,9 +172,14 @@ function probeEnvironment(): ScoutReport["services"] {
 		["git", ["git", "--version"]],
 		["docker", ["docker", "--version"]],
 		["rg", ["rg", "--version"]],
+		["cargo", ["cargo", "--version"]],
+		["rustc", ["rustc", "--version"]],
+		["go", ["go", "version"]],
+		["lean", ["lean", "--version"]],
+		["z3", ["z3", "--version"]],
 	];
 	return probes.map(([name, command]) => {
-		const result = spawnSync(command[0], command.slice(1), { encoding: "utf8", timeout: 10_000 });
+		const result = spawnSync(command[0], command.slice(1), { encoding: "utf8", timeout: 2_500 });
 		return {
 			name,
 			reachable: result.status === 0,

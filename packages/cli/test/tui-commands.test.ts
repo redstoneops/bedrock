@@ -88,3 +88,63 @@ it("answers /btw from the transcript while busy, without submitting a steer", as
 		app.stop();
 	}
 });
+
+it("maintains an isolated multi-turn /sidechat conversation about the live task", async () => {
+	const { Ai } = await import("@bedrock/ai");
+	const { defaultConfig } = await import("@bedrock/protocol");
+	const { createModels, fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+	const { createSideChat } = await import("../src/sidechat.ts");
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const seenPrompts: string[] = [];
+	faux.setResponses([
+		(context) => {
+			seenPrompts.push(JSON.stringify(context.messages));
+			return fauxAssistantMessage("It is modifying src/ntt.ts because test_carry failed.");
+		},
+		(context) => {
+			seenPrompts.push(JSON.stringify(context.messages));
+			return fauxAssistantMessage("Only src/ntt.ts needs work; checks still show test_carry failing.");
+		},
+	]);
+	const ai = new Ai({ config: defaultConfig(), models });
+	const submitted: string[] = [];
+	const terminal = new VirtualTerminal(120, 30);
+	const app: MissionApp = new MissionApp({
+		terminal,
+		tickMs: 0,
+		onSubmit: (text) => submitted.push(text),
+		onSideChat: (question) => sideChat.ask(question),
+	});
+	const sideChat = createSideChat(app, async () => ai);
+	app.start();
+	try {
+		app.apply({
+			type: "mission_start",
+			missionId: createId("mission"),
+			goal: "fix NTT carry bug",
+			workspace: "/repo",
+			at: "t",
+		});
+		app.note("$ vitest run test_carry -> FAIL");
+		const submit = (line: string) => {
+			for (const char of line) terminal.type(char);
+			terminal.type("\r");
+		};
+		submit("/sidechat what failed?");
+		await new Promise((r) => setTimeout(r, 30));
+		expect(submitted).toEqual([]);
+		expect(seenPrompts[0]).toContain("fix NTT carry bug");
+		expect(seenPrompts[0]).toContain("test_carry");
+		expect(app.view.sideChat.messages.at(-1)?.text).toContain("src/ntt.ts");
+
+		submit("which file?");
+		await new Promise((r) => setTimeout(r, 30));
+		expect(submitted).toEqual([]);
+		expect(seenPrompts[1]).toContain("It is modifying src/ntt.ts because test_carry failed.");
+		expect(app.view.sideChat.messages.filter((m) => m.role === "assistant")).toHaveLength(2);
+	} finally {
+		app.stop();
+	}
+});

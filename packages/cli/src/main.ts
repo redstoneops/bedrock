@@ -61,6 +61,7 @@ import {
 	type Runtime,
 	readLine,
 } from "./runtime.ts";
+import { createSideChat } from "./sidechat.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { collectTranscriptExcerpt, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
@@ -600,12 +601,14 @@ async function missionMode(
 			}
 			void start(text);
 		},
+		onSideChat: (question) => sideChat.ask(question),
 		onInterrupt: () => {
 			account.cancel();
 			controller?.cancel();
 		},
 		onQuit: () => {
 			account.cancel();
+			sideChat.cancel();
 			controller?.cancel();
 			finished(exitCode);
 		},
@@ -631,6 +634,7 @@ async function missionMode(
 		},
 	});
 	const account = tuiAccount(app, models, workerSelection(cli, config, workspace));
+	const sideChat = createSideChat(app, sideAi);
 	const skills = tuiSkills(app, workspace, list(cli.values.skill) ?? []);
 	const sessions = tuiSessions({
 		app,
@@ -810,6 +814,7 @@ async function quickMode(
 			onSubmit: (text) => {
 				if (!account.pending) void send(text);
 			},
+			onSideChat: (question) => sideChat.ask(question),
 			onInterrupt: () => {
 				account.cancel();
 				turnGeneration += 1;
@@ -817,6 +822,7 @@ async function quickMode(
 			},
 			onQuit: () => {
 				account.cancel();
+				sideChat.cancel();
 				turnGeneration += 1;
 				session?.abort();
 				persistQuick("finished");
@@ -834,6 +840,10 @@ async function quickMode(
 				missionCommand(app, command, args, { workspace }),
 		});
 		const account = tuiAccount(app, providerModels(), workerSelection(cli, config, workspace));
+		const sideChat = createSideChat(app, async () => {
+			await prepareAi(runtime.ai, runtime.scripted);
+			return runtime.ai;
+		});
 		const skills = tuiSkills(app, workspace, list(cli.values.skill) ?? []);
 		const newSession = (
 			guidance: string,

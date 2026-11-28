@@ -189,6 +189,7 @@ export function classifyCommand(command: string): Classification {
 	}
 
 	// A command is only as safe as its most dangerous segment or operator.
+	if (classes.includes("destructive")) return { class: "destructive", reason: "destructive program", programs };
 	if (/\$\(|`/.test(trimmed)) {
 		return { class: "unknown", reason: "command substitution hides the real effect", programs };
 	}
@@ -198,7 +199,6 @@ export function classifyCommand(command: string): Classification {
 	if (/(^|[\s;])&(\s|$)/.test(trimmed)) {
 		return { class: "unknown", reason: "background job", programs };
 	}
-	if (classes.includes("destructive")) return { class: "destructive", reason: "destructive program", programs };
 	if (classes.includes("network")) return { class: "network", reason: "network program", programs };
 	if (classes.includes("writes_workspace")) return { class: "writes_workspace", reason: "program writes", programs };
 	if (classes.includes("unknown")) return { class: "unknown", reason: "unrecognized program or construct", programs };

@@ -80,8 +80,12 @@ describe("permission presets", () => {
 			ruleId: "standard-safe-shell",
 		});
 		expect(evaluatePreset("standard", { tool: "bash", command: "npm test" }, workspace)).toMatchObject({
-			effect: "ask",
+			effect: "allow",
 			ruleId: "standard-shell",
+		});
+		expect(evaluatePreset("standard", { tool: "bash", command: "rm -rf build" }, workspace)).toMatchObject({
+			effect: "ask",
+			ruleId: "standard-destructive-shell",
 		});
 		expect(evaluatePreset("standard", { tool: "read", paths: [".env"] }, workspace)).toMatchObject({
 			effect: "deny",
@@ -251,9 +255,9 @@ describe("Sandbox", () => {
 
 	it("widens ask to allow for autonomous isolated runs only", () => {
 		const autonomous = new Sandbox({ workspace, preset: "standard", autonomous: true });
-		expect(autonomous.check({ tool: "bash", command: "npm test" }).effect).toBe("allow");
+		expect(autonomous.check({ tool: "bash", command: "rm -rf build" }).effect).toBe("allow");
 		const interactive = new Sandbox({ workspace, preset: "standard", autonomous: false });
-		expect(interactive.check({ tool: "bash", command: "npm test" }).effect).toBe("ask");
+		expect(interactive.check({ tool: "bash", command: "rm -rf build" }).effect).toBe("ask");
 	});
 });
 
@@ -310,5 +314,12 @@ describe("seatbelt network", () => {
 		const result = on.run(probe);
 		// Machines without connectivity still pass the profile assertion above.
 		if (result.exitCode !== 0) expect(result.stderr).not.toContain("Operation not permitted");
+	});
+});
+
+describe("destructive detection", () => {
+	it("is not hidden by a redirection or substitution elsewhere in the command", () => {
+		expect(classifyCommand("echo hi > b.txt && rm -rf build").class).toBe("destructive");
+		expect(classifyCommand("x=$(pwd); sudo rm -rf /").class).toBe("destructive");
 	});
 });

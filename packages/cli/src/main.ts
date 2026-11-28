@@ -86,7 +86,9 @@ Options:
   --[no-]web           web_search (arXiv, GitHub, Stack Overflow, Wikipedia, npm; Brave with
                        BRAVE_SEARCH_API_KEY) and web_fetch for any public host (default on)
   --web-host <host>    restrict web_fetch to these exact hostnames; repeatable
-  --no-sandbox         no OS sandbox, shell network on, no approval prompts: the agent runs as you
+  --no-sandbox         no OS sandbox, shell network on: the agent runs as you
+  --dangerously-skip-permissions
+                       --no-sandbox and never ask: every command, write, network and web call is allowed
   --hours <n>          long-horizon mode: keep trying new rounds for up to n hours (and --max-usd)
   --max-usd <n>        budget in dollars
   --max-attempts <n>   total workers across all rounds (default 3)
@@ -127,6 +129,7 @@ function parseCli(): Cli {
 			web: { type: "boolean" },
 			"web-host": { type: "string", multiple: true },
 			sandbox: { type: "boolean" },
+			"dangerously-skip-permissions": { type: "boolean" },
 			hours: { type: "string" },
 			role: { type: "string" },
 			"max-usd": { type: "string" },
@@ -227,7 +230,8 @@ async function main(): Promise<number> {
 	const workspace = process.cwd();
 	const hosts = [...new Set((list(cli.values["web-host"]) ?? []).map(validateWebHost))];
 	if (hosts.length > 20) throw new Error("--web-host accepts up to 20 distinct hostnames");
-	const noSandbox = cli.values.sandbox === false;
+	const skipPermissions = cli.values["dangerously-skip-permissions"] === true;
+	const noSandbox = cli.values.sandbox === false || skipPermissions;
 	const loaded = loadConfig(workspace);
 	const config = applyOverrides(loaded.config, {
 		model: str(cli.values.model),
@@ -510,10 +514,7 @@ async function missionMode(
 				emit: (event) => app.apply(event),
 				ask: (question, options) => app.ask(question, options),
 				requestNetwork: (command) => askNetwork(app, command),
-				onPermission: async (request, decision) => {
-					const answer = await app.ask(`allow ${permissionLabel(request)}? (${decision.reason})`, ["y", "n"]);
-					return answer?.toLowerCase().startsWith("y") ?? false;
-				},
+				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason),
 			});
 			lastProof = result.proofPath;
 			app.setCost(result.proof.cost.usd);
@@ -606,10 +607,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				},
 				ask: (question, options) => app.ask(question, options),
 				requestNetwork: (command) => askNetwork(app, command),
-				onPermission: async (request, decision) => {
-					const answer = await app.ask(`allow ${permissionLabel(request)}? (${decision.reason})`, ["y", "n"]);
-					return answer?.toLowerCase().startsWith("y") ?? false;
-				},
+				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason),
 			});
 		const send = async (text: string) => {
 			if (app.view.busy) {
@@ -656,24 +654,25 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 
 /** Tells the human what the agent may touch, once, at startup. */
 function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
+	if (cli.values["dangerously-skip-permissions"] === true) {
+		app.setAllowAll(true);
+		app.note("DANGEROUSLY SKIPPING PERMISSIONS: no sandbox, no prompts; the agent can run anything as you");
+		return;
+	}
 	const web = cli.web
 		? `web: search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
 		: "web: off";
-	if (cli.values.sandbox === false)
+	if (cli.values.sandbox === false || config.permissions === "yolo")
 		app.note(`NO SANDBOX: commands run as you with full filesystem and network access · ${web}`);
 	else
 		app.note(
-			`sandbox: ${config.permissions} · shell network ${config.network === "all" ? "on" : "off (asks when needed)"} · ${web}`,
+			`sandbox: commands and project writes allowed · network ${config.network === "all" ? "on" : "asks when a command needs it"} · ${web} · destructive commands ask`,
 		);
 }
 
 /** Asks once whether a command that hit the sandboxed network may use it. */
-async function askNetwork(app: MissionApp, command: string): Promise<boolean> {
-	const answer = await app.ask(
-		`A command needs the network but the sandbox blocks it: ${command.slice(0, 120)}. Allow network access for this session?`,
-		["y", "n"],
-	);
-	return answer?.toLowerCase().startsWith("y") ?? false;
+function askNetwork(app: MissionApp, command: string): Promise<boolean> {
+	return app.permit("network access", `a command needs the internet: ${command.slice(0, 100)}`);
 }
 
 /** `/network [on|off]`: shows or changes shell network access for later commands and missions. */

@@ -210,9 +210,20 @@ export function presetRules(preset: PermissionPreset): Rule[] {
 				classifyCommand(request.command).class === "read_only",
 		},
 		{
-			id: "standard-shell",
+			id: "standard-destructive-shell",
 			effect: "ask",
-			reason: "shell commands that write, reach the network or are unclassified need approval",
+			reason: "destructive command (rm -rf, sudo, force-push, ...) needs approval",
+			test: (request) =>
+				request.tool === "bash" &&
+				request.command !== undefined &&
+				classifyCommand(request.command).class === "destructive",
+		},
+		{
+			// The OS sandbox bounds writes to the workspace and blocks the network, so ordinary
+			// commands run freely; the network is granted separately when a command needs it.
+			id: "standard-shell",
+			effect: "allow",
+			reason: "shell commands run freely inside the sandboxed workspace",
 			test: (request) => request.tool === "bash",
 		},
 		{ id: "standard-other", effect: "ask", reason: "unclassified tool call", test: () => true },

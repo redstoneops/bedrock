@@ -67,6 +67,10 @@ from that repository's root.
 Install a local `SKILL.md` with `npm run bedrock -- skills add ./path/to/skill`. Pick it with
 `/skill` or pass `--skill <name>` to `run` or `quick`. Installing a skill does not activate it.
 
+The agent runs commands, writes project files and searches the web freely. Destructive commands and the
+first network use open a popup: Allow, Don't allow, or Allow all. `--no-sandbox` drops the OS sandbox;
+`--dangerously-skip-permissions` also stops asking. `--hours N` lets a mission keep working for N hours.
+
 For public research, use `--web` with `BRAVE_SEARCH_API_KEY` and/or `--web-host <hostname>` to
 read public documentation. See [web research](docs/tools.md#web-research).
 

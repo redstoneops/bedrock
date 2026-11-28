@@ -67,6 +67,8 @@ export class MissionApp {
 	#answer?: (text: string | undefined) => void;
 	#secret?: string;
 	#closePicker?: () => void;
+	#allowAll = false;
+	#permitQueue: Promise<void> = Promise.resolve();
 	#lastCtrlC = 0;
 	#started = false;
 
@@ -148,6 +150,57 @@ export class MissionApp {
 	showPanel(title: string, lines: string[]): void {
 		this.view.panel = { title, lines, offset: 0 };
 		this.tui.requestRender();
+	}
+
+	/** True after the human chose "allow all" in a permission popup; later requests pass without asking. */
+	get allowAll(): boolean {
+		return this.#allowAll;
+	}
+
+	/** Grants every later permission request in this session (also set by --dangerously-skip-permissions). */
+	setAllowAll(value: boolean): void {
+		this.#allowAll = value;
+	}
+
+	/**
+	 * A permission popup: allow once, deny, or allow everything for the rest of the session.
+	 * Resolves true when the action may run. Esc counts as deny.
+	 */
+	async permit(title: string, detail: string, signal?: AbortSignal): Promise<boolean> {
+		if (this.#allowAll) return true;
+		// Parallel workers may ask at the same time; queue so every request gets its own popup.
+		const previous = this.#permitQueue;
+		let release: () => void = () => {};
+		this.#permitQueue = new Promise((resolve) => {
+			release = resolve;
+		});
+		await previous;
+		try {
+			if (this.#allowAll) return true;
+			this.view.note(`permission: ${title} — ${detail}`);
+			const choice = await this.choose(
+				`Permission · ${title}`,
+				[
+					{ value: "allow", label: "Allow", description: detail.slice(0, 120) },
+					{
+						value: "deny",
+						label: "Don't allow",
+						description: "The agent is told it was refused and must work around it",
+					},
+					{ value: "all", label: "Allow all", description: "Approve every request for the rest of this session" },
+				],
+				signal,
+			);
+			if (choice === "all") {
+				this.#allowAll = true;
+				this.view.note("permissions: allowing everything for the rest of this session");
+			}
+			this.view.note(`permission ${choice === "deny" || !choice ? "denied" : "granted"}: ${title}`);
+			this.tui.requestRender();
+			return choice === "allow" || choice === "all";
+		} finally {
+			release();
+		}
 	}
 
 	/** Opens a searchable picker without putting the typed filter into the editor history. */

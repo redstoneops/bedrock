@@ -14,6 +14,18 @@ Ordered rule tables; the first match wins and its id is shown and audited.
 
 Autonomous runs cannot ask, so inside an isolated workspace an `ask` becomes `allow`.
 
+## Default access and permission popups
+
+By default the agent is free inside the project: it reads anywhere, writes the workspace, runs shell
+commands (bounded by the OS sandbox) and uses `web_search`/`web_fetch`. Only three things ask: destructive
+commands (`rm -rf`, `sudo`, force-push, ...), the first command that needs the shell network, and tools the
+policy cannot classify. The TUI shows a popup with **Allow**, **Don't allow** and **Allow all**; Allow all
+approves every later request in that session (`MissionApp.permit`). Autonomous runs without a human turn
+`ask` into `allow` inside the isolated sandbox.
+
+`--no-sandbox` removes the OS sandbox and turns the shell network on. `--dangerously-skip-permissions` does
+that and never asks. Both print a warning at startup.
+
 ## OS sandbox (`seatbelt.ts`, `sandbox.ts`)
 
 On macOS, commands run under `/usr/bin/sandbox-exec` with a profile adapted from Codex: deny by default,

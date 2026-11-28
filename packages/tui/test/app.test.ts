@@ -238,4 +238,28 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(submitted).toEqual(["fix the test"]);
 		instance.stop();
 	});
+
+	it("asks permission with allow, deny and allow-all, and remembers allow-all", async () => {
+		const { app: instance, terminal } = app();
+		const first = instance.permit("$ rm -rf build", "destructive command");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		flush(instance);
+		const screen = terminal.transcript();
+		expect(screen).toContain("Allow");
+		expect(screen).toContain("Don't allow");
+		expect(screen).toContain("Allow all");
+		terminal.type("\x1b[B");
+		terminal.type("\r");
+		await expect(first).resolves.toBe(false);
+		const second = instance.permit("network access", "git clone");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		flush(instance);
+		terminal.type("\x1b[B");
+		terminal.type("\x1b[B");
+		terminal.type("\r");
+		await expect(second).resolves.toBe(true);
+		expect(instance.allowAll).toBe(true);
+		await expect(instance.permit("anything", "else")).resolves.toBe(true);
+		instance.stop();
+	});
 });

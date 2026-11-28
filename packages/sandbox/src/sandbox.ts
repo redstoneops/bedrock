@@ -98,6 +98,22 @@ export class Sandbox {
 					: "none";
 	}
 
+	/**
+	 * Changes network access for later commands. Only callers acting on an explicit
+	 * human or configuration decision may widen it; the audit log records the change.
+	 */
+	setNetwork(network: NetworkAccess): void {
+		this.policy.network = network;
+		this.config.network = network;
+		this.record({
+			at: new Date().toISOString(),
+			tool: "network",
+			command: `network=${network}`,
+			decision: { effect: "allow", reason: "network access changed by the human", ruleId: "network-grant" },
+			executed: true,
+		});
+	}
+
 	check(request: PermissionRequest): PermissionDecision {
 		const privatePaths = this.policy.privatePaths;
 		if (!privatePaths?.length) return this.engine.check(request);

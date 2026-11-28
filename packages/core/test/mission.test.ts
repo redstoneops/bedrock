@@ -8,7 +8,13 @@ import { Ledger } from "@bedrock/ledger";
 import { createId, defaultConfig, type Mission } from "@bedrock/protocol";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import { contentTag, type LedgerSink } from "@bedrock/tools";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	createModels,
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+} from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectCommands, MissionController, runMission, scout } from "../src/index.ts";
 
@@ -83,7 +89,7 @@ function mission(root: string, gateCommands?: string[]): Mission {
 	};
 }
 
-function aiWith(responses: ReturnType<typeof fauxAssistantMessage>[]): {
+function aiWith(responses: FauxResponseStep[]): {
 	ai: Ai;
 	faux: ReturnType<typeof fauxProvider>;
 } {
@@ -150,6 +156,7 @@ describe("runMission", () => {
 			ledger: ledger as unknown as LedgerSink & never,
 			maxAttempts: 1,
 			worktreeRoot: worktreeRoot(),
+			guardFinish: false,
 		});
 		expect(result.finalState).toBe("failed");
 		expect(result.proof.summary).toContain("No candidate passed");
@@ -255,5 +262,86 @@ describe("runMission", () => {
 		});
 		expect(result.finalState).toBe("cancelled");
 		ledger.close();
+	});
+});
+
+describe("completion guarantees", () => {
+	const failing = JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } });
+	const fixed = JSON.stringify({ scripts: { test: 'node -e "process.exit(0)"' } });
+	const run = (root: string, ai: Ai, extra: Partial<Parameters<typeof runMission>[0]> = {}) =>
+		runMission({
+			mission: mission(root),
+			ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			maxAttempts: 1,
+			worktreeRoot: worktreeRoot(),
+			...extra,
+		});
+	const writeFix = fauxAssistantMessage([
+		fauxToolCall("write", { path: "package.json", content: `¶package.json#${contentTag(failing)}\n${fixed}` }),
+	]);
+	const finish = (summary: string) =>
+		fauxAssistantMessage([fauxToolCall("finish", { summary, checks: [], unverified: [] })]);
+
+	it("rejects a premature finish with the failing output and keeps the worker going", async () => {
+		const root = repo({ "package.json": failing });
+		const seen: string[] = [];
+		const { ai } = aiWith([
+			finish("done, trust me"),
+			(context: { messages: readonly unknown[] }) => {
+				const last = context.messages.at(-1);
+				seen.push(JSON.stringify(last));
+				return writeFix;
+			},
+			finish("fixed the test script"),
+		]);
+		const result = await run(root, ai);
+		expect(seen[0]).toContain("finish rejected");
+		expect(result.finalState).toBe("passed");
+	});
+
+	it("nudges a worker that stops talking instead of accepting silence", async () => {
+		const root = repo({ "package.json": failing });
+		const { ai } = aiWith([fauxAssistantMessage("I think that's it."), writeFix, finish("fixed")]);
+		const result = await run(root, ai);
+		expect(result.finalState).toBe("passed");
+	});
+
+	it("switches to another model when the provider rejects the model id", async () => {
+		const root = repo({ "package.json": failing });
+		const faux = fauxProvider({ models: [{ id: "broken" }, { id: "working" }] });
+		const models = createModels();
+		models.setProvider(faux.provider);
+		const used: string[] = [];
+		const record =
+			(message: ReturnType<typeof fauxAssistantMessage>) =>
+			(_context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
+				used.push(model.id);
+				return message;
+			};
+		faux.setResponses([
+			record(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "model_not_found: broken is not supported" }),
+			),
+			record(writeFix),
+			record(finish("fixed after switching")),
+		]);
+		const config = defaultConfig();
+		config.roles.default = `${faux.provider.id}/broken`;
+		config.roles.roles.worker = { model: `${faux.provider.id}/broken` };
+		const result = await run(root, new Ai({ config, models }));
+		expect(used[0]).toBe("broken");
+		expect(used.slice(1)).toEqual(["working", "working"]);
+		expect(result.finalState).toBe("passed");
+	});
+
+	it("ends UNVERIFIED, never PASSED, when nothing can be checked", async () => {
+		const root = repo({ "README.md": "notes\n" });
+		const { ai } = aiWith([finish("wrote notes")]);
+		const result = await run(root, ai, { maxAttempts: 3 });
+		expect(result.finalState).toBe("unverified");
+		expect(result.candidates).toHaveLength(1);
 	});
 });

@@ -45,6 +45,7 @@ const KNOWN_KEYS = new Set([
 	"isolation",
 	"memory",
 	"containerImage",
+	"network",
 	"stateDir",
 ]);
 
@@ -90,6 +91,7 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 			config.isolation = value.isolation as BedrockConfig["isolation"];
 		}
 		if (typeof value.containerImage === "string") config.containerImage = value.containerImage;
+		if (value.network === "none" || value.network === "all") config.network = value.network;
 		if (typeof value.stateDir === "string") config.stateDir = value.stateDir;
 	}
 	config.stateDir = resolve(cwd, config.stateDir);
@@ -106,6 +108,7 @@ export function applyOverrides(
 		permissions?: string;
 		isolation?: string;
 		parallel?: number;
+		network?: string;
 	},
 ): BedrockConfig {
 	const next: BedrockConfig = {
@@ -126,6 +129,7 @@ export function applyOverrides(
 	}
 	if (overrides.permissions && ["yolo", "standard", "strict"].includes(overrides.permissions))
 		next.permissions = overrides.permissions as BedrockConfig["permissions"];
+	if (overrides.network === "none" || overrides.network === "all") next.network = overrides.network;
 	if (overrides.isolation && ["worktree", "copy", "container"].includes(overrides.isolation))
 		next.isolation = overrides.isolation as BedrockConfig["isolation"];
 	return next;

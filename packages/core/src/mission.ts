@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore, EventLog } from "@bedrock/context";
-import { compileGate, treeHash, validateAcceptanceChecks } from "@bedrock/gate";
+import { compileGate, runGateAsync, treeHash, validateAcceptanceChecks } from "@bedrock/gate";
 import {
 	applyCandidate,
 	commitAll,
@@ -60,6 +60,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { advise } from "./advisor.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
 import type { MissionController } from "./controller.ts";
+import { draftAcceptanceChecks, withDraftedChecks } from "./gate-draft.ts";
 import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
 import { reflect } from "./reflect.ts";
@@ -103,6 +104,12 @@ export interface MissionOptions {
 	maxParallel?: number;
 	/** Ask the strategist model for distinct approaches instead of fixed stances. */
 	modelPlanning?: boolean;
+	/** Asks the human to enable network access after a sandbox network denial. */
+	requestNetwork?: (command: string) => Promise<boolean>;
+	/** Draft acceptance checks with a model when the repository advertises none (default true with modelPlanning). */
+	draftGate?: boolean;
+	/** Reject a worker's `finish` while the visible gate fails (default true). */
+	guardFinish?: boolean;
 	/** Explicit user-supplied guidance, separate from gate and verification rules. */
 	workerGuidance?: string;
 	/** Run the advisor model every few turns. */
@@ -209,6 +216,34 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	// 3. Gate: the definition of done, compiled before any solving.
 	phase("gate");
 	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands });
+	if (gate.checks.length === 0 && (options.draftGate ?? options.modelPlanning ?? false)) {
+		notice("no project checks found; drafting acceptance checks from the goal");
+		const drafted = await draftAcceptanceChecks({
+			ai,
+			goal: mission.spec.goal,
+			scout: report,
+			signal: controller?.signal,
+		});
+		if (drafted.checks.length > 0) {
+			// A drafted gate that already passes on the unsolved tree proves nothing.
+			const baseline = await runGateAsync({
+				gate: { ...gate, checks: drafted.checks },
+				workspace: primary,
+				includeHoldout: false,
+				defaultTimeoutMs: 60_000,
+				signal: controller?.signal,
+			});
+			if (baseline.visible.every((run) => run.status === "passed")) {
+				notice("the drafted checks already pass before any work, so they were discarded as vacuous", "warning");
+				drafted.checks = [];
+			}
+		}
+		gate = withDraftedChecks(gate, drafted);
+		if (drafted.checks.length > 0)
+			notice(
+				`drafted ${drafted.checks.length} acceptance check(s): ${drafted.checks.map((check) => check.command).join(" · ")}`,
+			);
+	}
 	if (options.validateAcceptance && git && base)
 		validateAcceptanceChecks(gate.checks, { workspace: primary, baseCommit: base });
 	gate = options.approveGate ? await options.approveGate(gate) : { ...gate, approved: true, approvedBy: "policy" };
@@ -283,6 +318,22 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			`${basename(primary)}-${createHash("sha1").update(primary).digest("hex").slice(0, 8)}`,
 		);
 
+	// One question per mission, shared by parallel workers; a yes widens every later sandbox too.
+	let networkAnswer: Promise<boolean> | undefined;
+	const requestNetwork = options.requestNetwork
+		? (command: string) => {
+				networkAnswer ??= (options.requestNetwork as (command: string) => Promise<boolean>)(command).then(
+					(granted) => {
+						if (granted) {
+							options.sandbox.setNetwork("all");
+							notice("network access enabled for this mission by the human");
+						}
+						return granted;
+					},
+				);
+				return networkAnswer;
+			}
+		: undefined;
 	const results: GateResult[] = [];
 	const candidates: CandidateView[] = [];
 	const briefs: RefineBrief[] = [];
@@ -420,10 +471,27 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					extraTools,
 					ask: options.ask,
 					onPermission: options.onPermission,
+					requestNetwork,
 					controller,
 					contextBudgetTokens: contextBudget,
 					edits: options.edits,
 					web: options.web,
+					verifyFinish:
+						options.guardFinish !== false && gate.checks.some((check) => check.visibility === "visible")
+							? async (signal) => {
+									const result = await runGateAsync({
+										gate,
+										workspace: worker.workspace,
+										includeHoldout: false,
+										baseCommit: base || undefined,
+										artifacts,
+										defaultTimeoutMs: 300_000,
+										signal,
+									});
+									if (result.passed) return undefined;
+									return describeFailures(result);
+								}
+							: undefined,
 					advise: options.advisor
 						? (messages) => advise({ ai, goal: mission.spec.goal, gate, messages })
 						: undefined,
@@ -558,8 +626,13 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 		emitSummary();
 
-		// 6. Select among passing candidates.
-		const passing = roundCandidates.filter((candidate) => candidate.gate.passed && candidate.gate.integrity.clean);
+		// 6. Select among passing candidates. A pass needs at least one executed check.
+		const passing = roundCandidates.filter(
+			(candidate) =>
+				candidate.gate.passed &&
+				candidate.gate.integrity.clean &&
+				candidate.gate.visible.length + candidate.gate.holdout.length > 0,
+		);
 		if (passing.length > 0) {
 			phase("select");
 			const selection = await new TournamentSelection(
@@ -568,6 +641,12 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			winner = selection.winner;
 			if (passing.length > 1)
 				notice(`selected ${winner?.branch ?? "a candidate"} of ${passing.length} passing: ${selection.rationale}`);
+			break;
+		}
+
+		// Without checks more rounds cannot change the verdict; stop honestly instead of burning budget.
+		if (gate.checks.length === 0) {
+			notice("no checks to verify against: stopping after one round, result UNVERIFIED", "warning");
 			break;
 		}
 
@@ -830,6 +909,27 @@ export function forwardWorkerEvent(
 		default:
 			break;
 	}
+}
+
+/** A compact, model-readable list of what failed, for rejected finishes. */
+export function describeFailures(result: GateResult): string {
+	const lines: string[] = [];
+	for (const run of result.visible.filter((item) => item.status !== "passed")) {
+		lines.push(
+			`- ${run.name}: ${run.failureReason ?? run.status}${run.exitCode !== undefined ? ` (exit ${run.exitCode})` : ""}`,
+		);
+		const output = [run.outputHead, run.outputTail].filter(Boolean).join("\n...\n").trim();
+		if (output)
+			lines.push(
+				output
+					.split("\n")
+					.slice(-25)
+					.map((line) => `    ${line}`)
+					.join("\n"),
+			);
+	}
+	for (const violation of result.invariantViolations) lines.push(`- invariant: ${JSON.stringify(violation)}`);
+	return lines.join("\n").slice(0, 6000) || "the gate failed without output";
 }
 
 function workingTreeDiff(workspace: string, base: string): string {

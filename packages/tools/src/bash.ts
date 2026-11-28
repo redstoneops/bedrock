@@ -43,21 +43,36 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 			}
 			let streamed = "";
 			let lastUpdate = 0;
-			const outcome = await runSandboxed(ctx, params.command, {
-				timeoutMs: params.timeoutMs,
-				cwd,
-				signal,
-				onOutput: (chunk) => {
-					streamed = (streamed + chunk).slice(-4000);
-					const now = Date.now();
-					// Throttle partial updates: a chatty build must not flood the event stream.
-					if (onUpdate && now - lastUpdate > 150) {
-						lastUpdate = now;
-						onUpdate({ content: [{ type: "text", text: streamed }], details: undefined });
-					}
-				},
-			});
+			const run = () =>
+				runSandboxed(ctx, params.command, {
+					timeoutMs: params.timeoutMs,
+					cwd,
+					signal,
+					onOutput: (chunk) => {
+						streamed = (streamed + chunk).slice(-4000);
+						const now = Date.now();
+						// Throttle partial updates: a chatty build must not flood the event stream.
+						if (onUpdate && now - lastUpdate > 150) {
+							lastUpdate = now;
+							onUpdate({ content: [{ type: "text", text: streamed }], details: undefined });
+						}
+					},
+				});
+			let outcome = await run();
 			if (!outcome.ok) return failure(outcome.error);
+			let networkNote = "";
+			if (ctx.sandbox.policy.network === "none" && looksLikeNetworkDenial(outcome.outcome)) {
+				const granted = ctx.requestNetwork ? await ctx.requestNetwork(params.command) : false;
+				if (granted) {
+					ctx.sandbox.setNetwork("all");
+					outcome = await run();
+					if (!outcome.ok) return failure(outcome.error);
+					networkNote = "\n[harness] network access was granted by the human and the command was re-run";
+				} else {
+					networkNote =
+						"\n[harness] network access is disabled in this sandbox, so this failure is the sandbox, not the remote. Work offline if you can; otherwise record it as a blocker. The human can enable it with --network all or /network on.";
+				}
+			}
 			const result = outcome.outcome;
 			const combined = [result.stdout.trimEnd(), result.stderr.trimEnd()]
 				.filter((part) => part.length > 0)
@@ -67,7 +82,7 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 			const header = `exit ${result.exitCode} · ${result.durationMs}ms${
 				result.sandboxDenied ? ` · sandbox denied (${result.denialSignal}); ask the human to widen the policy` : ""
 			}`;
-			const note = artifact ? `\nfull output: artifact ${artifact.id}` : "";
+			const note = `${artifact ? `\nfull output: artifact ${artifact.id}` : ""}${networkNote}`;
 			return {
 				content: [{ type: "text", text: `${header}\n${truncated.text}${note}`.trimEnd() }],
 				details: toDetails({
@@ -81,4 +96,12 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 			};
 		},
 	};
+}
+
+/** DNS and connect failures that mean the sandbox blocked the network. */
+export function looksLikeNetworkDenial(result: { exitCode: number; stdout: string; stderr: string }): boolean {
+	if (result.exitCode === 0) return false;
+	return /Could not resolve host|getaddrinfo|ENOTFOUND|EAI_AGAIN|nodename nor servname|Network is unreachable|Temporary failure in name resolution|Failed to connect to .* port|Operation not permitted.*(connect|socket)|unable to access 'https?:/i.test(
+		`${result.stdout}\n${result.stderr}`,
+	);
 }

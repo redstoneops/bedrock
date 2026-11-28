@@ -8,6 +8,8 @@ mission_start
  ├─ scout            core/scout.ts       deterministic repo map, commands, context files, toolchain probe
  ├─ snapshot         isolation/snapshot  commit of the dirty working tree (temporary index; user index untouched)
  ├─ gate             gate/compiler.ts    repo commands + --gate commands (+ optional acceptance validation)
+ │                   core/gate-draft.ts  no checks found → a model drafts acceptance checks from the goal;
+ │                                       discarded when they already pass on the unsolved tree
  ├─ plan             core/strategist.ts  root node; each round adds distinct approaches
  ├─ round r ─────────────────────────────────────────────────────────────────────────────
  │   ├─ execute      1..N workers in parallel, each in its own worktree on its own approach
@@ -33,7 +35,13 @@ mission_start
 - `advise` runs the advisor every 3 turns; its note is steered into the next turn and blockers are counted.
 - `transformContext` masks old tool outputs past ~60% of the model's context window
   (`core/compaction.ts`); full outputs stay in the event log and artifact store.
-- `finish` records the worker's claim. It never decides the outcome.
+- `finish` records the worker's claim. It never decides the outcome. When the gate has visible checks,
+  calling `finish` runs them first (`verifyFinish`); a failing gate rejects the finish with the failing
+  output, up to 3 times, so a worker cannot quit early by claiming success.
+- A turn that ends without any tool call is not a finish: the harness steers the worker back up to 3 times.
+- Provider failures are recovered inside the worker: rate limits, overload and network blips retry with
+  backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
+  (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
 ## Rounds and the budget policy
 
@@ -55,5 +63,6 @@ running commands and checks through one `AbortSignal`, and the final state becom
 ## Final state
 
 `verify/selection.ts#computeFinalState` derives the verdict from gate results only:
-`passed` (a candidate passed with a clean integrity report), `unverified` (integrity findings),
+`passed` (a candidate passed at least one executed check with a clean integrity report), `unverified`
+(integrity findings, or no check ran at all — an empty gate can never pass and stops after one round),
 `exhausted` (budget), `partial` (some checks passed), `failed`, or `cancelled`.

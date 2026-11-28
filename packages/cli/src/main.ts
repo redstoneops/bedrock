@@ -91,6 +91,7 @@ Options:
   --turns <n>          per-worker turn cap (default 120)
   --permissions <p>    yolo | standard | strict
   --isolation <i>      worktree | copy | container
+  --network <n>        none | all: shell network inside the sandbox (default none; the TUI asks on first need)
   --[no-]advisor       advisor model notes every few turns (default from config)
   --[no-]red-team      adversarial L4 review of passing candidates (default from config)
   --kernel             give workers a persistent Python kernel
@@ -128,6 +129,7 @@ function parseCli(): Cli {
 			parallel: { type: "string" },
 			permissions: { type: "string" },
 			isolation: { type: "string" },
+			network: { type: "string" },
 			advisor: { type: "boolean" },
 			"red-team": { type: "boolean" },
 			kernel: { type: "boolean" },
@@ -232,6 +234,7 @@ async function main(): Promise<number> {
 		maxUsd: number(cli.values["max-usd"]),
 		permissions: str(cli.values.permissions),
 		isolation: str(cli.values.isolation),
+		network: str(cli.values.network),
 		parallel: number(cli.values.parallel),
 	});
 	if (typeof cli.values.advisor === "boolean") config.loop.advisor = cli.values.advisor;
@@ -324,6 +327,7 @@ interface MissionHooks {
 	controller: MissionController;
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
 	onPermission?: (request: PermissionRequest, decision: PermissionDecision) => Promise<boolean>;
+	requestNetwork?: (command: string) => Promise<boolean>;
 	approveGate?: Parameters<typeof runMission>[0]["approveGate"];
 	/** Called with the running cost before each event is emitted. */
 	onCost?: (usd: number) => void;
@@ -380,6 +384,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			controller: hooks.controller,
 			ask: hooks.ask,
 			onPermission: hooks.onPermission,
+			requestNetwork: hooks.requestNetwork,
 			approveGate: hooks.approveGate,
 			stateDir: config.stateDir,
 			maxAttempts: number(cli.values["max-attempts"]) ?? 3,
@@ -466,6 +471,7 @@ async function missionMode(
 			finished(exitCode);
 		},
 		onCommand: (command, args) => {
+			if (networkCommand(app, config, command, args)) return true;
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			return missionCommand(app, command, args, { workspace, proof: lastProof, start: (text) => void start(text) });
@@ -484,6 +490,7 @@ async function missionMode(
 				onCost: (usd) => app.setCost(usd, config.budget.usd),
 				emit: (event) => app.apply(event),
 				ask: (question, options) => app.ask(question, options),
+				requestNetwork: (command) => askNetwork(app, command),
 				onPermission: async (request, decision) => {
 					const answer = await app.ask(`allow ${permissionLabel(request)}? (${decision.reason})`, ["y", "n"]);
 					return answer?.toLowerCase().startsWith("y") ?? false;
@@ -557,6 +564,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 				finished();
 			},
 			onCommand: (command, args) =>
+				networkCommand(app, config, command, args, runtime.sandbox) ||
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				missionCommand(app, command, args, { workspace }),
@@ -577,6 +585,7 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 					app.apply(event);
 				},
 				ask: (question, options) => app.ask(question, options),
+				requestNetwork: (command) => askNetwork(app, command),
 				onPermission: async (request, decision) => {
 					const answer = await app.ask(`allow ${permissionLabel(request)}? (${decision.reason})`, ["y", "n"]);
 					return answer?.toLowerCase().startsWith("y") ?? false;
@@ -622,6 +631,38 @@ async function quickMode(cli: Cli, config: BedrockConfig, workspace: string): Pr
 	} finally {
 		runtime.close();
 	}
+}
+
+/** Asks once whether a command that hit the sandboxed network may use it. */
+async function askNetwork(app: MissionApp, command: string): Promise<boolean> {
+	const answer = await app.ask(
+		`A command needs the network but the sandbox blocks it: ${command.slice(0, 120)}. Allow network access for this session?`,
+		["y", "n"],
+	);
+	return answer?.toLowerCase().startsWith("y") ?? false;
+}
+
+/** `/network [on|off]`: shows or changes shell network access for later commands and missions. */
+function networkCommand(
+	app: MissionApp,
+	config: BedrockConfig,
+	command: string,
+	args: string,
+	sandbox?: { setNetwork(network: "none" | "all"): void },
+): boolean {
+	if (command !== "network") return false;
+	const wanted = args.trim().toLowerCase();
+	if (wanted === "on" || wanted === "all") config.network = "all";
+	else if (wanted === "off" || wanted === "none") config.network = "none";
+	else if (wanted) {
+		app.note("Usage: /network [on|off]");
+		return true;
+	}
+	if (wanted) sandbox?.setNetwork(config.network);
+	app.note(
+		`shell network: ${config.network === "all" ? "on" : "off (Bedrock asks when a command needs it)"}${wanted ? " · applies to the next command and mission" : ""}`,
+	);
+	return true;
 }
 
 function quickPrompt(guidance: string): string {

@@ -84,6 +84,7 @@ export interface RunWorkerOptions {
 	/** Ask the human; undefined in autonomous runs. */
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
 	onPermission?: ToolContext["onPermission"];
+	requestNetwork?: ToolContext["requestNetwork"];
 	controller?: MissionController;
 	/**
 	 * Called after every turn. Return a reason to stop the worker early (stall,
@@ -97,6 +98,13 @@ export interface RunWorkerOptions {
 	contextBudgetTokens?: number;
 	/** Edit tools to expose (default hashline). */
 	edits?: EditTool[];
+	/**
+	 * Runs the visible gate when the worker calls `finish`. Returns a description of what still
+	 * fails, or undefined when it passes. A failing finish is rejected and the worker keeps going.
+	 */
+	verifyFinish?: (signal?: AbortSignal) => Promise<string | undefined>;
+	/** How many failing finishes are rejected before the worker may stop anyway (default 3). */
+	maxFinishRejections?: number;
 	web?: WebToolsOptions;
 }
 
@@ -186,6 +194,45 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 	return undefined;
 }
 
+function modelKey(model: { provider: string; id: string }): string {
+	return `${model.provider}/${model.id}`;
+}
+
+/** The error text of the last assistant message, when the provider failed. */
+export function lastProviderError(messages: readonly AgentMessage[]): string | undefined {
+	const last = messages.at(-1) as AssistantMessage | undefined;
+	if (!last || last.role !== "assistant" || last.stopReason !== "error") return undefined;
+	return last.errorMessage ?? "provider error";
+}
+
+/** Rate limits, overload and network blips are worth a retry; auth and model errors are not. */
+export function isTransientError(message: string): boolean {
+	if (
+		/model_not_found|not supported|invalid_api_key|unauthori[sz]ed|permission|\b40[0134]\b|context length|too long/i.test(
+			message,
+		)
+	)
+		return false;
+	return /\b(429|500|502|503|504|529)\b|rate.?limit|overload|timeout|timed out|ECONNRESET|ETIMEDOUT|socket hang up|network|fetch failed|temporarily/i.test(
+		message,
+	);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) return resolve();
+		const timer = setTimeout(resolve, ms);
+		signal?.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			{ once: true },
+		);
+	});
+}
+
 function resultHead(result: unknown): string {
 	const record = result as AgentToolResult<unknown> | undefined;
 	const text = (record?.content ?? [])
@@ -206,6 +253,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		todos: [],
 		ask: options.ask,
 		onPermission: options.onPermission,
+		requestNetwork: options.requestNetwork,
 	};
 
 	const stats: WorkerStats = {
@@ -250,6 +298,10 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let finished = false;
 	let turnCapReached = false;
 	let stoppedReason: string | undefined;
+	let finishRejections = 0;
+	let nudges = 0;
+	let toolsThisTurn = 0;
+	const maxRejections = options.maxFinishRejections ?? 3;
 
 	const agent = new Agent({
 		initialState: {
@@ -264,6 +316,22 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			: undefined,
 		finishTurn: async (turn) => {
 			if (finished) return { action: "end" as const };
+			const usedTools = toolsThisTurn > 0;
+			toolsThisTurn = 0;
+			// A model that stops talking has not finished: nudge it back to work a few times.
+			if (!usedTools && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
+				if (nudges < 3 && stats.turns < spec.turnCap && !options.controller?.cancelled) {
+					nudges += 1;
+					agent.steer({
+						role: "user",
+						content:
+							"[harness] You ended your turn without calling a tool. You are not done until you call `finish`. If work remains, continue now. If the gate already passes, run `checks` and then call `finish`. If you are genuinely blocked, explain the blocker precisely and call `finish` with it listed under `unverified`.",
+						timestamp: Date.now(),
+					});
+					return { action: "continue" as const };
+				}
+				return { action: "end" as const };
+			}
 			const every = options.adviseEvery ?? 3;
 			if (options.advise && stats.turns > 0 && stats.turns % every === 0) {
 				const verdict = await options.advise(turn.context.messages, stats.turns);
@@ -290,8 +358,31 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			}
 			return { action: "continue" as const };
 		},
-		afterToolCall: async (context) => {
-			if (context.toolCall.name === "finish") finished = true;
+		afterToolCall: async (context, signal) => {
+			if (context.toolCall.name !== "finish") return undefined;
+			if (options.verifyFinish && finishRejections < maxRejections && stats.turns < spec.turnCap) {
+				let failing: string | undefined;
+				try {
+					failing = await options.verifyFinish(signal);
+				} catch (caught) {
+					failing = `the gate could not run: ${(caught as Error).message}`;
+				}
+				if (failing) {
+					finishRejections += 1;
+					report = undefined;
+					return {
+						content: [
+							{
+								type: "text",
+								text: `[harness] finish rejected (${finishRejections}/${maxRejections}): the visible gate does not pass yet.\n${failing}\nKeep working on the failures above. Do not weaken checks. Call finish again once \`checks\` passes.`,
+							},
+						],
+						isError: true,
+						terminate: false,
+					};
+				}
+			}
+			finished = true;
 			return undefined;
 		},
 	});
@@ -304,6 +395,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			return;
 		}
 		if (event.type === "tool_execution_start") {
+			toolsThisTurn += 1;
 			stats.toolCalls += 1;
 			const signature = `${event.toolName}:${JSON.stringify(event.args)}`;
 			const seen = signatures.get(signature) ?? 0;
@@ -324,6 +416,35 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let error: string | undefined;
 	try {
 		await agent.prompt(brief);
+		// Recover from provider failures: retry transient ones, switch model on fatal ones.
+		const tried = new Set([modelKey(agent.state.model)]);
+		let transient = 0;
+		for (let recovery = 0; recovery < 6; recovery++) {
+			const failure = lastProviderError(agent.state.messages);
+			if (!failure || finished || options.controller?.cancelled || stats.turns >= spec.turnCap) break;
+			let note: string;
+			if (isTransientError(failure) && transient < 3) {
+				transient += 1;
+				await sleep(Math.min(30_000, 2000 * 2 ** transient), options.controller?.signal);
+				note = `transient provider error, retrying (${transient}/3): ${failure.slice(0, 160)}`;
+			} else {
+				const next = ai.fallbackModels(spec.role).find((candidate) => !tried.has(modelKey(candidate)));
+				if (!next) {
+					error = failure;
+					break;
+				}
+				tried.add(modelKey(next));
+				agent.state.model = next;
+				transient = 0;
+				note = `provider error on ${failure.slice(0, 120)}; switching to ${next.provider}/${next.id}`;
+			}
+			options.onEvent?.({ type: "stopped", reason: note });
+			await agent.prompt(
+				"[harness] The previous request failed at the provider. Continue the task from where you left off.",
+			);
+		}
+		const remaining = lastProviderError(agent.state.messages);
+		if (remaining && !finished) error ??= remaining;
 	} catch (caught) {
 		error = (caught as Error).message;
 	} finally {

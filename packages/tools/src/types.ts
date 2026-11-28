@@ -19,6 +19,11 @@ export interface ToolContext {
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
 	/** Called before a tool is blocked so the TUI can show an approval prompt. */
 	onPermission?: (request: PermissionRequest, decision: PermissionDecision) => Promise<boolean>;
+	/**
+	 * Asks the human to enable network access for the rest of the session after a command
+	 * failed because the sandbox blocks the network. Undefined in non-interactive runs.
+	 */
+	requestNetwork?: (command: string) => Promise<boolean>;
 	/** Per-session todo list, owned by the todo tool. */
 	todos?: TodoItem[];
 	/** Background processes started by the bash tool. */

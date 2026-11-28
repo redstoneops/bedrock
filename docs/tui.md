@@ -46,6 +46,7 @@ terminal scrollback when you quit.
 | `/model [provider\|provider/model\|auto]` | refresh and pick an available worker model, optionally filter by provider, or clear the saved choice |
 | `/skills [add <path>]` | list or install local Markdown skills |
 | `/skill [name\|off]` | pick, select or disable a skill for this session |
+| `/network [on\|off]` | show or toggle shell network access for later commands and missions |
 | `/status` `/cost` | session information and estimated model spend |
 | `/help` `/gate` `/agents` `/ledger` `/proof` `/clear` `/quit` | help, inspection and navigation |
 

@@ -18,7 +18,10 @@ Autonomous runs cannot ask, so inside an isolated workspace an `ask` becomes `al
 
 On macOS, commands run under `/usr/bin/sandbox-exec` with a profile adapted from Codex: deny by default,
 **read anywhere**, write only to the workspace, its `.bedrock`, and the temp roots; `.git` and gate material
-are write-protected; network denied unless allowlisted. Reads are open because toolchains live under the
+are write-protected; network denied unless allowlisted or enabled with `network: all` / `--network all` /
+`/network on`. When a command fails on a DNS or connect error under `network: none`, an interactive
+surface asks the human once per mission; a yes widens that mission's sandboxes (`Sandbox.setNetwork`,
+audited as `network=all`). Without a human the tool result says the sandbox, not the remote, blocked it. Reads are open because toolchains live under the
 home directory and worktrees read their gitdir and shared dependency dirs (ADR-0006); secret files are kept
 from the model by the permission rules.
 

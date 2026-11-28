@@ -14,6 +14,7 @@ export const SLASH_COMMANDS = [
 	{ name: "logout", description: "Remove stored credentials", argumentHint: "[provider]" },
 	{ name: "providers", description: "Browse provider authentication", argumentHint: "[query]" },
 	{ name: "model", description: "Browse or select a worker model", argumentHint: "[provider/model|auto]" },
+	{ name: "network", description: "Show or toggle shell network access", argumentHint: "[on|off]" },
 	{ name: "skills", description: "Browse or install user skills", argumentHint: "[add <path>]" },
 	{ name: "skill", description: "Select an installed skill for this session", argumentHint: "[name|off]" },
 	{ name: "clear", description: "Clear the visible transcript" },

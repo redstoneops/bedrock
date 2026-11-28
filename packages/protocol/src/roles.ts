@@ -107,6 +107,8 @@ export interface BedrockConfig {
 	edits: EditsConfig;
 	permissions: PermissionPreset;
 	isolation: IsolationMode;
+	/** Shell network access inside the sandbox. `none` asks the human on the first denial when one is present. */
+	network: "none" | "all";
 	memory: MemoryConfig;
 	/** Container image used by the container isolation mode and `--container`. */
 	containerImage?: string;
@@ -147,6 +149,7 @@ export function defaultConfig(): BedrockConfig {
 		edits: { default: "hashline", fallback: ["str_replace", "patch"], contextLines: 3 },
 		permissions: "standard",
 		isolation: "worktree",
+		network: "none",
 		memory: { playbook: true, refineRequiresHoldout: true, sharePlaybook: false },
 		stateDir: ".bedrock",
 	};

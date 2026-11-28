@@ -176,6 +176,32 @@ export class Ai {
 		this.#available = new Set(providers);
 	}
 
+	/**
+	 * Models to try when the role's model fails at the provider (model not found, auth,
+	 * repeated overload): configured fallbacks first, then the best model of every other
+	 * provider the user is logged in to. The resolved model itself is excluded.
+	 */
+	fallbackModels(role: Role): Model<string>[] {
+		const resolved = this.resolve(role);
+		const out: Model<string>[] = [];
+		const push = (model: Model<string> | undefined) => {
+			if (!model) return;
+			if (model.provider === resolved.model.provider && model.id === resolved.model.id) return;
+			if (out.some((item) => item.provider === model.provider && item.id === model.id)) return;
+			out.push(model);
+		};
+		for (const ref of resolved.fallbacks) push(this.#lookup(ref));
+		const providers = this.#available
+			? [...this.#available]
+			: [...new Set(this.models.getModels().map((model) => model.provider))];
+		for (const provider of providers.sort((a, b) => rank(a) - rank(b))) {
+			push(preferredModel(this.models, provider));
+			// A second model from the same provider helps when only one model id is rejected.
+			for (const model of this.models.getModels(provider).slice(0, 2)) push(model as Model<string>);
+		}
+		return out;
+	}
+
 	#lookup(ref: ModelRef): Model<string> | undefined {
 		try {
 			const { provider, id } = parseModelRef(ref);

@@ -28,6 +28,7 @@ export interface QuickSessionOptions {
 	onEvent: (event: BedrockEvent) => void;
 	ask?: ToolContext["ask"];
 	onPermission?: ToolContext["onPermission"];
+	requestNetwork?: ToolContext["requestNetwork"];
 	systemPrompt?: string;
 	edits?: EditTool[];
 	web?: WebToolsOptions;
@@ -52,6 +53,7 @@ export class QuickSession {
 				todos: [],
 				ask: options.ask,
 				onPermission: options.onPermission,
+				requestNetwork: options.requestNetwork,
 			},
 			{ edits: options.edits, web: options.web },
 		);

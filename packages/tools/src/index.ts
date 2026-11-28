@@ -45,7 +45,7 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 }
 
 export { createArtifactTool } from "./artifact-tool.ts";
-export { createBashTool } from "./bash.ts";
+export { createBashTool, looksLikeNetworkDenial } from "./bash.ts";
 export { describeToolCall, patchPaths, patchPathsFromApplyPatch } from "./describe.ts";
 export { createEditTool, createReadTool, createWriteTool, currentHeader, removeForTest } from "./files.ts";
 export {

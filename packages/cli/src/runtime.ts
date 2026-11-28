@@ -102,7 +102,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		autonomous: options.autonomous,
 		containerImage: options.config.isolation === "container" ? options.config.containerImage : undefined,
 		hostWorkspace: options.workspace,
-		network: "none",
+		network: options.config.network ?? "none",
 		privatePaths: [authPath, `${authPath}.lock`],
 		audit,
 	});

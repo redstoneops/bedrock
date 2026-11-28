@@ -1,6 +1,7 @@
 // @bedrock/core: Crafter, Repeater, Pistons, Strategist, Advisor and the scout.
 
 export * from "./advisor.ts";
+export * from "./archive.ts";
 export * from "./budget-policy.ts";
 export * from "./compaction.ts";
 export * from "./controller.ts";

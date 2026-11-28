@@ -4,9 +4,9 @@
 // them with `cat`; a crashed daemon can rebuild its view from them; and a mission
 // that outlives its context leaves something behind that is not a transcript.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Gate, Mission, RefineBrief, StrategyTree } from "@bedrock/protocol";
+import type { Gate, Mission, MissionCheckpoint, RefineBrief, StrategyTree } from "@bedrock/protocol";
 
 export interface ChestPaths {
 	root: string;
@@ -15,6 +15,7 @@ export interface ChestPaths {
 	progress: string;
 	decisions: string;
 	failures: string;
+	checkpoint: string;
 }
 
 export function chestPaths(stateDir: string): ChestPaths {
@@ -26,6 +27,7 @@ export function chestPaths(stateDir: string): ChestPaths {
 		progress: join(root, "progress.md"),
 		decisions: join(root, "decisions.md"),
 		failures: join(root, "failures.md"),
+		checkpoint: join(root, "checkpoint.json"),
 	};
 }
 
@@ -110,4 +112,26 @@ export function readChest(stateDir: string): {
 		decisions: read(paths.decisions),
 		failures: read(paths.failures),
 	};
+}
+
+/** Atomically writes the mission archive/milestone checkpoint for crash-resilient resume. */
+export function writeCheckpoint(stateDir: string, checkpoint: MissionCheckpoint): string {
+	const path = chestPaths(stateDir).checkpoint;
+	mkdirSync(join(path, ".."), { recursive: true });
+	const tmp = `${path}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
+	renameSync(tmp, path);
+	return path;
+}
+
+/** Reads the last durable mission checkpoint if present and valid. */
+export function readCheckpoint(stateDir: string): MissionCheckpoint | undefined {
+	const path = chestPaths(stateDir).checkpoint;
+	if (!existsSync(path)) return undefined;
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as MissionCheckpoint;
+		return parsed?.version === 1 && Array.isArray(parsed.archive) ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
 }

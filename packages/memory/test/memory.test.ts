@@ -7,10 +7,12 @@ import {
 	chestPaths,
 	HarnessState,
 	Playbook,
+	readCheckpoint,
 	readChest,
 	recordDecision,
 	recordFailure,
 	recordProgress,
+	writeCheckpoint,
 	writeChest,
 } from "../src/index.ts";
 
@@ -89,6 +91,25 @@ describe("Chest", () => {
 		expect(chest.decisions).toContain("isolation makes crashes cheap");
 		expect(chest.failures).toContain("cache");
 		expect(existsSync(chestPaths(dir).recipe)).toBe(true);
+
+		writeCheckpoint(dir, {
+			version: 1,
+			missionId: mission.id,
+			goal: "fix the bug",
+			baseCommit: "abc",
+			round: 2,
+			workersUsed: 3,
+			turns: 45,
+			parallelism: 2,
+			stagnantRounds: 1,
+			bestPassRatio: 0.5,
+			archive: [],
+			milestones: [{ index: 1, title: "step", detail: "d", status: "passed" }],
+			updatedAt: "t",
+		});
+		const loadedCheckpoint = readCheckpoint(dir);
+		expect(loadedCheckpoint?.round).toBe(2);
+		expect(loadedCheckpoint?.milestones[0]?.status).toBe("passed");
 	});
 });
 

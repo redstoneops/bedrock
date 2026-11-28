@@ -49,7 +49,7 @@ import { createId, shortId } from "@bedrock/protocol";
 import { validateWebHost } from "@bedrock/sandbox";
 import { MissionApp } from "@bedrock/tui";
 import { btwCommand } from "./btw.ts";
-import { applyOverrides, loadConfig } from "./config.ts";
+import { applyGlobalModel, applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
 import {
@@ -98,7 +98,7 @@ Usage:
 Options:
   --goal <text>        the mission goal (run)
   --gate <cmd>         a gate command; repeatable, always included, never weakened
-  --model <ref>        model for the worker role (provider/model); --role targets another role
+  --model <ref>        global model for all roles (provider/model); --role targets a single role
   --skill <name>       activate an installed skill (run or quick; repeat up to three)
   --[no-]web           web_search (arXiv, GitHub, Stack Overflow, Wikipedia, npm; Brave with
                        BRAVE_SEARCH_API_KEY) and web_fetch for any public host (default on)
@@ -403,14 +403,17 @@ interface MissionHooks {
 
 function workerSelection(cli: Cli, config: BedrockConfig, workspace: string) {
 	return {
-		current: () => config.roles.roles.worker?.model,
+		current: () => config.roles.roles.worker?.model ?? config.roles.default,
 		select: (model?: string) => {
-			const configured = () =>
-				applyOverrides(loadConfig(workspace, { ignoreSavedModel: true }).config, {
-					model: str(cli.values.model),
-					role: str(cli.values.role) as Role | undefined,
-				}).roles.roles.worker?.model;
-			config.roles.roles.worker = { ...config.roles.roles.worker, model: model ?? configured() };
+			if (model) {
+				config.roles = applyGlobalModel(config.roles, model);
+				return;
+			}
+			const restored = applyOverrides(loadConfig(workspace, { ignoreSavedModel: true }).config, {
+				model: str(cli.values.model),
+				role: str(cli.values.role) as Role | undefined,
+			});
+			config.roles = restored.roles;
 		},
 	};
 }
@@ -971,7 +974,8 @@ async function quickMode(
 
 /** Tells the human what the agent may touch, once, at startup. */
 function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void {
-	app.view.model ??= config.roles.roles.worker?.model;
+	app.view.model ??=
+		config.roles.roles.worker?.model ?? (config.roles.default ? `auto (${config.roles.default})` : undefined);
 	app.view.relentless = Boolean(cli.relentless);
 	app.view.web = cli.web
 		? `search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`

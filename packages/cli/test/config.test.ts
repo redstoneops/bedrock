@@ -1,8 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ROLES } from "@bedrock/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyOverrides, loadConfig } from "../src/config.ts";
+import { applyGlobalModel, applyOverrides, loadConfig } from "../src/config.ts";
+import { savedModel, saveModel } from "../src/settings.ts";
 
 const dirs: string[] = [];
 function temp(): string {
@@ -62,13 +64,23 @@ describe("loadConfig", () => {
 		expect(loaded.warnings.join("\n")).toContain('unknown config key "loopd"');
 		expect(loaded.config.permissions).toBe("standard");
 	});
+	it("applies saved global /model preference to every role across future sessions", () => {
+		saveModel("openai/gpt-5.4");
+		expect(savedModel()).toBe("openai/gpt-5.4");
+		const loaded = loadConfig(temp());
+		expect(loaded.config.roles.default).toBe("openai/gpt-5.4");
+		for (const role of ROLES) {
+			expect(loaded.config.roles.roles[role].model).toBe("openai/gpt-5.4");
+		}
+	});
 });
 
 describe("applyOverrides", () => {
 	it("maps flags onto config without mutating the input", () => {
 		const base = loadConfig(temp()).config;
 		const next = applyOverrides(base, { model: "openai/gpt-5.5", maxUsd: 1, parallel: 2, permissions: "yolo" });
-		expect(next.roles.roles.worker.model).toBe("openai/gpt-5.5");
+		expect(next.roles.default).toBe("openai/gpt-5.5");
+		for (const role of ROLES) expect(next.roles.roles[role].model).toBe("openai/gpt-5.5");
 		expect(next.budget.usd).toBe(1);
 		expect(next.loop.maxParallelWorkers).toBe(2);
 		expect(next.budget.maxParallelWorkers).toBe(2);
@@ -81,5 +93,14 @@ describe("applyOverrides", () => {
 		const next = applyOverrides(base, { model: "google/gemini-3.8-flash", role: "red_team" });
 		expect(next.roles.roles.red_team.model).toBe("google/gemini-3.8-flash");
 		expect(next.roles.roles.worker.model).toBeUndefined();
+	});
+
+	it("applyGlobalModel preserves per-role effort and fallbacks while overriding every model", () => {
+		const base = loadConfig(temp()).config;
+		const updated = applyGlobalModel(base.roles, "anthropic/claude-opus-4-6");
+		expect(updated.default).toBe("anthropic/claude-opus-4-6");
+		expect(updated.roles.verifier.requireDifferentFamily).toBe(true);
+		expect(updated.roles.smol.effort).toBe("low");
+		for (const role of ROLES) expect(updated.roles[role].model).toBe("anthropic/claude-opus-4-6");
 	});
 });

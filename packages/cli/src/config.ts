@@ -12,6 +12,8 @@ import {
 	type BudgetLimits,
 	defaultConfig,
 	type LoopConfig,
+	type ModelRef,
+	ROLES,
 	type Role,
 	type RolesConfig,
 } from "@bedrock/protocol";
@@ -50,6 +52,15 @@ const KNOWN_KEYS = new Set([
 	"stateDir",
 ]);
 
+/** Applies one model across `roles.default` and every individual role so `/model` and `--model` govern everything. */
+export function applyGlobalModel(rolesConfig: RolesConfig, model: ModelRef): RolesConfig {
+	const nextRoles = { ...rolesConfig.roles };
+	for (const role of ROLES) {
+		nextRoles[role] = { ...nextRoles[role], model };
+	}
+	return { ...rolesConfig, default: model, roles: nextRoles };
+}
+
 /** Loads and merges the user and project config. Never throws on a missing file. */
 export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } = {}): LoadedConfig {
 	const config = defaultConfig();
@@ -58,7 +69,7 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 	const preference = options.ignoreSavedModel ? undefined : savedModel();
 	const paths = [join(dirname(defaultAuthPath()), "config.yml"), join(cwd, ".bedrock", "config.yml")];
 	for (const [index, path] of paths.entries()) {
-		if (index === 1 && preference) config.roles.roles.worker = { ...config.roles.roles.worker, model: preference };
+		if (index === 1 && preference) config.roles = applyGlobalModel(config.roles, preference);
 		const loaded = readYaml(path);
 		if (!loaded) continue;
 		if (loaded.error) {
@@ -122,7 +133,7 @@ export function applyOverrides(
 	if (overrides.model) {
 		if (overrides.role)
 			next.roles.roles[overrides.role] = { ...next.roles.roles[overrides.role], model: overrides.model };
-		else next.roles.roles.worker = { ...next.roles.roles.worker, model: overrides.model };
+		else next.roles = applyGlobalModel(next.roles, overrides.model);
 	}
 	if (overrides.maxUsd !== undefined) next.budget = { ...next.budget, usd: overrides.maxUsd };
 	if (overrides.parallel !== undefined) {

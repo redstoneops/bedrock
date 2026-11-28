@@ -67,6 +67,7 @@ export function tuiAccount(
 				} else {
 					const signal = controller.signal;
 					let selected: string | undefined = args;
+					const currentModel = selection.current();
 					const discovery = { signal, note: asker.say };
 					if (args !== "auto" && !args.includes("/")) {
 						await refreshModelCatalog(models, { ...discovery, providers: provider ? [provider] : undefined });
@@ -74,15 +75,28 @@ export function tuiAccount(
 						const available = (await Promise.all(ids.map((id) => models.getAvailable(id, { signal })))).flat();
 						if (!available.length)
 							app.note("No available models for this filter. Use /login to connect a provider.");
+						available.sort((a, b) => {
+							const aActive = `${a.provider}/${a.id}` === currentModel ? 0 : 1;
+							const bActive = `${b.provider}/${b.id}` === currentModel ? 0 : 1;
+							return aActive - bActive;
+						});
 						selected = await app.choose(
-							`Worker model · ${selection.current() ?? "auto"}`,
+							`Global model (all roles) · ${currentModel ?? "auto"}`,
 							[
-								{ value: "auto", label: "Automatic", description: "Clear the saved preference" },
-								...available.map((model) => ({
-									value: `${model.provider}/${model.id}`,
-									label: `${model.provider}/${model.id}`,
-									description: hasUnknownPricing(model) ? `${model.name} · pricing unknown` : model.name,
-								})),
+								...available.map((model) => {
+									const ref = `${model.provider}/${model.id}`;
+									const active = ref === currentModel ? "★ active · " : "";
+									const ctx = model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k ctx` : "";
+									const price = hasUnknownPricing(model)
+										? "pricing unknown"
+										: `$${model.cost.input}/$${model.cost.output}`;
+									return {
+										value: ref,
+										label: ref === currentModel ? `★ ${ref}` : ref,
+										description: [active + model.name, ctx, price].filter(Boolean).join(" · "),
+									};
+								}),
+								{ value: "auto", label: "Automatic", description: "Clear saved preference and use defaults" },
 							],
 							signal,
 						);
@@ -91,7 +105,9 @@ export function tuiAccount(
 					if (selected === "auto") {
 						saveModel();
 						selection.select();
-						app.note("Cleared the saved worker model; using configured or available defaults.");
+						app.view.model = selection.current();
+						app.tui.requestRender();
+						app.note("Cleared saved model; all roles now use configured/automatic defaults.");
 					} else {
 						const { provider: providerId, id } = parseModelRef(selected);
 						if (args.includes("/")) await refreshModelCatalog(models, { ...discovery, providers: [providerId] });
@@ -101,7 +117,9 @@ export function tuiAccount(
 							throw new Error("Model is not available with current credentials. Use /login first.");
 						saveModel(selected);
 						selection.select(selected);
-						app.note(`Worker model saved: ${selected}.`);
+						app.view.model = selected;
+						app.tui.requestRender();
+						app.note(`Model set for everything (all roles, saved): ${selected}.`);
 					}
 				}
 			};

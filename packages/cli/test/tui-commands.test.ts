@@ -148,3 +148,51 @@ it("maintains an isolated multi-turn /sidechat conversation about the live task"
 		app.stop();
 	}
 });
+
+it("persists /model globally across all roles and updates app.view.model immediately", async () => {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { vi } = await import("vitest");
+	const { defaultConfig, ROLES } = await import("@bedrock/protocol");
+	const { createModels, fauxProvider } = await import("@earendil-works/pi-ai");
+	const { applyGlobalModel, loadConfig } = await import("../src/config.ts");
+	const { tuiAccount } = await import("../src/tui-account.ts");
+
+	const home = mkdtempSync(join(tmpdir(), "bedrock-model-home-"));
+	vi.stubEnv("BEDROCK_HOME", home);
+	try {
+		const models = createModels();
+		const faux = fauxProvider();
+		models.setProvider(faux.provider);
+		const targetModel = `faux/${models.getModels("faux")[0].id}`;
+		const cfg = defaultConfig();
+		const terminal = new VirtualTerminal(100, 28);
+		const app: MissionApp = new MissionApp({
+			terminal,
+			tickMs: 0,
+			onCommand: (cmd, args) => account.command(cmd, args),
+		});
+		const account = tuiAccount(app, models, {
+			current: () => cfg.roles.roles.worker?.model ?? cfg.roles.default,
+			select: (model) => {
+				if (model) cfg.roles = applyGlobalModel(cfg.roles, model);
+				else cfg.roles = defaultConfig().roles;
+			},
+		});
+		app.start();
+		for (const char of `/model ${targetModel}`) terminal.type(char);
+		terminal.type("\r");
+		await new Promise((r) => setTimeout(r, 40));
+
+		expect(app.view.model).toBe(targetModel);
+		for (const role of ROLES) expect(cfg.roles.roles[role].model).toBe(targetModel);
+		const reloaded = loadConfig(process.cwd()).config;
+		for (const role of ROLES) expect(reloaded.roles.roles[role].model).toBe(targetModel);
+		expect(terminal.transcript()).toContain(targetModel);
+		app.stop();
+	} finally {
+		vi.unstubAllEnvs();
+		rmSync(home, { recursive: true, force: true });
+	}
+});

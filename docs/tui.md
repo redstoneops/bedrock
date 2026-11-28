@@ -56,6 +56,8 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | `/skill [name\|off]` | pick, select or disable a skill for this session |
 | permission popup | Allow / Don't allow / Allow all (the rest of the session); `--dangerously-skip-permissions` starts in allow-all |
 | `/btw <question>` | ask about the current work from the visible transcript; answered by a separate model call, never steered into the workers |
+| `/resume [session-id]` | browse and resume a saved session for this project directory from `~/.sessions` |
+| `/fork [title\|session-id]` | fork the active (or a chosen) session into a new branch in `~/.sessions` |
 | `/network [on\|off]` | show or toggle shell network access for later commands and missions |
 | `/status` `/cost` | session information and estimated model spend |
 | `/help` `/gate` `/agents` `/ledger` `/proof` `/clear` `/quit` | help, inspection and navigation |

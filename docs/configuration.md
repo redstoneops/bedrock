@@ -91,6 +91,20 @@ or verification. See [ADR-0010](adr/0010-opt-in-local-skills.md).
 | --- | --- |
 | provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) | credentials, read by pi-ai |
 | `BEDROCK_HOME` | overrides the directory for user config, authentication, skills and preferences (default `~/.bedrock`) |
+| `BEDROCK_SESSIONS_DIR` | overrides the global cross-process session directory (default `~/.sessions`) |
 | `BEDROCK_SCRIPT=file.json` | replace every model with a scripted one (demos and tests only) |
 | `BRAVE_SEARCH_API_KEY` | enables the `--web` option; consumed by the host and not passed to child processes |
 | `PYTHON` | interpreter for the kernel (default `python3`) |
+
+## Global sessions (`~/.sessions`)
+
+Every interactive and headless session (`bedrock`, `bedrock run`, `bedrock quick`) records a compact
+index summary in `~/.sessions/projects/<hash>/index.jsonl` alongside a stripped, middle-truncated,
+gzip-compressed conversation snapshot in `~/.sessions/projects/<hash>/data/<sessionId>.json.gz` so
+large histories stay small across many runs and processes.
+
+- Running `bedrock --resume` (or `bedrock quick --resume`) inside a project directory opens an
+  interactive picker listing every saved session for that directory. Headless `bedrock quick --no-tui --resume`
+  continues the latest quick session, and `bedrock run --resume` restores mission archive checkpoints.
+- `/resume [session-id]` and `/fork [title|session-id]` browse, switch to, or branch sessions inside TUI;
+  `bedrock sessions [--all]` lists saved sessions and `bedrock fork [session-id]` forks from the shell.

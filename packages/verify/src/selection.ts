@@ -84,8 +84,11 @@ export function computeFinalState(
 	options: { cancelled?: boolean; exhausted?: boolean } = {},
 ): FinalState {
 	if (options.cancelled) return "cancelled";
-	const passed = results.some((result) => result.passed && result.integrity.clean);
+	// A pass needs at least one executed check; an empty gate proves nothing.
+	const ran = (result: GateResult) => result.visible.length + result.holdout.length > 0;
+	const passed = results.some((result) => result.passed && result.integrity.clean && ran(result));
 	if (passed) return "passed";
+	if (results.length > 0 && results.every((result) => !ran(result))) return "unverified";
 	if (results.some((result) => !result.integrity.clean)) return "unverified";
 	const best = results.reduce((max, result) => Math.max(max, result.passRatio), 0);
 	if (options.exhausted) return "exhausted";
@@ -108,7 +111,9 @@ export function explainFinalState(state: FinalState, results: GateResult[]): str
 		case "failed":
 			return "No candidate passed the gate. The failures are recorded with their output.";
 		case "unverified":
-			return "The solution could not be verified (integrity findings or verifier unavailability). Treat it as unproven.";
+			return best && best.visible.length + best.holdout.length === 0
+				? "No check ran, so nothing was verified. Give the mission a gate (--gate) or let Bedrock draft one."
+				: "The solution could not be verified (integrity findings or verifier unavailability). Treat it as unproven.";
 		case "cancelled":
 			return "The mission was cancelled before verification completed.";
 		case "exhausted":

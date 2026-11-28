@@ -269,10 +269,42 @@ describe("TournamentSelection", () => {
 });
 
 describe("final state", () => {
-	const passed = { passed: true, integrity: { clean: true }, passRatio: 1 } as GateResult;
-	const failed = { passed: false, integrity: { clean: true }, passRatio: 0 } as GateResult;
-	const partial = { passed: false, integrity: { clean: true }, passRatio: 0.5 } as GateResult;
-	const dirty = { passed: true, integrity: { clean: false }, passRatio: 1 } as GateResult;
+	const run = [{ name: "test", status: "passed" }];
+	const passed = {
+		passed: true,
+		integrity: { clean: true },
+		passRatio: 1,
+		visible: run,
+		holdout: [],
+	} as unknown as GateResult;
+	const failed = {
+		passed: false,
+		integrity: { clean: true },
+		passRatio: 0,
+		visible: run,
+		holdout: [],
+	} as unknown as GateResult;
+	const partial = {
+		passed: false,
+		integrity: { clean: true },
+		passRatio: 0.5,
+		visible: run,
+		holdout: [],
+	} as unknown as GateResult;
+	const dirty = {
+		passed: true,
+		integrity: { clean: false },
+		passRatio: 1,
+		visible: run,
+		holdout: [],
+	} as unknown as GateResult;
+	const empty = {
+		passed: true,
+		integrity: { clean: true },
+		passRatio: 0,
+		visible: [],
+		holdout: [],
+	} as unknown as GateResult;
 
 	it("is computed from gate results, never from claims", () => {
 		expect(computeFinalState([passed])).toBe("passed");
@@ -281,6 +313,11 @@ describe("final state", () => {
 		expect(computeFinalState([dirty])).toBe("unverified");
 		expect(computeFinalState([partial], { exhausted: true })).toBe("exhausted");
 		expect(computeFinalState([passed], { cancelled: true })).toBe("cancelled");
+	});
+
+	it("never reports PASSED when no check ran", () => {
+		expect(computeFinalState([empty])).toBe("unverified");
+		expect(explainFinalState("unverified", [empty])).toContain("No check ran");
 	});
 
 	it("explains itself plainly", () => {

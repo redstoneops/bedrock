@@ -165,7 +165,9 @@ export class RedTeamVerifier implements Verifier {
 			const answer = await this.#ai.call("red_team", prompt, { system: "You break things and report evidence." });
 			const parsed = JSON.parse(extractJson(answer.text)) as { verdict?: string; findings?: string[] };
 			gamed = parsed.verdict === "gamed";
-			findings = parsed.findings ?? [];
+			// A clean verdict often comes with exonerating notes; those are not findings.
+			findings =
+				parsed.verdict === "clean" ? [] : (parsed.findings ?? []).filter((item) => typeof item === "string");
 		} catch {
 			findings = ["red team verifier unavailable"];
 		}
@@ -204,7 +206,7 @@ export async function verifyStack(
 			layers.push({ level: verifier.level, name: verifier.name, passed: true, skipped: true });
 			continue;
 		}
-		const result = await verifier.verify(candidate, gate, context);
+		const result = mergeLayer(latest, await verifier.verify(candidate, gate, context));
 		latest = result;
 		layers.push({
 			level: verifier.level,
@@ -218,6 +220,28 @@ export async function verifyStack(
 	}
 	if (!latest) throw new Error("no verifier applied to the candidate");
 	return { result: latest, layers };
+}
+
+/**
+ * Later layers refine a result; they never erase the checks an earlier layer ran.
+ * A model layer can block (fail, add findings) but a pass still rests on executed checks.
+ */
+function mergeLayer(previous: GateResult | undefined, next: GateResult): GateResult {
+	if (!previous) return next;
+	const ranChecks = next.visible.length + next.holdout.length > 0;
+	const base = ranChecks ? next : previous;
+	return {
+		...base,
+		treeHash: base.treeHash || previous.treeHash,
+		rubricScore: next.rubricScore ?? previous.rubricScore,
+		rubricVerdicts: next.rubricVerdicts ?? previous.rubricVerdicts,
+		integrity: {
+			...base.integrity,
+			suspicious: [...previous.integrity.suspicious, ...(ranChecks ? [] : next.integrity.suspicious)],
+			clean: previous.integrity.clean && next.integrity.clean,
+		},
+		passed: previous.passed && next.passed && (ranChecks ? true : base.passed),
+	};
 }
 
 /**

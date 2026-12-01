@@ -17,8 +17,9 @@ unverified rather than passing them.
 
 ## Selection
 
-`TournamentSelection` ranks passing, integrity-clean candidates: a judge model picks among compact
-summaries when one is available; otherwise (or on judge failure) gate pass ratio, then rubric score, then
+`TournamentSelection` groups passing, integrity-clean candidates by normalized diff consensus: when a
+judge model is available, it compares actual bounded diffs along with gate/rubric scores and consensus
+counts; otherwise (or on judge failure) it ranks by gate pass ratio, rubric score, patch consensus, then
 smaller diff. With one passing candidate there is nothing to judge.
 
 ## After selection

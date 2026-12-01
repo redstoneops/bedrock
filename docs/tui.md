@@ -61,7 +61,7 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | `/resume [session-id]` | browse and resume a saved session for this project directory from `~/.sessions` |
 | `/fork [title\|session-id]` | fork the active (or a chosen) session into a new branch in `~/.sessions` |
 | `/network [on\|off]` | show or toggle shell network access for later commands and missions |
-| `/status` `/cost` | session information and estimated model spend |
+| `/status` `/cost` `/tasks` | session information, estimated model spend, and live `todo` checklist panel |
 | `/help` `/gate` `/agents` `/ledger` `/proof` `/clear` `/quit` | help, inspection and navigation |
 
 Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in

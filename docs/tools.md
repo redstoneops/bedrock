@@ -8,13 +8,13 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `outline` | `outline.ts` | structural symbol and line-range outline across TypeScript/JS/Python/Rust/Go/Markdown |
 | `write` | `files.ts` | new files need no tag; replacing a file requires its current tag |
 | `edit` | `files.ts`, `hashline.ts` | hashline patches (`PUT`, `CUT`, `INS.PRE/POST`) against original line numbers; recovers missing top-level tag from inline `LINE#TAG` anchors |
-| `str_replace` | `patch.ts` | one exact, unique occurrence |
+| `str_replace` | `patch.ts` | one exact, unique occurrence; reports line numbers on ambiguity and closest lines when missing |
 | `apply_patch` | `patch.ts` | Codex grammar; exact, then trailing-whitespace, then whitespace-insensitive hunk matching |
-| `compute` | `compute.ts` | isolated Node `vm` evaluator for exact math, BigInt, combinatorics, and quick algorithm checks (`Math`, JSON helpers, bounded runtime) |
+| `compute` | `compute.ts` | sandboxed Python (`math`, `fractions`, `decimal`, `itertools`, `statistics`, `heapq`, `bisect`, `re`) or Node `BigInt` evaluator |
 | `save_skill` | `skill-tool.ts` | writes validated kebab-case `SKILL.md` into `<workspace>/.agent/skills/<name>/SKILL.md` (or `~/.bedrock/skills/` when global) |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
 | `grep` / `find` / `ls` | `search.ts` | ripgrep when installed, built-in walker otherwise; skip build dirs |
-| `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, truncates with an artifact handle |
+| `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, surfaces key compiler/test errors above truncated output with artifact handle |
 | `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |

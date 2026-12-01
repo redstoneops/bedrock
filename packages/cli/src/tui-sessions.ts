@@ -39,6 +39,12 @@ export function collectTranscriptExcerpt(app: MissionApp, limit = 60): string[] 
 		.filter((line) => line.trim().length > 0);
 }
 
+/** Formats a compact session/fork badge for the TUI footer and welcome card. */
+export function formatSessionBadge(meta: Pick<GlobalSessionMeta, "sessionId" | "parentSessionId">): string {
+	const id = meta.sessionId.slice(0, 10);
+	return meta.parentSessionId ? `${id} ⑂ fork` : id;
+}
+
 /** Replays a saved session's compact transcript into the TUI conversation view. */
 export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionPayload): void {
 	app.view.conversation = [];
@@ -54,6 +60,7 @@ export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionP
 		}
 	}
 	if (payload.meta.model) app.view.model = payload.meta.model;
+	app.view.sessionLabel = formatSessionBadge(payload.meta);
 	app.tui.requestRender();
 }
 

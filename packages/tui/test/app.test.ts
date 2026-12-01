@@ -390,4 +390,31 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(instance.view.question).toBeUndefined();
 		instance.stop();
 	});
+
+	it("opens the /tasks panel with live todo checklist items", () => {
+		const { app: instance, terminal } = app();
+		instance.apply({
+			type: "tool_call",
+			missionId,
+			at: "t",
+			card: {
+				toolCallId: "t1",
+				workerId,
+				name: "todo",
+				args: {
+					items: [
+						{ text: "parse AST", status: "completed" },
+						{ text: "check invariants", status: "in_progress" },
+					],
+				},
+				label: "todo",
+				status: "ok",
+				startedAt: "t",
+			},
+		});
+		typeLine(terminal, "/tasks");
+		expect(instance.view.panel?.title).toBe("TASKS CHECKLIST (1/2)");
+		expect(instance.view.panel?.lines.join("\n")).toContain("check invariants [in_progress]");
+		instance.stop();
+	});
 });

@@ -393,11 +393,43 @@ describe("transcript ergonomics", () => {
 		view.model = "anthropic/claude-opus-4-6";
 		view.access = "sandboxed · net ask";
 		view.web = "search + fetch any public host";
+		view.sessionLabel = "ses_123456 ⑂ fork";
 		const rows = renderMission(view, 100, 30);
 		for (const row of rows) expect(visibleWidth(stripVTControlCharacters(row))).toBeLessThanOrEqual(100);
 		const screen = rows.map((row) => stripVTControlCharacters(row)).join("\n");
 		expect(screen).toContain("SESSION");
 		expect(screen).toContain("anthropic/claude-opus-4-6");
 		expect(screen).toContain("(all roles)");
+		expect(screen).toContain("ses_123456 ⑂ fork");
+	});
+
+	it("renders live TASKS progress strip from todo tool updates in both mission and chat layouts", () => {
+		const view = populate(new MissionView());
+		view.apply({
+			type: "tool_call",
+			missionId,
+			at: "t",
+			card: {
+				toolCallId: "todo-1",
+				workerId: createId("worker"),
+				name: "todo",
+				args: {
+					items: [
+						{ text: "reproduce carry overflow", status: "completed" },
+						{ text: "implement Barrett reduction", status: "in_progress" },
+						{ text: "run stress tests", status: "pending" },
+					],
+				},
+				label: "todo (3 items)",
+				status: "ok",
+				startedAt: "t",
+			},
+		});
+		const rows = renderMission(view, 100, 30);
+		for (const row of rows) expect(visibleWidth(stripVTControlCharacters(row))).toBeLessThanOrEqual(100);
+		const screen = rows.map((row) => stripVTControlCharacters(row)).join("\n");
+		expect(screen).toContain("TASKS");
+		expect(screen).toContain("1/3");
+		expect(screen).toContain("implement Barrett reduction");
 	});
 });

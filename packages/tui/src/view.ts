@@ -54,6 +54,11 @@ export interface GateRow {
 	durationMs?: number;
 }
 
+export interface TodoRow {
+	text: string;
+	status: "pending" | "in_progress" | "completed" | "cancelled";
+}
+
 export class MissionView {
 	missionId?: Id<"mission">;
 	goal = "";
@@ -120,6 +125,10 @@ export class MissionView {
 	question?: string;
 	/** Recent ledger entries, newest last, for the ledger pane. */
 	recentLedger: string[] = [];
+	/** Live task checklist reported through the `todo` tool. */
+	todos: TodoRow[] = [];
+	/** Short active session / fork label for footer and welcome card. */
+	sessionLabel?: string;
 	/** Parallel read-only side conversation about the running task. */
 	sideChat: SideChatState = { open: false, focus: "main", busy: false, messages: [] };
 	/** Rolling count of streamed deltas for the current message. */
@@ -219,6 +228,22 @@ export class MissionView {
 					existing.text = event.card.label;
 				} else
 					this.#push({ kind: "tool", workerId: event.card.workerId, text: event.card.label, card: event.card });
+				if (event.card.name === "todo") {
+					const items = (event.card.args as { items?: unknown } | undefined)?.items;
+					if (Array.isArray(items)) {
+						this.todos = items
+							.filter(
+								(item): item is TodoRow =>
+									Boolean(item) &&
+									typeof item === "object" &&
+									typeof (item as TodoRow).text === "string" &&
+									["pending", "in_progress", "completed", "cancelled"].includes(
+										String((item as TodoRow).status),
+									),
+							)
+							.map((item) => ({ text: item.text, status: item.status }));
+					}
+				}
 				this.#streamingWorker = undefined;
 				break;
 			}
@@ -309,6 +334,7 @@ export class MissionView {
 		this.proof = undefined;
 		this.budgetAction = undefined;
 		this.recentLedger = [];
+		this.todos = [];
 		this.ledger = {
 			...this.ledger,
 			total: 0,

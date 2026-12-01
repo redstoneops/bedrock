@@ -210,10 +210,14 @@ function badge(view: MissionView, line: ConversationLine): string {
 const TOOL_GLYPH: Record<string, string> = {
 	bash: "$",
 	read: "◇",
+	outline: "§",
 	write: "✎",
 	edit: "✎",
 	str_replace: "✎",
 	apply_patch: "✎",
+	compute: "∑",
+	python: "π",
+	save_skill: "★",
 	grep: "⌕",
 	find: "⌕",
 	ls: "⌕",
@@ -224,6 +228,7 @@ const TOOL_GLYPH: Record<string, string> = {
 	ledger: "≡",
 	finish: "⚑",
 	todo: "☐",
+	ask: "?",
 };
 
 /** Renders one transcript entry. */
@@ -327,6 +332,7 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 		`${paint("model ", DIM)} ${modelValue}`,
 		`${paint("access", DIM)} ${accessValue}`,
 		`${paint("web   ", DIM)} ${paint(view.web ?? "off", view.web && view.web !== "off" ? CYAN : DIM)}`,
+		...(view.sessionLabel ? [`${paint("sess  ", DIM)} ${paint(view.sessionLabel, CYAN)}`] : []),
 		...(view.relentless
 			? [`${paint("mode  ", DIM)} ${paint("relentless (autonomous · no human prompts)", `${BOLD}${YELLOW}`)}`]
 			: []),
@@ -363,7 +369,24 @@ export function renderWelcome(view: MissionView, width: number): string[] {
 	return rows.map((row) => `  ${row}`);
 }
 
-/** Compact full-width Mission HUD: milestones, approaches, and gate checks without splitting the screen. */
+/** Compact live checklist bar whenever the agent updates its `todo` tool. */
+export function renderTasksStrip(view: MissionView, width: number): string[] {
+	if (view.todos.length === 0) return [];
+	const done = view.todos.filter((item) => item.status === "completed").length;
+	const active = view.todos.find((item) => item.status === "in_progress");
+	const next = view.todos.find((item) => item.status === "pending");
+	const summary = active
+		? `${paint("▸", CYAN)} ${active.text}`
+		: next
+			? `${paint("○", DIM)} ${next.text}`
+			: paint("✓ all tasks done", GREEN);
+	return wrap(
+		`${paint("TASKS", BOLD)} ${bar(done / view.todos.length, 5, GREEN)} ${done}/${view.todos.length}  ${summary}`,
+		width,
+	).map((line) => fit(line, width));
+}
+
+/** Compact full-width Mission HUD: milestones, tasks, approaches, and gate checks without splitting the screen. */
 export function renderMissionHud(view: MissionView, width: number): string[] {
 	const lines: string[] = [];
 	const milestones = view.milestones();
@@ -381,6 +404,7 @@ export function renderMissionHud(view: MissionView, width: number): string[] {
 			),
 		);
 	}
+	if (view.todos.length > 0) lines.push(...renderTasksStrip(view, width));
 	if (approaches.length > 0) {
 		const shown = approaches.slice(-4);
 		const items = shown.map((item) => `${STATUS_ICON[item.status] ?? "·"} ${item.title}`).join("  ");
@@ -436,13 +460,16 @@ export function renderConversation(view: MissionView, width: number, height: num
 
 /** Footer: ledger counts (is this grounded?) on the left, access mode and key hints on the right. */
 export function renderLedger(view: MissionView, width: number): string {
+	const risks =
+		view.ledger.risks > 0 ? paint(`risks ${view.ledger.risks}`, YELLOW) : paint(`risks ${view.ledger.risks}`, DIM);
 	const parts = [
-		`facts ${view.ledger.byKind.fact}`,
-		`evidence ${view.ledger.byKind.evidence}`,
-		`hyp ${view.ledger.openHypotheses}`,
-		`risks ${view.ledger.risks}`,
+		paint(`facts ${view.ledger.byKind.fact}`, DIM),
+		paint(`evidence ${view.ledger.byKind.evidence}`, DIM),
+		paint(`hyp ${view.ledger.openHypotheses}`, DIM),
+		risks,
 	];
-	const next = view.budgetAction ? ` · next: ${view.budgetAction.action}` : "";
+	const next = view.budgetAction ? paint(` · next: ${view.budgetAction.action}`, DIM) : "";
+	const session = view.sessionLabel ? `${paint(view.sessionLabel, CYAN)} ${DIM}·${RESET} ` : "";
 	const keys =
 		view.sideChat.open && view.sideChat.focus === "sidechat"
 			? "sidechat focused · Ctrl+O main · /sidechat close"
@@ -453,7 +480,7 @@ export function renderLedger(view: MissionView, width: number): string {
 		? `${view.access.startsWith("NO") || view.access === "allow-all" ? paint(view.access, RED) : paint(view.access, DIM)} · `
 		: "";
 	const right = `${access}${paint(keys, DIM)}`;
-	const left = paint(`LEDGER ${parts.join(" · ")}${next}`, DIM);
+	const left = `${session}${paint("LEDGER ", DIM)}${parts.join(paint(" · ", DIM))}${next}`;
 	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
 	return `${fit(left, leftWidth)}  ${right}`;
 }
@@ -630,6 +657,8 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number): s
 						...renderGate(view, width).slice(0, 6),
 						paint("─".repeat(width), GRAY),
 					);
+			} else if (view.todos.length > 0) {
+				top.push(...renderTasksStrip(view, width), paint("─".repeat(width), GRAY));
 			}
 			const proofLines =
 				view.proof && view.layout === "mission"

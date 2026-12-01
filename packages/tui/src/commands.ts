@@ -10,6 +10,7 @@ export const SLASH_COMMANDS = [
 		argumentHint: "[question|close|clear]",
 	},
 	{ name: "plan", description: "Inspect the current strategy, or preview a goal", argumentHint: "[goal]" },
+	{ name: "tasks", description: "Inspect the agent's live task checklist" },
 	{ name: "status", description: "Show the current session status" },
 	{ name: "resume", description: "Resume a saved session for this project directory", argumentHint: "[session-id]" },
 	{

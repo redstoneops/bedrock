@@ -64,7 +64,7 @@ import {
 import { createSideChat } from "./sidechat.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
-import { collectTranscriptExcerpt, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
+import { collectTranscriptExcerpt, formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
 import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
 
@@ -690,6 +690,8 @@ async function missionMode(
 				parentSessionId: activeParentId,
 				onSessionSaved: (meta) => {
 					activeSession = meta;
+					app.view.sessionLabel = formatSessionBadge(meta);
+					app.tui.requestRender();
 				},
 				onCost: (usd) => app.setCost(usd, config.budget.usd),
 				onModel: (model) => {
@@ -884,6 +886,8 @@ async function quickMode(
 					activeSessionId = payload.meta.sessionId;
 					activeParentId = payload.meta.parentSessionId;
 					activeTitle = payload.meta.title;
+					app.view.sessionLabel = formatSessionBadge(payload.meta);
+					app.tui.requestRender();
 					return;
 				}
 				activeSessionId = payload.meta.sessionId;
@@ -961,6 +965,7 @@ async function quickMode(
 			}
 		};
 		app.view.goal = "quick";
+		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId, parentSessionId: activeParentId });
 		app.start();
 		announceAccess(app, cli, config);
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);

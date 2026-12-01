@@ -427,6 +427,27 @@ export class MissionApp {
 				for (const row of this.view.gate)
 					this.view.note(`${row.status === "passed" ? "✓" : "✗"} ${row.name}${row.holdout ? " (holdout)" : ""}`);
 				break;
+			case "tasks": {
+				const items = this.view.todos;
+				const done = items.filter((item) => item.status === "completed").length;
+				this.showPanel(
+					`TASKS CHECKLIST (${done}/${items.length})`,
+					items.length === 0
+						? ["No task checklist items recorded yet."]
+						: items.map((item, idx) => {
+								const icon =
+									item.status === "completed"
+										? "✓"
+										: item.status === "in_progress"
+											? "▸"
+											: item.status === "cancelled"
+												? "×"
+												: "○";
+								return `${icon} ${idx + 1}. ${item.text} [${item.status}]`;
+							}),
+				);
+				break;
+			}
 			case "clear":
 				this.view.conversation = [];
 				break;

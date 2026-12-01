@@ -65,6 +65,17 @@ describe("detectChecks", () => {
 		expect(detectChecks(node).map((check) => check.command)).toEqual(["npm run build", "npm test"]);
 		const rust = workspace({ "Cargo.toml": "[package]" });
 		expect(detectChecks(rust).map((check) => check.command)).toEqual(["cargo build", "cargo test"]);
+		const lean = workspace({ "lakefile.toml": 'name = "math"' });
+		expect(detectChecks(lean).map((check) => check.command)).toEqual(["lake build"]);
+		const zig = workspace({ "build.zig": "pub fn build() void {}" });
+		expect(detectChecks(zig).map((check) => check.command)).toEqual(["zig build", "zig build test"]);
+		const pnpm = workspace({
+			"package.json": JSON.stringify({ scripts: { test: "vitest" } }),
+			"pnpm-lock.yaml": "lockfileVersion: 9.0",
+		});
+		expect(detectChecks(pnpm).map((check) => check.command)).toEqual(["pnpm run test"]);
+		const uv = workspace({ "pyproject.toml": "[project]", "uv.lock": "version = 1" });
+		expect(detectChecks(uv).map((check) => check.command)).toEqual(["uv run pytest -q"]);
 		expect(detectChecks(workspace())).toEqual([]);
 	});
 });

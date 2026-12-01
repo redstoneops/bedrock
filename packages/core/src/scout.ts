@@ -16,6 +16,9 @@ const SKIP = new Set([
 	"target",
 	"__pycache__",
 	".venv",
+	".lake",
+	"zig-out",
+	".zig-cache",
 	"vendor",
 	"refs",
 ]);
@@ -30,6 +33,8 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
 	".py": "Python",
 	".rs": "Rust",
 	".go": "Go",
+	".lean": "Lean",
+	".zig": "Zig",
 	".java": "Java",
 	".kt": "Kotlin",
 	".rb": "Ruby",
@@ -124,8 +129,10 @@ export function detectCommands(workspace: string): ScoutReport["commands"] {
 			pkg = {};
 		}
 		const scripts = pkg.scripts ?? {};
-		const binary =
-			existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock")) ? "bun run" : "npm run";
+		const hasBun = existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock"));
+		const hasPnpm = existsSync(join(workspace, "pnpm-lock.yaml"));
+		const hasYarn = existsSync(join(workspace, "yarn.lock"));
+		const binary = hasBun ? "bun run" : hasPnpm ? "pnpm run" : hasYarn ? "yarn" : "npm run";
 		if (scripts.build) commands.build = `${binary} build`;
 		if (scripts.test) commands.test = `${binary} test`;
 		if (scripts.typecheck) commands.typecheck = `${binary} typecheck`;
@@ -133,21 +140,30 @@ export function detectCommands(workspace: string): ScoutReport["commands"] {
 		if (scripts.lint) commands.lint = `${binary} lint`;
 		else if (scripts.check) commands.lint = `${binary} check`;
 		if (scripts.format) commands.format = `${binary} format`;
-		if (existsSync(join(workspace, "package-lock.json"))) commands.install = "npm ci --ignore-scripts";
-		else if (existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock")))
-			commands.install = "bun install";
+		if (hasBun) commands.install = "bun install";
+		else if (hasPnpm) commands.install = "pnpm install --frozen-lockfile";
+		else if (hasYarn) commands.install = "yarn install --frozen-lockfile";
+		else if (existsSync(join(workspace, "package-lock.json"))) commands.install = "npm ci --ignore-scripts";
 	}
 	if (existsSync(join(workspace, "Cargo.toml"))) {
 		commands.build ??= "cargo build";
 		commands.test ??= "cargo test";
+	}
+	if (existsSync(join(workspace, "lakefile.lean")) || existsSync(join(workspace, "lakefile.toml"))) {
+		commands.build ??= "lake build";
+	}
+	if (existsSync(join(workspace, "build.zig"))) {
+		commands.build ??= "zig build";
+		commands.test ??= "zig build test";
 	}
 	if (
 		existsSync(join(workspace, "pyproject.toml")) ||
 		existsSync(join(workspace, "pytest.ini")) ||
 		existsSync(join(workspace, "setup.py"))
 	) {
-		commands.test ??= existsSync(join(workspace, "pytest.ini")) ? "python3 -m pytest -q" : "python3 -m pytest -q";
-		commands.install ??= existsSync(join(workspace, "uv.lock")) ? "uv sync" : undefined;
+		const hasUv = existsSync(join(workspace, "uv.lock"));
+		commands.test ??= hasUv ? "uv run pytest -q" : "python3 -m pytest -q";
+		commands.install ??= hasUv ? "uv sync" : undefined;
 		commands.lint ??= existsSync(join(workspace, "ruff.toml")) ? "ruff check ." : undefined;
 	}
 	if (existsSync(join(workspace, "go.mod"))) {
@@ -195,6 +211,8 @@ function buildSystem(workspace: string): string | undefined {
 		return pkg.packageManager ?? "npm";
 	}
 	if (existsSync(join(workspace, "Cargo.toml"))) return "cargo";
+	if (existsSync(join(workspace, "lakefile.lean")) || existsSync(join(workspace, "lakefile.toml"))) return "lean/lake";
+	if (existsSync(join(workspace, "build.zig"))) return "zig";
 	if (existsSync(join(workspace, "pyproject.toml"))) return "python";
 	if (existsSync(join(workspace, "go.mod"))) return "go modules";
 	if (existsSync(join(workspace, "Makefile"))) return "make";

@@ -81,16 +81,34 @@ export function detectChecks(workspace: string, scout?: ScoutReport): CommandChe
 	// Without a scout report, detect from files on disk.
 	const scripts = readPackageScripts(workspace);
 	if (scripts) {
-		if (scripts.build) checks.push(exitCheck("build", "npm run build", "build"));
-		if (scripts.typecheck) checks.push(exitCheck("typecheck", "npm run typecheck", "typecheck"));
-		if (scripts.test) checks.push(exitCheck("test", "npm test", "test"));
-		if (scripts.lint) checks.push(exitCheck("lint", "npm run lint", "lint"));
+		const hasPnpm = existsSync(join(workspace, "pnpm-lock.yaml"));
+		const hasYarn = existsSync(join(workspace, "yarn.lock"));
+		const hasBun = existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock"));
+		const run = (script: string) =>
+			hasBun
+				? `bun run ${script}`
+				: hasPnpm
+					? `pnpm run ${script}`
+					: hasYarn
+						? `yarn ${script}`
+						: script === "test"
+							? "npm test"
+							: `npm run ${script}`;
+		if (scripts.build) checks.push(exitCheck("build", run("build"), "build"));
+		if (scripts.typecheck) checks.push(exitCheck("typecheck", run("typecheck"), "typecheck"));
+		if (scripts.test) checks.push(exitCheck("test", run("test"), "test"));
+		if (scripts.lint) checks.push(exitCheck("lint", run("lint"), "lint"));
 		return checks;
 	}
 	if (existsSync(join(workspace, "Cargo.toml"))) {
 		checks.push(exitCheck("build", "cargo build", "build"), exitCheck("test", "cargo test", "test"));
+	} else if (existsSync(join(workspace, "lakefile.lean")) || existsSync(join(workspace, "lakefile.toml"))) {
+		checks.push(exitCheck("build", "lake build", "build"));
+	} else if (existsSync(join(workspace, "build.zig"))) {
+		checks.push(exitCheck("build", "zig build", "build"), exitCheck("test", "zig build test", "test"));
 	} else if (existsSync(join(workspace, "pyproject.toml")) || existsSync(join(workspace, "pytest.ini"))) {
-		checks.push(exitCheck("test", "python3 -m pytest -q", "test"));
+		const cmd = existsSync(join(workspace, "uv.lock")) ? "uv run pytest -q" : "python3 -m pytest -q";
+		checks.push(exitCheck("test", cmd, "test"));
 	} else if (existsSync(join(workspace, "go.mod"))) {
 		checks.push(exitCheck("build", "go build ./...", "build"), exitCheck("test", "go test ./...", "test"));
 	} else if (existsSync(join(workspace, "Makefile"))) {

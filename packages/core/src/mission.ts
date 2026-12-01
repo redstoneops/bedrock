@@ -79,7 +79,7 @@ import { reflect, reflectSkill } from "./reflect.ts";
 import { discoverProjectSkills, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
-import { runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
+import { isBillingOrQuotaError, runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
 
 export type MissionLedger = LedgerSink & {
 	refineBrief(missionId: Id<"mission">, failing: Array<{ name: string; reason: string }>): RefineBrief;
@@ -698,6 +698,17 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			if (outcome.error) notice(outcome.error, "error");
 		}
 		if (controller?.cancelled) break;
+		const allFatalProviderError =
+			outcomes.length > 0 &&
+			outcomes.every(
+				(outcome) =>
+					outcome.error !== undefined &&
+					(isBillingOrQuotaError(outcome.error) || /invalid_api_key|unauthori[sz]ed|\b401\b/i.test(outcome.error)),
+			);
+		if (allFatalProviderError && options.pinnedModel && !options.relentless) {
+			notice("stopping mission: pinned model provider returned a fatal billing/auth error", "warning");
+			break;
+		}
 
 		// 5. Verify each candidate in its own tree, sequentially (suites share ports and caches).
 		phase("verify");

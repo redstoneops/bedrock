@@ -270,13 +270,30 @@ describe("TournamentSelection", () => {
 		expect(result.winner?.workerId).toBe(b.workerId);
 	});
 
-	it("uses the judge when available", async () => {
-		const ai = testAi([JSON.stringify({ winner: 1, rationale: "candidate 1 is the smaller correct change" })]);
-		const a = candidate("/tmp", { summary: "a" });
-		const b = candidate("/tmp", { summary: "b" });
-		const result = await new TournamentSelection(ai).select([a, b], gateWith("/tmp"));
+	it("uses the judge with real diffs and records consensus groups", async () => {
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		let judgePrompt = "";
+		faux.setResponses([
+			(ctx) => {
+				judgePrompt = JSON.stringify(ctx.messages);
+				return fauxAssistantMessage(JSON.stringify({ winner: 1, rationale: "candidate 1 is cleaner" }));
+			},
+		]);
+		const ai = new Ai({ config: defaultConfig(), models });
+		const a = candidate("/tmp", { summary: "a", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;" });
+		const b = candidate("/tmp", { summary: "b", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n + n;" });
+		const c = candidate("/tmp", { summary: "c", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;" });
+		const result = await new TournamentSelection(ai).select([a, b, c], gateWith("/tmp"));
 		expect(result.winner?.workerId).toBe(a.workerId);
-		expect(result.rationale).toContain("smaller");
+		expect(result.rootCauseGroup).toEqual([a.workerId, c.workerId]);
+		expect(judgePrompt).toContain("+return n * 2;");
+		expect(judgePrompt).toContain("consensus 2/3");
+
+		// Without a judge, consensus majority wins over a single divergent patch of equal diff size.
+		const deterministic = await new TournamentSelection().select([b, a, c], gateWith("/tmp"));
+		expect(deterministic.winner?.workerId).toBe(a.workerId);
 	});
 });
 

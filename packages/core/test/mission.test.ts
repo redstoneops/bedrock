@@ -371,7 +371,7 @@ describe("completion guarantees", () => {
 			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
 			artifacts: new ArtifactStore({ kind: "memory" }),
 			ledger: ledger as unknown as LedgerSink & never,
-			maxAttempts: 1,
+			maxAttempts: 4,
 			guardFinish: false,
 			pinnedModel: true,
 			onEvent: (e) => {
@@ -380,6 +380,7 @@ describe("completion guarantees", () => {
 		});
 		expect(anthropicCalls).toBe(0);
 		expect(result.finalState).toBe("failed");
+		expect(result.candidates).toHaveLength(0);
 		expect(errors.some((msg) => msg.includes("Insufficient Balance"))).toBe(true);
 		ledger.close();
 	});

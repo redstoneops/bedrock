@@ -10,10 +10,36 @@ export interface SelectionResult {
 	ranking: Id<"worker">[];
 }
 
+function normalizeDiffFingerprint(diff: string | undefined): string {
+	if (!diff) return "";
+	return diff
+		.split("\n")
+		.filter(
+			(line) => (line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---"),
+		)
+		.map((line) => line.trimEnd())
+		.join("\n");
+}
+
+function buildConsensusGroups(candidates: CandidateView[]): Map<Id<"worker">, Id<"worker">[]> {
+	const buckets = new Map<string, Id<"worker">[]>();
+	for (const candidate of candidates) {
+		const fp = normalizeDiffFingerprint(candidate.diff) || candidate.workerId;
+		const group = buckets.get(fp) ?? [];
+		group.push(candidate.workerId);
+		buckets.set(fp, group);
+	}
+	const byWorker = new Map<Id<"worker">, Id<"worker">[]>();
+	for (const group of buckets.values()) {
+		for (const id of group) byWorker.set(id, group);
+	}
+	return byWorker;
+}
+
 /**
- * Recursive Tournament Voting: compare candidates pairwise on compact summaries
- * and rank with a model judge, then break ties deterministically. Falls back to
- * the gate's own numbers when no judge is available, so selection never blocks.
+ * Recursive Tournament Voting: groups equivalent passing patches by consensus,
+ * compares candidates on real diffs + gate/rubric scores with a model judge,
+ * and breaks ties deterministically. Falls back cleanly when no judge exists.
  */
 export class TournamentSelection implements SelectionStrategy {
 	#ai?: Ai;
@@ -26,33 +52,49 @@ export class TournamentSelection implements SelectionStrategy {
 		const eligible = candidates.filter((candidate) => candidate.gate.passed && candidate.gate.integrity.clean);
 		if (eligible.length === 0) return { rationale: "no candidate passed the gate", ranking: [] };
 		if (eligible.length === 1)
-			return { winner: eligible[0], rationale: "the only candidate that passed", ranking: [eligible[0].workerId] };
+			return {
+				winner: eligible[0],
+				rationale: "the only candidate that passed",
+				rootCauseGroup: [eligible[0].workerId],
+				ranking: [eligible[0].workerId],
+			};
 
+		const groups = buildConsensusGroups(eligible);
 		const deterministic = [...eligible].sort((a, b) => {
 			const byGate = b.gate.passRatio - a.gate.passRatio;
 			if (byGate !== 0) return byGate;
 			const byRubric = (b.rubricScore ?? 0) - (a.rubricScore ?? 0);
 			if (byRubric !== 0) return byRubric;
+			const byConsensus = (groups.get(b.workerId)?.length ?? 1) - (groups.get(a.workerId)?.length ?? 1);
+			if (byConsensus !== 0) return byConsensus;
 			return a.diffStat.additions + a.diffStat.deletions - (b.diffStat.additions + b.diffStat.deletions);
 		});
 		if (!this.#ai) {
+			const winner = deterministic[0];
 			return {
-				winner: deterministic[0],
-				rationale: "ranked by gate pass ratio, then rubric score, then diff size",
+				winner,
+				rationale: "ranked by gate pass ratio, rubric score, patch consensus, then diff size",
+				rootCauseGroup: groups.get(winner.workerId),
 				ranking: deterministic.map((candidate) => candidate.workerId),
 			};
 		}
 
 		const summaries = eligible
-			.map(
-				(candidate, index) =>
-					`Candidate ${index + 1} (${candidate.workerId})\n${candidate.summary}\nDiffstat: +${candidate.diffStat.additions} -${candidate.diffStat.deletions}\nGate: ${candidate.gate.passRatio * 100}% checks passed`,
-			)
-			.join("\n\n");
-		const prompt = `Several candidates passed the gate for the same task.\n\n${summaries}\n\nWhich single candidate is most likely correct, smallest in blast radius, and easiest to review? Answer with JSON {"winner": <number>, "rationale": "..."} and no other text.`;
+			.map((candidate, index) => {
+				const consensus = groups.get(candidate.workerId)?.length ?? 1;
+				const rubric =
+					candidate.rubricScore !== undefined ? ` · rubric ${Math.round(candidate.rubricScore * 100)}%` : "";
+				const diffSnippet = candidate.diff
+					? `\nDiff:\n${candidate.diff.slice(0, 3_500)}${candidate.diff.length > 3_500 ? "\n… (truncated)" : ""}`
+					: "";
+				return `Candidate ${index + 1} (${candidate.workerId})\nSummary: ${candidate.summary}\nDiffstat: ${candidate.diffStat.files} files, +${candidate.diffStat.additions} -${candidate.diffStat.deletions} · consensus ${consensus}/${eligible.length}\nGate: ${Math.round(candidate.gate.passRatio * 100)}% (${candidate.gate.visible.length} visible, ${candidate.gate.holdout.length} holdout)${rubric}${diffSnippet}`;
+			})
+			.join("\n\n---\n\n");
+		const prompt = `Several candidates passed the gate for the same task.\n\n${summaries}\n\nCompare the actual diffs (not claims). Which single candidate is most likely correct, free of edge-case bugs or hacks, smallest in blast radius, and easiest to review? Answer with JSON {"winner": <number>, "rationale": "..."} and no other text.`;
 		try {
 			const answer = await this.#ai.call("judge", prompt, {
-				system: "You compare candidate solutions by evidence, not by confidence.",
+				system:
+					"You compare candidate solutions by actual code diffs and verification evidence, never by confidence.",
 			});
 			const parsed = JSON.parse(answer.text.slice(answer.text.indexOf("{"), answer.text.lastIndexOf("}") + 1)) as {
 				winner?: number;
@@ -63,15 +105,18 @@ export class TournamentSelection implements SelectionStrategy {
 			return {
 				winner,
 				rationale: parsed.rationale ?? "judge selected a candidate",
+				rootCauseGroup: groups.get(winner.workerId),
 				ranking: [
 					winner.workerId,
 					...eligible.filter((candidate) => candidate !== winner).map((candidate) => candidate.workerId),
 				],
 			};
 		} catch {
+			const winner = deterministic[0];
 			return {
-				winner: deterministic[0],
-				rationale: "judge unavailable; ranked by gate pass ratio, rubric score and diff size",
+				winner,
+				rationale: "judge unavailable; ranked by gate pass ratio, rubric score, consensus and diff size",
+				rootCauseGroup: groups.get(winner.workerId),
 				ranking: deterministic.map((candidate) => candidate.workerId),
 			};
 		}

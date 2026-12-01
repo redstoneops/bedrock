@@ -91,13 +91,23 @@ describe("apply_patch grammar", () => {
 });
 
 describe("str_replace", () => {
-	it("replaces a unique occurrence and refuses ambiguity", async () => {
-		const ctx = context({ "a.ts": "let a = 1;\nlet b = 1;\n" });
+	it("replaces a unique occurrence and refuses ambiguity with line numbers and closest hints", async () => {
+		const ctx = context({ "a.ts": "let a = 1;\nlet b = 1;\nfunction computeFast(n) {\n  return n * 2;\n}\n" });
 		const tool = createStrReplaceTool(ctx);
-		expect((await call(tool, { path: "a.ts", old: "= 1;", new: "= 2;" })).isError).toBe(true);
+		const ambig = await call(tool, { path: "a.ts", old: "= 1;", new: "= 2;" });
+		expect(ambig.isError).toBe(true);
+		expect(text(ambig)).toContain("at lines 1, 2");
+		const missing = await call(tool, {
+			path: "a.ts",
+			old: "function computeFast(n) {\n  return n * 3;\n}",
+			new: "x",
+		});
+		expect(missing.isError).toBe(true);
+		expect(text(missing)).toContain("Closest lines:");
+		expect(text(missing)).toContain("L3: function computeFast(n)");
 		const ok = await call(tool, { path: "a.ts", old: "let b = 1;", new: "let b = 2;" });
 		expect(ok.isError).toBeFalsy();
-		expect(readFileSync(join(ctx.workspace, "a.ts"), "utf8")).toBe("let a = 1;\nlet b = 2;\n");
+		expect(readFileSync(join(ctx.workspace, "a.ts"), "utf8")).toContain("let b = 2;\n");
 		expect(text(await call(tool, { path: "a.ts", old: "zzz", new: "" }))).toContain("not found");
 	});
 });

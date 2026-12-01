@@ -309,10 +309,18 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 			const old = normalize(params.old);
 			if (old.length === 0) return failure("old text is empty");
 			const first = before.indexOf(old);
-			if (first < 0)
-				return failure(`the text was not found in ${resolved.relative}; read the file and copy it exactly`);
-			if (before.indexOf(old, first + 1) >= 0)
-				return failure(`the text occurs more than once in ${resolved.relative}; include more context`);
+			if (first < 0) {
+				const hint = closestMatchHint(before, old);
+				return failure(
+					`the text was not found in ${resolved.relative}; read the file and copy it exactly${hint ? `\nClosest lines:\n${hint}` : ""}`,
+				);
+			}
+			if (before.indexOf(old, first + 1) >= 0) {
+				const lineNumbers = occurrenceLines(before, old);
+				return failure(
+					`the text occurs ${lineNumbers.length} times in ${resolved.relative} (at lines ${lineNumbers.slice(0, 8).join(", ")}); include more surrounding context`,
+				);
+			}
 			const after = before.slice(0, first) + normalize(params.new) + before.slice(first + old.length);
 			writeFileSync(resolved.absolute, after, "utf8");
 			const stat = diffStat(before, after);
@@ -327,4 +335,55 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 			};
 		},
 	};
+}
+
+function occurrenceLines(text: string, needle: string): number[] {
+	const lines: number[] = [];
+	let offset = 0;
+	let line = 1;
+	while (true) {
+		const found = text.indexOf(needle, offset);
+		if (found < 0) break;
+		for (let i = offset; i < found; i++) if (text.charCodeAt(i) === 10) line += 1;
+		lines.push(line);
+		offset = found + 1;
+	}
+	return lines;
+}
+
+function closestMatchHint(text: string, needle: string): string {
+	const targetLine = needle
+		.split("\n")
+		.map((line) => line.trim())
+		.find((line) => line.length > 0);
+	if (!targetLine) return "";
+	const tokens = targetLine
+		.split(/[^A-Za-z0-9_]+/)
+		.filter((token) => token.length >= 2)
+		.slice(0, 8);
+	const fileLines = text.split("\n");
+	let bestIndex = -1;
+	let bestScore = 0;
+	for (let i = 0; i < fileLines.length; i++) {
+		const trimmed = fileLines[i].trim();
+		if (!trimmed) continue;
+		if (trimmed === targetLine) {
+			bestIndex = i;
+			bestScore = 1000;
+			break;
+		}
+		let score = 0;
+		for (const token of tokens) if (trimmed.includes(token)) score += 1;
+		if (score > bestScore) {
+			bestScore = score;
+			bestIndex = i;
+		}
+	}
+	if (bestIndex < 0 || bestScore === 0) return "";
+	const start = Math.max(0, bestIndex - 1);
+	const end = Math.min(fileLines.length, bestIndex + 3);
+	return fileLines
+		.slice(start, end)
+		.map((line, idx) => `  L${start + idx + 1}: ${line}`)
+		.join("\n");
 }

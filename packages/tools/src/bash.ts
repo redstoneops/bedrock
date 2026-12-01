@@ -79,12 +79,15 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 				.join("\n");
 			const truncated = truncateOutput(combined, { maxLines: 400, maxBytes: 32_000 });
 			const artifact = truncated.truncated ? ctx.artifacts.put(combined) : undefined;
+			const digest = result.exitCode !== 0 && truncated.truncated ? extractErrorDigest(combined) : [];
+			const digestBlock =
+				digest.length > 0 ? `Key errors:\n${digest.map((line) => `  ${line}`).join("\n")}\n---\n` : "";
 			const header = `exit ${result.exitCode} · ${result.durationMs}ms${
 				result.sandboxDenied ? ` · sandbox denied (${result.denialSignal}); ask the human to widen the policy` : ""
 			}`;
 			const note = `${artifact ? `\nfull output: artifact ${artifact.id}` : ""}${networkNote}`;
 			return {
-				content: [{ type: "text", text: `${header}\n${truncated.text}${note}`.trimEnd() }],
+				content: [{ type: "text", text: `${header}\n${digestBlock}${truncated.text}${note}`.trimEnd() }],
 				details: toDetails({
 					exitCode: result.exitCode,
 					durationMs: result.durationMs,
@@ -96,6 +99,26 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 			};
 		},
 	};
+}
+
+const ERROR_LINE_PATTERN =
+	/\berror TS\d+|\berror\[E\d+\]|^\s*(?:FAIL|FAILED|ERROR)\b|AssertionError|TypeError|ReferenceError|SyntaxError|ValueError|RuntimeError|Traceback \(most recent|panicked at|^\s*(?:Expected|Received):|^[^\s:]+:\d+(?::\d+)?:\s*(?:error|fatal\s+error):|Segmentation fault|SIGSEGV/i;
+
+/** Pulls high-signal compiler, test, and runtime error lines from long failing command output. */
+export function extractErrorDigest(output: string, maxLines = 12): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of output.split("\n")) {
+		const trimmed = raw.trim();
+		if (!trimmed || trimmed.length < 4) continue;
+		if (!ERROR_LINE_PATTERN.test(trimmed)) continue;
+		const compact = trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed;
+		if (seen.has(compact)) continue;
+		seen.add(compact);
+		out.push(compact);
+		if (out.length >= maxLines) break;
+	}
+	return out;
 }
 
 /** DNS and connect failures that mean the sandbox blocked the network. */

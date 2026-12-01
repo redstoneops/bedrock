@@ -6,11 +6,13 @@ import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	createAskTool,
+	createBashTool,
 	createComputeTool,
 	createEditTool,
 	createOutlineTool,
 	createSaveSkillTool,
 	describeToolCall,
+	extractErrorDigest,
 	type ToolContext,
 } from "../src/index.ts";
 
@@ -137,5 +139,25 @@ describe("inline edit tag recovery and card labels", () => {
 		expect(seen).toEqual([{ q: "Start local API?", opts: ["Running on 8080", "Skip"] }]);
 		expect(res.terminate).toBeUndefined();
 		expect((res.content[0] as { text: string }).text).toContain("Started service on 8081");
+	});
+
+	it("surfaces key compiler/test errors at the top of truncated failing bash output", async () => {
+		const digest = extractErrorDigest(
+			"ok line\nsrc/math.ts:14:5: error TS2322: Type 'string' is not assignable to type 'number'\nAssertionError: expected 4 to be 5\n",
+		);
+		expect(digest).toHaveLength(2);
+		expect(digest[0]).toContain("error TS2322");
+		expect(digest[1]).toContain("AssertionError");
+
+		const { ctx } = workspace({});
+		const bash = createBashTool(ctx);
+		const res = await bash.execute("1", {
+			command:
+				"node -e \"for(let i=0;i<300;i++)console.log('noise '+i);console.error('src/a.ts:9:1: error TS2304: Cannot find name foo');for(let i=0;i<300;i++)console.log('tail '+i);process.exit(1)\"",
+		});
+		expect(res.isError).toBe(true);
+		const out = (res.content[0] as { text: string }).text;
+		expect(out).toContain("Key errors:");
+		expect(out).toContain("error TS2304: Cannot find name foo");
 	});
 });

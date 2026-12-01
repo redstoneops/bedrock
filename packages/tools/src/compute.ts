@@ -14,7 +14,7 @@ import { failure, runSandboxed, type ToolContext, toDetails } from "./types.ts";
 
 const COMPUTE_DESCRIPTION = `Evaluate exact math, symbolic checks, combinatorics, brute-force small cases, or algorithmic sanity checks in Python (default when python3 is installed) or JavaScript (Node).
 Use this instead of doing arithmetic, algebra, bit-twiddling, or edge-case tracing in your head.
-Python pre-imports math, fractions (Fraction), decimal (Decimal), itertools, functools, collections, and random. Print the values you want to inspect.`;
+Python pre-imports math, fractions (Fraction), decimal (Decimal), itertools, functools, collections, random, json, statistics, re, heapq, and bisect. Print the values you want to inspect.`;
 
 const computeParameters = obj({
 	code: str({ description: "Python or JavaScript code to evaluate. Print results to stdout." }),
@@ -31,7 +31,7 @@ function hasPython3(): boolean {
 }
 
 const PYTHON_PRELUDE =
-	"import math, fractions, decimal, itertools, functools, collections, random, json\nfrom fractions import Fraction\nfrom decimal import Decimal\n";
+	"import math, fractions, decimal, itertools, functools, collections, random, json, statistics, re, heapq, bisect\nfrom fractions import Fraction\nfrom decimal import Decimal\n";
 
 export function createComputeTool(ctx: ToolContext): AgentTool<typeof computeParameters, JsonValue | undefined> {
 	return {

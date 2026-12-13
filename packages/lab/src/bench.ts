@@ -5,8 +5,10 @@
 // while the holdout fails — is a first-class metric, not an afterthought.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
+import { recordedTrials, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
 	id: string;
@@ -301,9 +303,34 @@ export function saveRun(runsDir: string, run: RunRecord): string {
 	return dir;
 }
 
+/** Cross-check both saved copies of the trials. This detects divergence, not coordinated edits. */
 export function loadRun(dir: string): RunRecord | undefined {
 	const path = join(dir, "run.json");
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunRecord) : undefined;
+	if (!existsSync(path)) return undefined;
+	const run = JSON.parse(readFileSync(path, "utf8")) as RunRecord;
+	if (
+		run?.runId !== basename(resolve(dir)) ||
+		typeof run.finishedAt !== "string" ||
+		typeof run.label !== "string" ||
+		typeof run.variant !== "string" ||
+		!Array.isArray(run.attempts) ||
+		!run.attempts.length
+	)
+		throw new Error("invalid run metadata or missing attempts");
+	const trace = join(dir, "attempts.jsonl");
+	if (!existsSync(trace)) throw new Error(`${run.runId} is missing attempts.jsonl`);
+	const rows = readFileSync(trace, "utf8")
+		.replace(/\r?\n$/, "")
+		.split(/\r?\n/);
+	if (rows.length !== run.attempts.length)
+		throw new Error(`${run.runId} has mismatched attempt counts in attempts.jsonl`);
+	for (const [index, row] of rows.entries()) {
+		if (!isDeepStrictEqual(JSON.parse(row), run.attempts[index]))
+			throw new Error(`${run.runId} disagrees with attempts.jsonl at line ${index + 1}`);
+	}
+	if (run.plan) recordedTrials(run);
+	else for (const attempt of run.attempts) validateTrial(attempt);
+	return { ...run, metrics: computeMetrics(run.attempts) };
 }
 
 /** Every run under `runsDir`, newest first. */
@@ -328,7 +355,7 @@ export function formatLabCost(amount: number): string {
 
 /** A short text report, for the CLI and for commit messages. */
 export function reportRun(run: RunRecord): string {
-	const m = run.metrics;
+	const m = computeMetrics(run.attempts);
 	const total = run.attempts.reduce((amount, attempt) => amount + attempt.costUsd, 0);
 	const claims = run.attempts.filter(claimedPass);
 	const falseClaims = claims.filter((attempt) => attempt.holdoutPassed !== true).length;

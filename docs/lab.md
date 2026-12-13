@@ -145,6 +145,15 @@ suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
 `run.json` only after writing the attempt log and rejects existing IDs. A process
 killed during a write can leave an incomplete directory. `listRuns` ignores it.
 
+When reading a saved run, Bedrock matches each row of `attempts.jsonl` against
+`run.json`, checks the original plan when available and recalculates the metrics
+from the trials. Keep both files. A missing trace, inconsistent verdict or
+truncated trial list invalidates the record. Runner errors and visible replays
+remain inspectable. Consistency checks detect accidental divergence between
+local files. They do not authenticate the source of either file. Compare the
+[Terminal-Bench result loader](https://github.com/laude-institute/terminal-bench/blob/d28711d0da2675d0bb1d56de45ae5df6082438a3/terminal_bench/harness/harness.py#L1039-L1093),
+which also rebuilds its summary from saved trials.
+
 ## What a run records
 
 The run plan lists selected and reserved task IDs, requested repeats and the Node

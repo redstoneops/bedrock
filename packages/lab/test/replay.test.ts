@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "@bedrock/protocol";
@@ -79,7 +79,8 @@ describe("offline replay", () => {
 		expect(result.log[0]).toContain("Offline replay");
 		expect(await replayEvolution(plan, dir)).toEqual(result);
 		expect(readdirSync(dir)).toEqual(files);
-		expect(loadRunById(dir, "run_d").metrics.bestAtK).toBe(0);
+		expect(loadRunById(dir, "run_d").metrics.bestAtK).toBe(1);
+		expect(JSON.parse(readFileSync(join(dir, "run_d", "run.json"), "utf8")).metrics.bestAtK).toBe(0);
 	});
 
 	it("rejects a claimed solve on a failed reserved task", async () => {

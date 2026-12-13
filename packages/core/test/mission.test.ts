@@ -64,6 +64,17 @@ describe("scout", () => {
 		expect(report.services.find((service) => service.name === "git")?.reachable).toBe(true);
 	});
 
+	it("keeps command detection independent of optional toolchain probes", () => {
+		const root = worktreeRoot();
+		writeFileSync(join(root, "pyproject.toml"), "");
+		const none = scout({ workspace: root, probes: "none" });
+		const python = scout({ workspace: root, probes: "python" });
+		expect(none.services).toEqual([]);
+		expect(python.services.map((service) => service.name)).toEqual(["python3"]);
+		expect(none.commands).toEqual(python.commands);
+		expect(none.commands.test).toContain("pytest");
+	});
+
 	it("detects commands without a package.json", () => {
 		const root = repo({ "Cargo.toml": '[package]\nname = "x"\n', Makefile: "test:\n\ttrue\n" });
 		expect(detectCommands(root)).toMatchObject({ build: "cargo build", test: "cargo test" });
@@ -342,6 +353,7 @@ describe("completion guarantees", () => {
 		const notices: string[] = [];
 		const { ai } = aiWith([writeProgress(), finish("Partial result only.")]);
 		const task = mission(root);
+		let probed: string[] | undefined;
 		task.spec.goal = "Explore this problem. Write partial results to PROGRESS.md.";
 		const result = await run(root, ai, {
 			mission: task,
@@ -349,8 +361,10 @@ describe("completion guarantees", () => {
 			stateDir: join(root, ".bedrock"),
 			onEvent(event) {
 				if (event.type === "notice") notices.push(event.text);
+				if (event.type === "scout_report") probed = event.report.services.map((s) => s.name);
 			},
 		});
+		expect(probed).toEqual([]);
 		expect(notices.join(" ")).not.toMatch(/no JSON|--gate|drafting|not a git repository/i);
 		expect(result.turns).toBe(2);
 		expect(result.winner).toBeUndefined();

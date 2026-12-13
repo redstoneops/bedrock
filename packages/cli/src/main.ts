@@ -1161,7 +1161,7 @@ function permissionLabel(request: PermissionRequest): string {
 async function gateMode(cli: Cli, config: BedrockConfig, workspace: string): Promise<number> {
 	const runtime = createRuntime({ config, workspace, autonomous: true });
 	const mission = newMission(runtime, config, workspace, str(cli.values.goal) ?? "gate check", list(cli.values.gate));
-	const report = scout({ workspace, mission });
+	const report = scout({ workspace, mission, probes: "none" });
 	const gate = compileGate(mission, report, { userCommands: list(cli.values.gate) });
 	process.stdout.write(`Gate ${shortId(gate.id)}: ${gate.rationale}\n`);
 	for (const check of gate.checks) process.stdout.write(`- [${check.kind}] ${check.name}: ${check.command}\n`);

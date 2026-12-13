@@ -63,7 +63,7 @@ export function missionCommand(
 }
 
 function preview({ workspace, checks = [], strictGate }: MissionCommandOptions, goal: string): string[] {
-	const report = scout({ workspace });
+	const report = scout({ workspace, probes: "none" });
 	const detected = detectChecks(workspace, report);
 	const open = !strictGate && !checks.length && detected.every((check) => check.name === "install");
 	return [

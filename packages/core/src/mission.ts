@@ -245,7 +245,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 
 	// 1. Scout: cheap, deterministic, no model calls.
 	phase("scout");
-	const report = scout({ workspace: primary, mission });
+	const strict = Boolean(options.strictGate || options.delivery || options.validateAcceptance);
+	const mayDraft = options.draftGate ?? (strict && options.modelPlanning);
+	const autoKernel = options.kernel === undefined && Boolean(options.relentless || options.longHorizon);
+	const report = scout({ workspace: primary, mission, probes: mayDraft ? "all" : autoKernel ? "python" : "none" });
 	report.missionId = mission.id;
 	emit({ type: "scout_report", missionId: mission.id, report, at: report.createdAt });
 
@@ -283,11 +286,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	// 3. Gate: the definition of done, compiled before any solving.
 	phase("gate");
 	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands, extraChecks: hooks.checks });
-	const strict = Boolean(options.strictGate || options.delivery || options.validateAcceptance);
 	// An install command prepares dependencies. Alone it cannot verify work.
 	if (gate.checks.length === 1 && gate.checks[0].origin === "existing" && gate.checks[0].name === "install")
 		gate = { ...gate, checks: [], integrity: { ...gate.integrity, scriptInputs: undefined } };
-	if (gate.checks.length === 0 && (options.draftGate ?? (strict && options.modelPlanning))) {
+	if (gate.checks.length === 0 && mayDraft) {
 		notice("no project checks found; drafting acceptance checks from the goal");
 		const drafted = await draftAcceptanceChecks({
 			ai,

@@ -74,6 +74,8 @@ const CONTEXT_FILES = [
 export interface ScoutOptions {
 	workspace: string;
 	mission?: Mission;
+	/** Full diagnostics by default. The mission requests just the services it will use. */
+	probes?: "all" | "python" | "none";
 	/** Cap the walk for very large repositories. */
 	maxFiles?: number;
 }
@@ -191,7 +193,8 @@ export function detectCommands(workspace: string): ScoutReport["commands"] {
 }
 
 /** Probes the toolchain, once, so the gate does not discover a missing compiler mid-run. */
-function probeEnvironment(): ScoutReport["services"] {
+function probeEnvironment(selection: ScoutOptions["probes"]): ScoutReport["services"] {
+	if (selection === "none") return [];
 	const probes: Array<[string, string[]]> = [
 		["node", ["node", "--version"]],
 		["npm", ["npm", "--version"]],
@@ -205,14 +208,16 @@ function probeEnvironment(): ScoutReport["services"] {
 		["lean", ["lean", "--version"]],
 		["z3", ["z3", "--version"]],
 	];
-	return probes.map(([name, command]) => {
-		const result = spawnSync(command[0], command.slice(1), { encoding: "utf8", timeout: 2_500 });
-		return {
-			name,
-			reachable: result.status === 0,
-			detail: result.status === 0 ? (result.stdout.split("\n")[0] ?? "").trim() : "not found",
-		};
-	});
+	return probes
+		.filter(([name]) => selection !== "python" || name === "python3")
+		.map(([name, command]) => {
+			const result = spawnSync(command[0], command.slice(1), { encoding: "utf8", timeout: 2_500 });
+			return {
+				name,
+				reachable: result.status === 0,
+				detail: result.status === 0 ? (result.stdout.split("\n")[0] ?? "").trim() : "not found",
+			};
+		});
 }
 
 function buildSystem(workspace: string): string | undefined {
@@ -265,7 +270,7 @@ export function scout(options: ScoutOptions): ScoutReport {
 		commands,
 		contextFiles,
 		notes,
-		services: probeEnvironment(),
+		services: probeEnvironment(options.probes),
 	};
 }
 

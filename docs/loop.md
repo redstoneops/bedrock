@@ -152,3 +152,12 @@ A partial observation never authorizes publication, a review response or a passi
 
 The CLI prints the first six unfinished paths and exits unsuccessfully. Use
 `--json` for the full `partial.files` list. In a terminal, open `/proof` for all paths.
+
+### Toolchain discovery
+
+`bedrock scout` still checks the full toolchain. Regular missions, previews and
+standalone verifiers can detect project commands from files without launching
+unrelated services. A mission that may draft checks still requests full diagnostics.
+Automatic kernel selection checks Python when it needs to decide whether to use it.
+The `scout_report.services` array lists only the tools that were actually probed.
+A missing entry gives no information about installation or availability.

@@ -1,6 +1,7 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { appendHistory, loadHistory } from "../src/history.ts";
 
@@ -24,7 +25,8 @@ it("compacts by physical record count including malformed lines and consecutive 
 	appendHistory("Fresh", path);
 	expect(loadHistory(path)).toEqual([...lines.slice(-999).map((row) => JSON.parse(row)), "Fresh"]);
 	expect(readFileSync(path, "utf8").trimEnd().split("\n")).toHaveLength(1000);
-	expect(readdirSync(root)).toEqual(["history.jsonl"]);
+	expect(readdirSync(root).sort()).toEqual(["history.jsonl", "history.jsonl.lock"]);
+	expect(readFileSync(`${path}.lock`, "utf8")).not.toContain("Fresh");
 	if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
 });
 
@@ -39,4 +41,52 @@ it("leaves unreadable and oversized input alone", () => {
 	expect(readdirSync(root)).toEqual([]);
 	expect(loadHistory(root)).toEqual([]);
 	expect(() => appendHistory("example", root)).not.toThrow();
+	expect(existsSync(`${root}.lock`)).toBe(false);
+});
+
+it("retains every concurrent terminal's prompt when the history needs compaction", async () => {
+	writeFileSync(
+		path,
+		Array.from({ length: 2010 }, (_, i) => JSON.stringify(`Prompt ${i} ${"z".repeat(512)}`)).join("\n") + "\n",
+	);
+	const module = new URL("../src/history.ts", import.meta.url).href;
+	const workerSource = `
+ import { parentPort, workerData } from "node:worker_threads";
+ const { appendHistory } = await import(workerData.module);
+ parentPort.once("message",()=>appendHistory(workerData.prompt,workerData.path));
+ parentPort.postMessage("ready");
+ `;
+	const prompts = ["one", "two", "three", "four"];
+	const clients = prompts.map(
+		(prompt) =>
+			new Worker(new URL(`data:text/javascript,${encodeURIComponent(workerSource)}`), {
+				execArgv: ["--conditions=bedrock-source", "--disable-warning=ExperimentalWarning"],
+				workerData: { module, path, prompt },
+			}),
+	);
+	try {
+		await Promise.all(
+			clients.map(
+				(client) =>
+					new Promise<void>((ready, reject) => {
+						client.once("message", () => ready());
+						client.once("error", reject);
+					}),
+			),
+		);
+		const done = Promise.all(
+			clients.map(
+				(client) =>
+					new Promise<number>((exit, reject) => {
+						client.once("exit", exit);
+						client.once("error", reject);
+					}),
+			),
+		);
+		for (const client of clients) client.postMessage("append");
+		expect(await done).toEqual([0, 0, 0, 0]);
+		expect(loadHistory(path).slice(-4).sort()).toEqual([...prompts].sort());
+	} finally {
+		await Promise.all(clients.map((client) => client.terminate()));
+	}
 });

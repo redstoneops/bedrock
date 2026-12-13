@@ -241,3 +241,9 @@ with at most 1,000 recent prompts, including the new one. Replacement uses a
 private file in the same folder. The format stays compatible with previous
 versions. The separate append and retention limits were informed by
 [Codex message history](https://github.com/openai/codex/blob/9596d6e/codex-rs/message-history/src/lib.rs).
+
+Multiple terminals take turns writing under a short-lived
+[SQLite writer reservation](https://sqlite.org/lang_transaction.html).
+The empty `history.jsonl.lock` sidecar contains no prompts and can remain after
+exit. An interrupted process releases its reservation automatically. A session
+can skip saving a prompt if another writer blocks for more than 250 ms.

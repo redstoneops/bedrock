@@ -1,8 +1,9 @@
 // Shared JSONL prompt history. The editor receives the most recent 1,000 distinct
 // consecutive entries. A torn final row never consumes the next submission.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { defaultAuthPath } from "@bedrock/ai";
 
 const LIMIT = 1000;
@@ -12,10 +13,15 @@ export function historyPath(): string {
 	return join(dirname(defaultAuthPath()), "history.jsonl");
 }
 
+function historyFile(path: string): boolean {
+	const entry = lstatSync(path, { throwIfNoEntry: false });
+	return !entry || entry.isFile();
+}
+
 function readJournal(path: string) {
 	let raw = "";
 	try {
-		raw = readFileSync(path, "utf8");
+		if (historyFile(path)) raw = readFileSync(path, "utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
@@ -63,14 +69,24 @@ export function appendHistory(text: string, path = historyPath()): void {
 	const value = text.trim();
 	if (!value || value.length > MAX_PROMPT) return;
 	try {
+		if (!historyFile(path)) return;
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		const { entries, rows, missingBreak } = readJournal(path);
-		const duplicate = entries.at(-1) === value;
-		if (rows >= LIMIT * 2) {
-			if (!duplicate) entries.push(value);
-			replaceJournal(path, entries.slice(-LIMIT));
-		} else if (!duplicate) {
-			appendFileSync(path, `${missingBreak ? "\n" : ""}${JSON.stringify(value)}\n`, { mode: 0o600 });
+		// Hold a cross-process writer lock over read / deduplication / rename. The
+		// sidecar never stores prompts and survives journal replacement. SQLite
+		// releases the reservation if the process exits halfway through a write.
+		const lock = new DatabaseSync(`${path}.lock`, { timeout: 250 });
+		try {
+			lock.exec("BEGIN IMMEDIATE");
+			const { entries, rows, missingBreak } = readJournal(path);
+			const duplicate = entries.at(-1) === value;
+			if (rows >= LIMIT * 2) {
+				if (!duplicate) entries.push(value);
+				replaceJournal(path, entries.slice(-LIMIT));
+			} else if (!duplicate) {
+				appendFileSync(path, `${missingBreak ? "\n" : ""}${JSON.stringify(value)}\n`, { mode: 0o600 });
+			}
+		} finally {
+			lock.close();
 		}
 	} catch {
 		// History is a convenience. An unwritable home must not break a session.

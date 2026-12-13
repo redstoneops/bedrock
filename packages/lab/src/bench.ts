@@ -273,13 +273,31 @@ export function listRuns(runsDir: string): RunRecord[] {
 		.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
 }
 
+const usd = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	maximumFractionDigits: 6,
+});
+
+export function formatLabCost(amount: number): string {
+	if (!Number.isFinite(amount) || amount < 0) return "n/a";
+	return amount > 0 && amount < 0.000001 ? "<$0.000001" : usd.format(amount);
+}
+
 /** A short text report, for the CLI and for commit messages. */
 export function reportRun(run: RunRecord): string {
 	const m = run.metrics;
+	const total = run.attempts.reduce((amount, attempt) => amount + attempt.costUsd, 0);
+	const claims = run.attempts.filter(claimedPass);
+	const falseClaims = claims.filter((attempt) => attempt.holdoutPassed !== true).length;
+	const rate = claims.length
+		? `${(m.falseCompletionRate * 100).toFixed(1)}% (${falseClaims}/${claims.length})`
+		: "n/a (0 claims)";
+	const elapsed = m.wallClockMs < 1000 ? `${m.wallClockMs}ms` : `${(m.wallClockMs / 1000).toFixed(1)}s`;
 	const lines = [
 		`${run.label} (${run.variant}) — ${m.solved}/${m.tasks} solved`,
-		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${(m.falseCompletionRate * 100).toFixed(1)}%`,
-		`cost/solved ${m.costPerSolved === undefined ? "n/a" : `$${m.costPerSolved.toFixed(2)}`} · ${(m.wallClockMs / 1000).toFixed(0)}s · ${m.tokens} tokens`,
+		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${rate}`,
+		`cost/solved ${m.costPerSolved === undefined ? "n/a" : formatLabCost(m.costPerSolved)} · total ${formatLabCost(total)} · ${elapsed} · ${m.tokens} tokens`,
 	];
 	const replays = run.attempts.filter((attempt) => attempt.evaluation?.kind === "visible-replay");
 	if (replays.length) lines.push(`visible replays: ${replays.length} (no independent verdict)`);

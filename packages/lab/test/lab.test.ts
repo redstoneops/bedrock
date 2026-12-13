@@ -9,6 +9,7 @@ import {
 	type BenchTask,
 	computeMetrics,
 	evolve,
+	formatLabCost,
 	listRuns,
 	paretoFront,
 	reportRun,
@@ -143,6 +144,31 @@ describe("runSuite", () => {
 		expect(caps).toEqual([original, original, original, original]);
 		expect(run.config.loop.workerTurnCap).toBe(original);
 		expect(run.attempts.map((item) => item.taskId)).toEqual(["a", "a", "b", "b"]);
+	});
+
+	it("retains sub-cent estimates, elapsed milliseconds and the false-completion denominator", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => ({ ...attempt(task.id, "passed", task.id === "a", 0.002), wallClockMs: 65 }),
+		});
+		const report = reportRun(run);
+		expect(report).toContain("cost/solved $0.004 · total $0.004 · 130ms");
+		expect(report).toContain("false completion 50.0% (1/2)");
+		expect(formatLabCost(0)).toBe("$0.00");
+		expect(formatLabCost(0.000004)).toBe("$0.000004");
+		expect(formatLabCost(3e-7)).toBe("<$0.000001");
+		expect(formatLabCost(NaN)).toBe("n/a");
+	});
+
+	it("shows spend even when no attempt can claim a solve", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "failed", false, 0.001),
+		});
+		expect(reportRun(run)).toContain("cost/solved n/a · total $0.002");
+		expect(reportRun(run)).toContain("false completion n/a (0 claims)");
 	});
 
 	it("filters by tag", async () => {

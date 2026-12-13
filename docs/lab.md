@@ -97,7 +97,10 @@ its final exit status still determines the result.
 solved task, elapsed time, and tokens. The false-completion rate divides false completions by
 attempts reporting `passed` with an independent evaluation. A visible replay has no
 independent verdict and is excluded from that fraction. The rate is zero if there were no
-claims to assess.
+claims to assess. The report displays `n/a (0 claims)` in this case. It shows total
+estimated cost even when nothing passed. Dollar estimates use up to six decimal
+places, with a `<$0.000001` label for smaller positive amounts. Actual billing may
+differ from model metadata.
 
 The CLI exits zero when every selected task has at least one solve and no attempt
 falsely claimed success. It exits 1 for incomplete scores or false completions, and 2

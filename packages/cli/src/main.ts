@@ -18,6 +18,7 @@ import { recoverSessions } from "@bedrock/daemon";
 import { compileGate, describeResult, runGate } from "@bedrock/gate";
 import {
 	createMissionRunner,
+	formatLabCost,
 	listRuns,
 	loadSuite,
 	loadTerminalBenchTasks,
@@ -1346,7 +1347,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 			const verdict = (evaluation?.passed ?? attempt.holdoutPassed) ? "pass" : "FAIL";
 			const result = attempt.error === undefined ? `${kind} ${verdict}` : `runner error: ${attempt.error}`;
 			process.stdout.write(
-				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} ${result}  $${attempt.costUsd.toFixed(3)}\n`,
+				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} ${result}  ${formatLabCost(attempt.costUsd)}\n`,
 			);
 		},
 	});

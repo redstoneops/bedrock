@@ -35,6 +35,12 @@ export function describeToolCall(name: string, args: unknown): string {
 			const offset = typeof record.offset === "number" ? ` @${record.offset}` : "";
 			return clip(`read ${str(record.path) ?? "?"}${offset}`);
 		}
+		case "code": {
+			const count = Array.isArray(record.edits) ? record.edits.length : 0;
+			const action = typeof record.content === "string" ? "create" : "edit";
+			const changes = count ? ` · ${count} change${count === 1 ? "" : "s"}` : "";
+			return clip(`${record.dryRun === true ? "preview " : ""}${action} ${str(record.path) ?? "?"}${changes}`);
+		}
 		case "write":
 			return clip(`write ${str(record.path) ?? "?"}`);
 		case "edit": {
@@ -48,7 +54,7 @@ export function describeToolCall(name: string, args: unknown): string {
 				`apply_patch ${patchPathsFromApplyPatch(str(record.patch) ?? str(record.input) ?? "").join(", ") || "?"}`,
 			);
 		case "bash":
-			return clip(`$ ${str(record.command) ?? "?"}`);
+			return clip(`$ ${str(record.command) ?? "?"}${str(record.cwd) ? ` in ${record.cwd}` : ""}`);
 		case "web_search":
 			return clip(`web search ${str(record.query) ?? "?"}`);
 		case "web_fetch":

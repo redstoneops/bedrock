@@ -40,16 +40,22 @@ export function createReadTool(ctx: ToolContext): AgentTool<typeof readParameter
 			_toolCallId,
 			params: AgentToolParams<typeof readParameters>,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
-			const file = readTextFile(ctx.workspace, params.path, ctx.maxReadChars ?? 400_000);
+			// Compute the tag and line window before applying the model's output limit.
+			const file = readTextFile(ctx.workspace, params.path, Number.POSITIVE_INFINITY);
 			if (!file.ok) return failure(file.error);
 			const rendered = renderTaggedFile(file.relative, file.content, { offset: params.offset, limit: params.limit });
+			const limit = rendered.text.indexOf("\n") + 1 + (ctx.maxReadChars ?? 400_000);
+			const clipped = rendered.text.length > limit;
+			const output = clipped
+				? `${rendered.text.slice(0, limit)}\n... (output clipped, read with offset) ...`
+				: rendered.text;
 			return {
-				content: [{ type: "text", text: rendered.text }],
+				content: [{ type: "text", text: output }],
 				details: toDetails({
 					path: file.relative,
 					tag: rendered.tag,
 					lines: rendered.totalLines,
-					truncated: rendered.truncated,
+					truncated: rendered.truncated || clipped,
 				}),
 			};
 		},

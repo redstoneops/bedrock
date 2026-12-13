@@ -2,6 +2,9 @@
 
 import type { Gate, Mission, RefineBrief } from "@bedrock/protocol";
 
+export const CODE_GUIDANCE =
+	"Prefer the code tool to create a source file or apply exact replacements to one file. For changes, read the file first and provide its tag. Use dryRun for a preview when useful. Give code and bash a short public reason in the user’s language describing the intended change or check. After editing, run the relevant checks.";
+
 /** Renders the gate the way a worker should see it: visible checks only. */
 export function gateText(gate: Gate): string {
 	const visible = gate.checks.filter((check) => check.visibility === "visible");

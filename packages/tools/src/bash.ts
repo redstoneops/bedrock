@@ -16,6 +16,11 @@ Rules that matter:
 - Tests and builds can take minutes; raise timeoutMs when needed (max 10 minutes).`;
 
 const bashParameters = obj({
+	reason: opt(
+		str({
+			description: "Short public purpose of the command in the user's language, e.g. Check the parser regression.",
+		}),
+	),
 	command: str({ description: "The command line to run with bash -lc." }),
 	timeoutMs: opt(
 		int({ description: "Timeout in milliseconds (default 120000, max 600000).", minimum: 1000, maximum: 600_000 }),

@@ -13,6 +13,15 @@ describe("describeToolCall", () => {
 		expect(describeToolCall("mystery", null)).toBe("mystery");
 	});
 
+	it("labels a preview, creation and edit count without exposing code", () => {
+		expect(describeToolCall("code", { path: "sum.ts", content: "const value=0" })).toBe("create sum.ts");
+		expect(describeToolCall("code", { path: "sum.ts", dryRun: true, edits: [{ old: "a", new: "b" }] })).toBe(
+			"preview edit sum.ts · 1 change",
+		);
+		expect(describeToolCall("code", { path: "sum.ts", edits: [{}, {}] })).toBe("edit sum.ts · 2 changes");
+		expect(describeToolCall("bash", { command: "npm test", cwd: "lib" })).toBe("$ npm test in lib");
+	});
+
 	it("clips long labels and survives hostile arguments", () => {
 		expect(describeToolCall("bash", { command: "x".repeat(500) }).length).toBeLessThanOrEqual(120);
 		expect(describeToolCall("read", { path: 42 })).toBe("read ?");

@@ -31,7 +31,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AdvisorVerdict } from "./advisor.ts";
 import { compactContext, compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
-import { gateText } from "./prompts.ts";
+import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
 
@@ -166,6 +166,7 @@ export function workerSystemPrompt(options: {
 		"## Working rules",
 		"- Orient first: inspect directory structure, use `outline` on large files before reading whole modules, find the tests, and reproduce the failure before changing anything.",
 		"- Leave commits, branch changes, pushes and pull requests to the harness. Keep the candidate in your working tree.",
+		CODE_GUIDANCE,
 		"- Read before you edit. The read tool returns tagged lines; your edit patch must carry the tag it saw. A stale tag is rejected: re-read and retry.",
 		"- Never guess math, bit-twiddling, recurrences, bigints, probabilities, or tricky edge cases in prose: verify them with `compute` (or the persistent `python` kernel when available) and compare brute-force vs optimized implementations on small/random cases.",
 		"- Before calling `finish`, adversarially test your own change against boundary inputs (empty, zero, negative, overflow, non-ASCII, error paths) — never rely on only happy-path smoke tests.",
@@ -546,7 +547,10 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			stats.repeatedActionRatio = stats.toolCalls >= 8 ? stuck.recentRepeatRatio() : stats.repeatedActionRatio;
 			if (event.isError) stats.failedToolCalls += 1;
 			// Progress is anything that changes or measures the tree, not only ledger facts.
-			else if (["edit", "write", "str_replace", "apply_patch", "checks"].includes(event.toolName)) {
+			else if (
+				["code", "edit", "write", "str_replace", "apply_patch", "checks"].includes(event.toolName) &&
+				!(event.toolName === "code" && (callArgs as { dryRun?: boolean } | undefined)?.dryRun)
+			) {
 				lastFactTurn = stats.turns;
 				if (event.toolName !== "checks") edits += 1;
 			}

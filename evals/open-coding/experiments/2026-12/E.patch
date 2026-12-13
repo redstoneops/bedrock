@@ -1,0 +1,29 @@
+diff --git a/packages/core/src/worker.ts b/packages/core/src/worker.ts
+index d116e35..484049f 100644
+--- a/packages/core/src/worker.ts
++++ b/packages/core/src/worker.ts
+@@ -163,0 +164,15 @@ export function workerSystemPrompt(options: {
++	if (open && !options.relentless) {
++		return [
++			"You are Bedrock. Work directly on the user's request. Use their language for updates, tool reasons and the final answer. Keep updates brief and useful.",
++			"When a file is named, read it directly before listing the workspace. Inspect relevant code and instructions. Project skills have already been discovered. Read applicable skills listed in the brief. Skip internal run metadata unless asked.",
++			"Preserve existing behavior, input and output shape, and local style outside the requested change. Make the smallest complete fix. Avoid unrelated files, setup, dependencies and speculative features. Leave Git delivery to the harness.",
++			CODE_GUIDANCE,
++			"For ordinary fixes, go from reproduction to a focused patch and representative tests. Run the actual check directly with bash, without pipes or trailing commands. Use a short timeout for first runs of new tests to catch hangs. Inspect failures, fix their cause, and rerun it after your last edit.",
++			"For complex work, keep milestones and record discoveries for future attempts. Measure hard cases with compute. Research and cite sources when needed. If blocked, try a different approach and preserve checked partial results. Ask only for essential missing input.",
++			"Do not weaken existing tests, read private evaluations, hardcode examples or treat an experiment as proof. Check boundary cases beyond the examples. Resolve ambiguity by preserving the current contract and state your assumptions.",
++			"No independent checks are configured. Once the deliverables are ready, answer in text with changes, actual command outcomes and limitations. Only report checks you ran and observed. Leave unverified claims explicit.",
++			`## Workspace\n${options.workspace}`,
++			gateText(gate),
++			...(options.notes ?? []),
++		].filter(Boolean).join("\n");
++	}
+@@ -577,0 +593,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
++			// A turn may contain several tools. Reserve room for the answer without adding a turn.
++			const remaining = spec.turnCap - stats.turns;
++			if (openTask && spec.turnCap >= 4 && (remaining === 5 || remaining === 1) && !agent.hasQueuedMessages()) {
++				const message = remaining === 1
++					? "Last model turn. Give the user an accurate final response now. Report partial work, failed or missing checks and remaining risks. Do not claim completion without evidence."
++					: "Five model turns remain, including the final answer. Prioritize missing deliverables and direct checks of the latest changes. Avoid unrelated exploration.";
++				agent.steer({ role: "user", content: `[Bedrock] ${message}`, timestamp: Date.now() });
++			}

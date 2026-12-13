@@ -294,6 +294,23 @@ describe("Sandbox.runAsync", () => {
 		expect(outcome.stdout).toContain("TOKEN=***");
 	});
 
+	it("reports upstream failures through shell pipes and leaves non-Bash shells alone", async () => {
+		const options = { workspace: process.cwd(), preset: "yolo" as const, autonomous: true };
+		const sandbox = new Sandbox(options);
+		const command = "(printf OK; exit 7) | cat";
+		for (const result of [sandbox.run(command), await sandbox.runAsync(command)]) {
+			expect(result.stdout).toBe("OK");
+			expect(result.exitCode).toBe(7);
+		}
+		expect(sandbox.wrap(command, "/bin/sh").args).toEqual(["-lc", command]);
+		expect(sandbox.run("printf OK | cat").exitCode).toBe(0);
+		const protectedShell = new Sandbox({ ...options, preset: "standard" });
+		const container = new Sandbox({ ...options, preset: "standard", containerImage: "local-image" });
+		for (const wrapped of [protectedShell.wrap(command), container.wrap(command)]) {
+			expect(wrapped.args.slice(-4)).toEqual(["-o", "pipefail", "-lc", command]);
+		}
+	});
+
 	it("kills on abort and on timeout", async () => {
 		const sandbox = new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true });
 		const controller = new AbortController();

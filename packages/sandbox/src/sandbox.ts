@@ -14,6 +14,7 @@ import {
 	type NetworkAccess,
 	type SandboxPolicy,
 	seatbeltAvailable,
+	shellArgs,
 	workspacePolicy,
 	wrapWithSeatbelt,
 } from "./seatbelt.ts";
@@ -163,8 +164,7 @@ export class Sandbox {
 						env: { TERM: "dumb", CI: "1" },
 					}),
 					shell,
-					"-lc",
-					command,
+					...shellArgs(shell, command),
 				],
 				explanation: `container ${this.config.containerImage}, network ${this.config.network ?? "none"}`,
 				policy: this.policy,
@@ -185,7 +185,7 @@ export class Sandbox {
 		return {
 			backend: "none",
 			file: shell,
-			args: ["-lc", command],
+			args: shellArgs(shell, command),
 			explanation:
 				this.config.preset === "yolo"
 					? "no OS sandbox (yolo / --no-sandbox)"

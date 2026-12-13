@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `live-panel.ts` | Current status, task, cost and verification details |
 | `progress.ts` | current action, check feedback and the live `/progress` panel |
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
 | `virtual-terminal.ts` | an in-memory `Terminal` that replays pi-tui output into a screen buffer, for tests |
@@ -20,7 +21,9 @@ to enable protection for this project. See [Integrity and security](security.md)
 
 Type `/` to see suggestions, or press Ctrl+P and search by name or description. Arrow keys
 move, Enter selects, Ctrl+U clears a search and Esc closes it. Search accepts multiple
-terms. Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
+terms. When you select a command such as `/goal` or `/btw`, the picker keeps the full
+text of any large paste in your draft. Press Enter again to send it.
+Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
 
 - **Cloud account**. Open `/login`, choose a provider and follow the browser or hidden API key
   prompt. Pick a model after login. Esc leaves the account connected without changing the model.
@@ -65,7 +68,10 @@ the result and exits with code 1 for these responses. Only a verified pass retur
 ## Layout
 
 Mission Control keeps the main transcript at full width. The activity row stays directly below the
-header while the mission runs. Side Chat opens a second pane on demand.
+header while the mission runs. Side Chat opens a second pane on demand. Press Ctrl+O to
+switch between the main prompt and Side Chat. Each keeps its own unsent text, cursor
+position and undo history. Page Up and Page Down scroll the focused transcript.
+End returns that pane to its latest message. Esc in Side Chat returns to the main prompt.
 
 ```
 ◆ Bedrock · execute · <goal>                                    ◆ auto · ▰▱▱▱▱▱ $0.42/$20.00
@@ -97,7 +103,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
 | Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
 | `/relentless` | toggle autonomous never-give-up mode |
-| PgUp / PgDn / End | scroll the transcript back; End (or sending anything) follows the live end again |
+| PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
@@ -127,14 +133,18 @@ for the ledger or Ctrl+B for strategy and gate details.
 
 Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in
 `~/.bedrock/history.jsonl` (`packages/cli/src/history.ts`, last 1000, owner-only); ↑/↓ recall them. Answers to
-questions and secrets are never recorded.
+questions and secrets stay out of prompt history. If a worker asks a question while you
+are typing, a separate field opens. Answer or press Esc to return to your draft at the
+same cursor position. Pending pastes stay in that draft.
 
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
 Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
 status, time, exit code when available and a short explanation when the model provides one.
 Running commands show up to four recent lines. A completed shell call shows the end of its
 recorded output. Edits highlight added and removed lines. A `preview` label marks a dry run.
-For multiple workers, a colored `w1` or `w2` badge identifies each call.
+For multiple workers, a colored `w1` or `w2` badge identifies each call. Each worker
+continues its own response even when a command or another worker adds a message.
+After `/clear`, new text appears without restoring the cleared transcript.
 
 With `--no-tui`, logs show the purpose of a command when provided, its exit status and a short
 preview of the output or changed lines.
@@ -166,7 +176,12 @@ section and determine whether a mission can pass.
 
 For missions with checks, the area above the transcript lists milestones and the approaches tried.
 The footer shows ledger counts, the access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and key hints.
-Command panels scroll with arrows or Page Up/Down and close with Esc. Menus do not require a search
+In a command panel, arrows move one row and Page Up/Down moves by the visible page, even with
+Side Chat open. Home and End jump to the first and last page. Esc closes the panel.
+Keep `/tasks`, `/cost`, `/status` or `/checks` open to follow changes while the agent works.
+Long descriptions wrap inside panels. Resizing a terminal reflows expanded tool
+calls from the stored previews. The page counter counts display rows.
+Menus do not require a search
 query: arrows and Enter suffice. A Quick chat starts a fresh model conversation when its selected
 model changes. Changes to skills or sandbox policy keep the same conversation.
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "@bedrock/protocol";
@@ -9,6 +9,7 @@ import {
 	type BenchTask,
 	computeMetrics,
 	evolve,
+	formatLabCost,
 	listRuns,
 	paretoFront,
 	reportRun,
@@ -90,6 +91,86 @@ describe("runSuite", () => {
 		expect(reportRun(run)).toContain("1/2 solved");
 	});
 
+	it("does not let a progress callback change scores or create phantom attempts", async () => {
+		let callbacks = 0;
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "passed", true),
+			onAttempt: async (progress) => {
+				callbacks++;
+				progress.holdoutPassed = false;
+				if (callbacks === 1) throw new Error("progress sink offline");
+			},
+		});
+		expect(callbacks).toBe(2);
+		expect(run.attempts).toHaveLength(2);
+		expect(run.metrics.solved).toBe(2);
+		expect(run.observerErrors).toEqual(["a #1: progress sink offline"]);
+		expect(reportRun(run)).toContain("reporting errors: 1");
+	});
+
+	it("rejects mismatched task identities and inconsistent runner outputs", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) =>
+				task.id === "a"
+					? attempt("b", "passed", true)
+					: { ...attempt("b", "passed", true), error: "worker stopped unexpectedly" },
+		});
+		expect(run.attempts.map((item) => item.taskId)).toEqual(["a", "b"]);
+		expect(run.metrics.solved).toBe(0);
+		expect(run.metrics.tasks).toBe(2);
+		expect(reportRun(run)).toContain("runner errors: 2");
+	});
+
+	it("keeps the suite configuration and task stable across repeats", async () => {
+		const config = defaultConfig();
+		const original = config.loop.workerTurnCap;
+		const caps: number[] = [];
+		const run = await runSuite({
+			suite,
+			config,
+			attempts: 2,
+			runner: async (task, current) => {
+				caps.push(current.loop.workerTurnCap);
+				current.loop.workerTurnCap = 0;
+				const id = task.id;
+				task.id = "other";
+				return attempt(id, "passed", true);
+			},
+		});
+		expect(caps).toEqual([original, original, original, original]);
+		expect(run.config.loop.workerTurnCap).toBe(original);
+		expect(run.attempts.map((item) => item.taskId)).toEqual(["a", "a", "b", "b"]);
+	});
+
+	it("retains sub-cent estimates, elapsed milliseconds and the false-completion denominator", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => ({ ...attempt(task.id, "passed", task.id === "a", 0.002), wallClockMs: 65 }),
+		});
+		const report = reportRun(run);
+		expect(report).toContain("cost/solved $0.004 · total $0.004 · 130ms");
+		expect(report).toContain("false completion 50.0% (1/2)");
+		expect(formatLabCost(0)).toBe("$0.00");
+		expect(formatLabCost(0.000004)).toBe("$0.000004");
+		expect(formatLabCost(3e-7)).toBe("<$0.000001");
+		expect(formatLabCost(NaN)).toBe("n/a");
+	});
+
+	it("shows spend even when no attempt can claim a solve", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "failed", false, 0.001),
+		});
+		expect(reportRun(run)).toContain("cost/solved n/a · total $0.002");
+		expect(reportRun(run)).toContain("false completion n/a (0 claims)");
+	});
+
 	it("filters by tag", async () => {
 		const run = await runSuite({
 			suite,
@@ -98,6 +179,39 @@ describe("runSuite", () => {
 			runner: async (task) => attempt(task.id, "passed", true),
 		});
 		expect(run.attempts.map((result) => result.taskId)).toEqual(["a"]);
+	});
+
+	it("keeps simultaneous runs distinct and refuses to overwrite an existing run", async () => {
+		const dir = temp();
+		const options = {
+			suite,
+			config: defaultConfig(),
+			runner: async (task: BenchTask) => attempt(task.id, "passed", true),
+		};
+		const runs = await Promise.all(Array.from({ length: 16 }, () => runSuite(options)));
+		for (const run of runs) saveRun(dir, run);
+		expect(listRuns(dir)).toHaveLength(16);
+		expect(() => saveRun(dir, { ...runs[0], label: "replacement" })).toThrow();
+		expect(listRuns(dir).every((run) => run.label === suite.name)).toBe(true);
+	});
+
+	it("does not publish partial reports or reserve a failed ID forever", async () => {
+		const dir = temp();
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "passed", true),
+		});
+		const broken = {
+			...run,
+			toJSON: () => {
+				throw new Error("not serializable");
+			},
+		};
+		expect(() => saveRun(dir, broken)).toThrow("not serializable");
+		expect(readdirSync(dir)).toEqual([]);
+		saveRun(dir, run);
+		expect(listRuns(dir)).toHaveLength(1);
 	});
 
 	it("saves and lists runs from disk", async () => {

@@ -78,6 +78,15 @@ untouched. When both versions have content and the diff search would exceed 3,00
 line additions plus deletions, these tools show a labeled full replacement. The counts
 then include every line of both versions, including any unchanged rows.
 
+## Reading command results
+
+The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.
+If a test fails in `node --test | tail -20`, the tool returns a failure. Run checks directly
+for the clearest output and to enable [automatic retest feedback](loop.md#following-a-failed-check).
+Explicit alternatives such as `/bin/sh` keep their native options.
+A command cancelled before launch returns 130 and the audit records it as unexecuted.
+A process terminated by a signal reports the signal and a nonzero result.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

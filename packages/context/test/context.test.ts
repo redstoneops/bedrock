@@ -112,6 +112,36 @@ describe("truncateOutput", () => {
 	it("truncates by bytes even when line count is small", () => {
 		const result = truncateOutput("x".repeat(100_000), { maxBytes: 1000, headLines: 1, tailLines: 1 });
 		expect(result.truncated).toBe(true);
+		expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(1000);
+		expect(result.bytes).toBe(100_000);
+		expect(result.omittedLines).toBe(0);
+		expect(result.head.length).toBeGreaterThan(400);
+		expect(result.tail.length).toBeGreaterThan(400);
+	});
+
+	it("keeps UTF-8 intact across tiny budgets and a mix of byte and line limits", () => {
+		const source = `start\n${"例ê𝄞".repeat(500)}\nend`;
+		for (let maxBytes = 0; maxBytes < 310; maxBytes++) {
+			const result = truncateOutput(source, { maxBytes });
+			expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(maxBytes);
+			expect(result.text).not.toContain("�");
+			expect(source.startsWith(result.head)).toBe(true);
+			expect(source.endsWith(result.tail)).toBe(true);
+			if (maxBytes >= 150) {
+				expect(result.head).toMatch(/^start/);
+				expect(result.tail).toMatch(/end$/);
+			}
+		}
+	});
+
+	it("keeps a zero-sized tail empty and does not mirror head lines", () => {
+		const result = truncateOutput("one\ntwo\nthree", { maxLines: 1, tailLines: 0 });
+		expect(result.head).toBe("one");
+		expect(result.tail).toBe("");
+		expect(result.omittedLines).toBe(2);
+		const tail = truncateOutput("one\ntwo\nthree", { maxLines: 2, headLines: 0, tailLines: 2 });
+		expect(tail.head).toBe("");
+		expect(tail.tail).toBe("two\nthree");
 	});
 });
 

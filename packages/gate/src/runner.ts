@@ -138,7 +138,7 @@ export function runCheck(check: CommandCheck, workspace: string, options: CheckO
 	const started = performance.now();
 	const timeout = check.timeoutMs ?? options.timeoutMs ?? 300_000;
 	try {
-		const result = spawnSync("bash", ["-lc", check.command], {
+		const result = spawnSync("bash", ["-o", "pipefail", "-lc", check.command], {
 			...processOptions(check, workspace),
 			timeout,
 			killSignal: "SIGKILL",
@@ -175,7 +175,7 @@ export async function runCheckAsync(
 	const timeout = check.timeoutMs ?? options.timeoutMs ?? 300_000;
 	let child: ChildProcessByStdio<null, Readable, Readable>;
 	try {
-		child = spawn("bash", ["-lc", check.command], {
+		child = spawn("bash", ["-o", "pipefail", "-lc", check.command], {
 			...processOptions(check, workspace),
 			stdio: ["ignore", "pipe", "pipe"],
 			detached: process.platform !== "win32",

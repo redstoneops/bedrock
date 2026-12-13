@@ -6,6 +6,7 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
 	BLUE,
@@ -24,7 +25,7 @@ import {
 	UNDERLINE,
 	YELLOW,
 } from "./style.ts";
-import { renderToolCard, toolText } from "./tool-cards.ts";
+import { renderToolCard, toolDetails, toolText } from "./tool-cards.ts";
 import { type ConversationLine, MissionView, resultLabel, reviewDetails } from "./view.ts";
 
 export { paint, REDSTONE } from "./style.ts";
@@ -617,9 +618,6 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	const focused = view.sideChat.focus === "sidechat";
 	const spin = view.sideChat.busy ? `${spinner(view, now)} ` : "";
 	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}`;
-	const titleHint = paint("Ctrl+O · Esc · /sidechat close", DIM);
-	const titleWidth = Math.max(8, width - visibleWidth(titleHint) - 1);
-	const titleRow = `${fit(titleLeft, titleWidth)} ${titleHint}`;
 	const divider = paint("─".repeat(Math.max(1, width)), focused ? CYAN : GRAY);
 	const bodyHeight = Math.max(1, height - 2);
 	const content: string[] = [];
@@ -651,19 +649,47 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 		}
 	}
 	if (view.sideChat.busy) content.push(paint(" · thinking about task context…", DIM));
-	const visible = content.slice(-bodyHeight);
+	if (content.at(-1) === "") content.pop();
+	const scroll = Math.min(view.sideChat.scroll ?? 0, Math.max(0, content.length - bodyHeight));
+	view.sideChat.pageSize = bodyHeight;
+	view.sideChat.scroll = scroll;
+	const end = content.length - scroll;
+	const visible = content.slice(Math.max(0, end - bodyHeight), end);
 	while (visible.length < bodyHeight) visible.push("");
+	const hint = scroll ? `↓ ${scroll} · End` : width >= 50 ? "PgUp/PgDn · Ctrl+O · /sidechat close" : "PgUp · Ctrl+O";
+	const titleWidth = Math.max(visibleWidth(titleLeft), width - visibleWidth(hint) - 1);
+	const titleRow = `${fit(titleLeft, titleWidth)} ${paint(hint, DIM)}`;
 	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));
+}
+
+// Static panels may contain hundreds of lines. Reflow only on resize or content change.
+const panelRows = new WeakMap<string[], { width: number; rows: string[] }>();
+
+function reflowPanel(lines: string[], width: number): string[] {
+	const cached = panelRows.get(lines);
+	if (cached?.width === width) return cached.rows;
+	const rows = lines.flatMap((line) => wrap(line, width));
+	panelRows.set(lines, { width, rows });
+	return rows;
 }
 
 function renderMainBody(view: MissionView, width: number, bodyHeight: number, now?: number): string[] {
 	const body: string[] = [];
 	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
-		if (view.panel.progress) view.panel.lines = progressPanel(view, width);
-		const { title, lines, offset } = view.panel;
+		if (view.panel.live) Object.assign(view.panel, livePanel(view, view.panel.live));
+		const { title, offset, progress, toolsQuery } = view.panel;
+		if (progress) view.panel.lines = progressPanel(view, width);
+		if (toolsQuery !== undefined && view.panel.toolsWidth !== width) {
+			view.panel.lines = toolDetails(view, toolsQuery, width, now);
+			view.panel.toolsWidth = width;
+		}
+		const lines = progress || toolsQuery !== undefined ? view.panel.lines : reflowPanel(view.panel.lines, width);
 		const pageSize = bodyHeight - 2;
-		const from = Math.max(0, Math.min(offset, lines.length - pageSize));
+		// Keyboard navigation needs the displayed rows, including split and short layouts.
+		view.panel.viewport = { pageSize, last: Math.max(0, lines.length - pageSize) };
+		const from = Math.max(0, Math.min(offset, view.panel.viewport.last));
+		view.panel.offset = from;
 		const page = lines.slice(from, from + pageSize);
 		body.push(paint(title, BOLD), ...page);
 		while (body.length < bodyHeight - 1) body.push("");

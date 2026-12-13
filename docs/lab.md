@@ -79,13 +79,32 @@ npm test -- packages/lab/test/runner.test.ts
 
 For local fixtures, the runner keeps the root `holdout.js` in memory, outside setup and the initial
 Git snapshot, and restores it exclusively for evaluation after the mission. A conflicting path, an
-empty command list or a blank command fails evaluation. Omitting `holdout` reruns the visible gate
-and adds no independent coverage. The worker and evaluator share a host.
+empty command list or a blank command fails evaluation. Omitting `holdout` or providing
+only repeats of visible commands gives a **visible replay**. Its exit status is
+recorded separately. Such attempts stay in the task denominator and cannot earn a solve.
+The lab compares trimmed commands, including automatically detected checks, and
+recognizes [npm test aliases](https://docs.npmjs.com/cli/v11/commands/npm-test).
+An author still needs to check that distinct
+commands really exercise different behavior. The worker and evaluator share a host.
 See [ADR 0016](adr/0016-isolate-holdout.md).
+
+Setup and evaluator commands run in Bash with [`pipefail`](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html).
+A formatter such as `tail` cannot hide an upstream failure in a pipeline. A setup failure
+stops the attempt before the worker starts. When a command intentionally handles errors,
+its final exit status still determines the result.
 
 [Suite metrics](../packages/lab/src/bench.ts) include pass@1 and best@k with holdouts, cost per
 solved task, elapsed time, and tokens. The false-completion rate divides false completions by
-attempts reporting `passed`. Inspect the number of passes too. The rate is zero when none pass.
+attempts reporting `passed` with an independent evaluation. A visible replay has no
+independent verdict and is excluded from that fraction. The rate is zero if there were no
+claims to assess. The report displays `n/a (0 claims)` in this case. It shows total
+estimated cost even when nothing passed. Dollar estimates use up to six decimal
+places, with a `<$0.000001` label for smaller positive amounts. Actual billing may
+differ from model metadata.
+
+The CLI exits zero when every selected task has at least one solve and no attempt
+falsely claimed success. It exits 1 for incomplete scores or false completions, and 2
+for runner or reporting errors.
 
 ```sh
 bedrock lab run                                  # evals/bedrock-hard/suite.json
@@ -96,6 +115,72 @@ bedrock lab tb refs/terminal-bench/original-tasks --tags hard
 
 The [suite manifest](../evals/bedrock-hard/suite.json) names each task, goal, fixture, gate, holdout,
 and tags. Fixture paths are relative to the suite file. `holdoutTasks` are reserved for promotion decisions.
+
+A suite needs distinct task IDs and at least one nonblank gate or holdout command per
+task. Every name in `holdoutTasks` must identify exactly one task. Resolve fixture paths
+relative to the manifest. Unknown tags that select no tasks and attempt counts other than
+positive integers stop the run before any task is attempted. A failed preflight never
+produces a zero-task score.
+
+`--turns N` limits each worker. `--attempts K` repeats the complete task with a fresh
+workspace. When `BEDROCK_SCRIPT` is set, every attempt replays the same script from
+step one. The run records the scripted model and disabled advisor and red team, as
+well as the actual turn cap and web setting. Replays test the harness without
+measuring a real model.
+
+Programmatic runners receive a fresh task and configuration per attempt. A runner
+failure stays in the denominator and a mismatched task ID is a runner error. The
+optional `onAttempt` callback receives a copy. A callback that throws appears in
+`observerErrors` and the report, without changing or duplicating the result. The CLI saves the run and
+exits 2 if either kind of error occurred.
+
+An explicit `--model` is forwarded to the worker's pinned-model policy. The
+per-attempt budget is the smaller of the configured dollar cap and `task.maxUsd`
+when both are provided. A suite cannot raise the caller's per-attempt cap.
+Repeats each get that cap, so plan for the number of tasks multiplied by the
+number of attempts.
+
+The run directory is reserved exclusively. Each new run ID includes a random
+suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
+`run.json` only after writing the attempt log and rejects existing IDs. A process
+killed during a write can leave an incomplete directory. `listRuns` ignores it.
+
+## What a run records
+
+The run plan lists selected and reserved task IDs, requested repeats and the Node
+runtime. Each local attempt records worker models, caps and a SHA-256 digest of
+the task goal, setup and check commands, initial Git tree and reserved evaluator
+bytes. This makes moved fixtures comparable and detects changes to tracked inputs.
+Ignored files, external services and changes to provider implementations remain
+outside the digest. Keep the harness revision with the run. The `variant` option in
+`runSuite` can label the change under test.
+
+## Paired comparison
+
+Run `bedrock lab runs` in the same project as the experiment. Supply two IDs from
+that list to `bedrock lab compare <before> <after>`. This is offline. The API exposes
+`compareRuns(before, after)` and `reportComparison(result)`.
+
+Each task is matched by ID and digest. The comparison checks the promotion split,
+attempt count per task, evaluator status and resource measurements. It refuses
+visible replays, runner errors, incomplete pairs, changed inputs and legacy records
+without a plan. It recomputes totals from the attempts. New solves and regressions
+refer to the **first** attempt for each task. The best-of-k score includes retries.
+Every attempt contributes cost and time, including unsuccessful retries.
+
+Treat the output as a description of those runs. Check model switches, budgets
+and setting differences before crediting the harness for a change. Two runs on
+three tasks cannot establish statistical superiority. See the abstracts on
+[harness and model pairings](https://arxiv.org/abs/2610.32131) and
+[budget-constrained agent evaluation](https://arxiv.org/abs/2611.21515)
+for why model choice and measurement consistency matter.
+
+## Small integration tasks
+
+[Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.
+It exercises incremental parsing, a release CLI and an asynchronous queue. Each has
+a broken baseline, a narrow fix and a general control. Use `--tags search` during
+development. Check the controls offline with `npm test -- packages/lab/test/swe.test.ts`.
 
 ## Terminal-Bench
 

@@ -150,7 +150,14 @@ export class MissionView {
 	layout: "mission" | "chat" = "mission";
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
-	panel?: { title: string; lines: string[]; offset: number; toolsQuery?: string; progress?: boolean };
+	panel?: {
+		title: string;
+		lines: string[];
+		offset: number;
+		toolsQuery?: string;
+		progress?: boolean;
+		viewport?: { pageSize: number; last: number };
+	};
 	/** Lines scrolled up from the bottom of the transcript; 0 follows the live end. */
 	scroll = 0;
 	/** Web research summary for the welcome screen, e.g. "search + fetch any host". */

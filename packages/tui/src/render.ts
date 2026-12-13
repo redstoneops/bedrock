@@ -663,7 +663,10 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number, no
 		if (view.panel.progress) view.panel.lines = progressPanel(view, width);
 		const { title, lines, offset } = view.panel;
 		const pageSize = bodyHeight - 2;
-		const from = Math.max(0, Math.min(offset, lines.length - pageSize));
+		// Keyboard navigation needs the displayed rows, including split and short layouts.
+		view.panel.viewport = { pageSize, last: Math.max(0, lines.length - pageSize) };
+		const from = Math.max(0, Math.min(offset, view.panel.viewport.last));
+		view.panel.offset = from;
 		const page = lines.slice(from, from + pageSize);
 		body.push(paint(title, BOLD), ...page);
 		while (body.length < bodyHeight - 1) body.push("");

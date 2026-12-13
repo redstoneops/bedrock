@@ -604,7 +604,15 @@ export class MissionApp {
 				this.tui.requestRender();
 				return { consume: true };
 			}
-			const page = Math.max(1, this.cockpit.rows() - (this.view.busy ? 6 : 5));
+			const { pageSize: page, last } = this.view.panel.viewport ?? {
+				pageSize: 1,
+				last: Math.max(0, this.view.panel.lines.length - 1),
+			};
+			if (matchesKey(data, "home") || matchesKey(data, "end")) {
+				this.view.panel.offset = matchesKey(data, "home") ? 0 : last;
+				this.tui.requestRender();
+				return { consume: true };
+			}
 			const delta = matchesKey(data, "up")
 				? -1
 				: matchesKey(data, "down")
@@ -615,8 +623,7 @@ export class MissionApp {
 							? page
 							: 0;
 			if (delta !== 0) {
-				const max = Math.max(0, this.view.panel.lines.length - page);
-				this.view.panel.offset = Math.max(0, Math.min(max, this.view.panel.offset + delta));
+				this.view.panel.offset = Math.max(0, Math.min(last, this.view.panel.offset + delta));
 				this.tui.requestRender();
 				return { consume: true };
 			}

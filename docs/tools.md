@@ -14,7 +14,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `compute` | `compute.ts` | sandboxed Python (`math`, `fractions`, `decimal`, `itertools`, `statistics`, `heapq`, `bisect`, `re`) or Node `BigInt` evaluator |
 | `save_skill` | `skill-tool.ts` | writes validated kebab-case `SKILL.md` into `<workspace>/.agents/skills/<name>/SKILL.md` and preserves existing [skills](skills.md) unless `overwrite: true` |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
-| `grep` / `find` / `ls` | `search.ts` | ripgrep when installed, built-in walker otherwise; skip build dirs |
+| `grep` / `find` / `ls` | `grep.ts`, `search.ts` | grep streams ripgrep JSON with a built-in fallback. File discovery uses a directory walker |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, surfaces key compiler/test errors above truncated output with artifact handle |
 | `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
@@ -36,6 +36,15 @@ restrict the search to one level or `src/**/*.ts` for a path pattern. Set `hidde
 include project dotfiles. A page ends at `maxResults` (500 by default) or about 40 KB. Keep
 the filters and pass the suggested `offset` to continue. An invalid search root returns an
 error. An incomplete scan reports skipped directories.
+
+For `grep`, `maxResults` counts matching lines or distinct files in `filesOnly` mode.
+Matches use `path:line:text`. Context uses `path-line-text`. A long line shows an
+800-character window around its first match. Narrow the path or pattern when the
+response reaches its 40 KB or 400 line limit. Bedrock reads [ripgrep JSON
+events](https://docs.rs/grep-printer/latest/grep_printer/struct.JSON.html) until the
+result budget is full. The built-in fallback uses JavaScript regular expressions,
+skips hidden paths when walking directories and reports skipped files over 10 MiB.
+It does not implement Git ignore rules or all ripgrep patterns.
 
 ## Editing with `code`
 

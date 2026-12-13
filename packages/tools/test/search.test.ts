@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
 import { Sandbox } from "@bedrock/sandbox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFindTool, createGrepTool, createListTool, type ToolContext } from "../src/index.ts";
 
 const roots: string[] = [];
@@ -102,5 +102,62 @@ describe("file discovery", () => {
 		expect(body(await find.execute("2", { hidden: true, pattern: "*.yml" }))).toBe(
 			".github/workflows/check.yml\nsrc/events.yml",
 		);
+	});
+});
+
+describe.each(["default", "built-in"])("grep (%s)", (engine) => {
+	beforeEach(() => {
+		if (engine === "built-in") vi.stubEnv("PATH", join(tmpdir(), "no-ripgrep-installed-here"));
+	});
+	afterEach(() => vi.unstubAllEnvs());
+
+	it("counts matches independently of their surrounding lines, including a single file", async () => {
+		const ctx = fixture({ "src/x.ts": "// first\nconst x = 1;\n// last\n\n// skip\nconst x = 2;\n" });
+		const grep = createGrepTool(ctx);
+		const result = await grep.execute("1", { path: "src/x.ts", pattern: "const x", maxResults: 1, context: 1 });
+		expect(body(result)).toContain("src/x.ts-1-// first");
+		expect(body(result)).toContain("src/x.ts:2:const x = 1;");
+		expect(body(result)).toContain("src/x.ts-3-// last");
+		expect(body(result)).not.toContain("const x = 2");
+		expect(body(result)).not.toContain("skip");
+		expect(body(result)).toContain("more matches");
+		expect(result.details).toMatchObject({ matches: 1, truncated: true });
+	});
+
+	it("emits each matching path only once, honors filename globs and preserves matched text", async () => {
+		const ctx = fixture({ "src/a.ts": "hit\nHIT\n", "src/b.js": "hit" });
+		const grep = createGrepTool(ctx);
+		const result = await grep.execute("1", { pattern: "hit", ignoreCase: true, filesOnly: true, glob: "*.ts" });
+		expect(body(result)).toBe("src/a.ts");
+		expect(result.details).toMatchObject({ matches: 1, truncated: false });
+		const text = `a real path: ${ctx.workspace}/a.ts`;
+		writeFileSync(join(ctx.workspace, "src/a.ts"), text);
+		expect(body(await grep.execute("2", { pattern: "real path" }))).toContain(text);
+	});
+
+	it("marks missing paths, invalid patterns and cancellation as errors", async () => {
+		const grep = createGrepTool(fixture({ "a.ts": "real" }));
+		expect((await grep.execute("1", { pattern: "[" })).isError).toBe(true);
+		expect((await grep.execute("2", { path: "typo", pattern: "real" })).isError).toBe(true);
+		expect((await grep.execute("3", { pattern: "real" }, AbortSignal.abort())).isError).toBe(true);
+		expect(body(await grep.execute("4", { pattern: "absent" }))).toBe("no matches");
+	});
+
+	it("stops early on dense output without dropping the matched line", async () => {
+		const ctx = fixture({ "data.csv": "prefix,many\n".repeat(15000) });
+		const result = await createGrepTool(ctx).execute("1", { pattern: "many", maxResults: 2 });
+		expect(body(result)).toContain("data.csv:2:prefix,many");
+		expect(body(result)).not.toContain("data.csv:3:");
+		expect(result.details).toMatchObject({ matches: 2, truncated: true });
+	});
+
+	it("keeps the first match in a long UTF-8 line with a bounded response", async () => {
+		const text = `${"語".repeat(70000)}needle${"λ".repeat(8000)}`;
+		const ctx = fixture({ "min.js": text });
+		const result = await createGrepTool(ctx).execute("1", { pattern: "needle" });
+		expect(body(result)).toContain("needle");
+		expect(body(result)).not.toContain("�");
+		expect(Buffer.byteLength(body(result))).toBeLessThan(40000);
+		expect(result.details).toMatchObject({ matches: 1, truncated: true });
 	});
 });

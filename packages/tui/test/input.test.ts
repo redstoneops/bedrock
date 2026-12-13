@@ -142,3 +142,57 @@ describe("independent side chat drafts", () => {
 		expect(app.editor.getExpandedText()).toBe(text);
 	});
 });
+
+describe("worker questions while browsing commands", () => {
+	it("waits for a choice without dropping a worker question or treating command keys as replies", async ({
+		onTestFinished,
+	}) => {
+		const { app, terminal, submitted, history } = setup();
+		onTestFinished(() => app.stop());
+		app.editor.setText("Keep the draft");
+		terminal.type("\x10");
+		const reply = app.ask("Which port?", ["5432", "3306"]);
+		for (const key of "goal") terminal.type(key);
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).toContain("Question waiting");
+		expect(app.view.question).toBeUndefined();
+		terminal.type("\r");
+		await Promise.resolve();
+		expect(app.editor.getText()).toBe("/goal Keep the draft");
+		expect(app.view.question).toContain("Which port?");
+		terminal.type("\r");
+		await expect(reply).resolves.toBe("5432");
+		expect(submitted).toEqual([]);
+		expect(history).toEqual([]);
+	});
+
+	it("skips cancelled questions and presents queued workers in order", async ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		terminal.type("\x10");
+		const controller = new AbortController();
+		const skipped = app.ask("Skipped", undefined, controller.signal);
+		const first = app.ask("Port number?");
+		const second = app.ask("Region?", ["North", "South"]);
+		controller.abort();
+		await expect(skipped).resolves.toBeUndefined();
+		terminal.type("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(app.view.question).toBe("Port number?");
+		for (const key of "5432\r") terminal.type(key);
+		await expect(first).resolves.toBe("5432");
+		expect(app.view.question).toContain("Region?");
+		terminal.type("\r");
+		await expect(second).resolves.toBe("North");
+	});
+
+	it("releases waiting workers when the app stops", async () => {
+		const { app, terminal } = setup();
+		terminal.type("\x10");
+		const replies = [app.ask("First"), app.ask("Second")];
+		app.stop();
+		await expect(Promise.all(replies)).resolves.toEqual([undefined, undefined]);
+		expect(app.view.question).toBeUndefined();
+		expect(app.view.pickerOpen).toBe(false);
+	});
+});

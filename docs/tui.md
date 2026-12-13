@@ -137,6 +137,10 @@ questions and secrets stay out of prompt history. If a worker asks a question wh
 are typing, a separate field opens. Answer or press Esc to return to your draft at the
 same cursor position. Pending pastes stay in that draft.
 
+A worker question arriving while you search a menu waits for the menu to close. The
+menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your
+selection first. Multiple workers take turns asking.
+
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
 Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
 status, time, exit code when available and a short explanation when the model provides one.

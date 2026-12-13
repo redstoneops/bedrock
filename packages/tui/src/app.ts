@@ -86,7 +86,7 @@ export class MissionApp {
 	});
 	#started = false;
 	#asking = false;
-	#askWaiters: Array<() => void> = [];
+	#askWaiters: Array<(show: boolean) => void> = [];
 
 	constructor(options: MissionAppOptions = {}) {
 		this.#options = options;
@@ -176,6 +176,7 @@ export class MissionApp {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		for (const finish of this.#askWaiters.splice(0)) finish(false);
 		this.#interrupt.reset();
 		this.#closePicker?.();
 		this.#answer?.(undefined);
@@ -282,11 +283,14 @@ export class MissionApp {
 				this.#closePicker = undefined;
 				overlay.hide();
 				resolve(value);
+				this.#nextQuestion();
 			};
 			const cancel = () => close();
 			const picker = new Picker(title, items, Math.max(1, Math.min(10, this.terminal.rows - 7)), close, {
 				...pickerOptions,
-				interruptHint: () => this.view.interruptHint,
+				interruptHint: () =>
+					this.view.interruptHint ??
+					(!this.#asking && this.#askWaiters.length ? " Question waiting · Esc to answer" : undefined),
 			});
 			const overlay = this.tui.showOverlay(picker, { width: "85%", maxHeight: "95%", anchor: "center" });
 			this.#closePicker = cancel;
@@ -303,28 +307,38 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
+	#nextQuestion(): void {
+		if (!this.#askWaiters.length) return;
+		// Let the selected command open its next picker first.
+		queueMicrotask(() => {
+			if (!this.#asking && !this.#closePicker && !this.#answer) this.#askWaiters.shift()?.(true);
+		});
+	}
+
 	/** Shows a prompt (picking among suggested options or entering custom text; Esc resolves undefined). */
 	ask(question: string, options?: string[], signal?: AbortSignal): Promise<string | undefined> {
 		if (signal?.aborted) return Promise.resolve(undefined);
-		if (this.#asking) {
-			return new Promise<void>((resolve) => {
+		if (this.#asking || this.#closePicker || this.#answer) {
+			return new Promise((resolve) => {
 				const onAbort = () => {
-					const idx = this.#askWaiters.indexOf(wake);
+					const idx = this.#askWaiters.indexOf(finish);
 					if (idx >= 0) this.#askWaiters.splice(idx, 1);
-					resolve();
+					finish(false);
+					this.tui.requestRender();
 				};
-				const wake = () => {
+				const finish = (show: boolean) => {
 					signal?.removeEventListener("abort", onAbort);
-					resolve();
+					resolve(show ? this.ask(question, options, signal) : undefined);
 				};
 				signal?.addEventListener("abort", onAbort, { once: true });
-				this.#askWaiters.push(wake);
-			}).then(() => (signal?.aborted ? undefined : this.ask(question, options, signal)));
+				this.#askWaiters.push(finish);
+				this.tui.requestRender();
+			});
 		}
 		this.#asking = true;
 		return this.#ask(question, options, false, signal).finally(() => {
 			this.#asking = false;
-			this.#askWaiters.shift()?.();
+			this.#nextQuestion();
 		});
 	}
 
@@ -399,6 +413,7 @@ export class MissionApp {
 				this.tui.setFocus(this.editor);
 				this.tui.requestRender();
 				resolve(text);
+				this.#nextQuestion();
 			};
 			signal?.addEventListener("abort", cancel, { once: true });
 		});

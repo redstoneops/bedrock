@@ -1346,6 +1346,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	});
 	const dir = saveRun(runsDir, run);
 	process.stdout.write(`\n${reportRun(run)}\nsaved: ${dir}\n`);
+	if (run.attempts.some((result) => result.error !== undefined) || run.observerErrors?.length) return 2;
 	return run.metrics.falseCompletionRate === 0 ? 0 : 1;
 }
 

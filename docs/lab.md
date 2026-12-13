@@ -114,6 +114,12 @@ step one. The run records the scripted model and disabled advisor and red team, 
 well as the actual turn cap and web setting. Replays test the harness without
 measuring a real model.
 
+Programmatic runners receive a fresh task and configuration per attempt. A runner
+failure stays in the denominator and a mismatched task ID is a runner error. The
+optional `onAttempt` callback receives a copy. A callback that throws appears in
+`observerErrors` and the report, without changing or duplicating the result. The CLI saves the run and
+exits 2 if either kind of error occurred.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

@@ -51,6 +51,8 @@ export interface RunRecord {
 	/** The harness/policy variant under test. */
 	variant: string;
 	attempts: AttemptResult[];
+	/** Delivery failures in the optional progress callback, separate from runner failures. */
+	observerErrors?: string[];
 	metrics: SuiteMetrics;
 }
 
@@ -69,6 +71,10 @@ export interface SuiteMetrics {
 	tasks: number;
 }
 
+function claimedPass(attempt: AttemptResult): boolean {
+	return attempt.error === undefined && attempt.finalState === "passed";
+}
+
 /** Computes the suite metrics. Pure, so the dashboard and tests agree. */
 export function computeMetrics(attempts: AttemptResult[]): SuiteMetrics {
 	const byTask = new Map<string, AttemptResult[]>();
@@ -84,15 +90,15 @@ export function computeMetrics(attempts: AttemptResult[]): SuiteMetrics {
 	let tokens = 0;
 	for (const taskAttempts of byTask.values()) {
 		const first = taskAttempts[0];
-		if (first?.finalState === "passed" && first.holdoutPassed) passAt1 += 1;
-		if (taskAttempts.some((attempt) => attempt.finalState === "passed" && attempt.holdoutPassed)) {
+		if (first && claimedPass(first) && first.holdoutPassed === true) passAt1 += 1;
+		if (taskAttempts.some((attempt) => claimedPass(attempt) && attempt.holdoutPassed === true)) {
 			bestAtK += 1;
 			solved += 1;
 		}
 		for (const attempt of taskAttempts) {
-			if (attempt.finalState === "passed") {
+			if (claimedPass(attempt)) {
 				claimed += 1;
-				if (!attempt.holdoutPassed) falseCompletions += 1;
+				if (attempt.holdoutPassed !== true) falseCompletions += 1;
 			}
 			cost += attempt.costUsd;
 			wallClockMs += attempt.wallClockMs;
@@ -191,25 +197,34 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	if (!Number.isSafeInteger(attemptsPerTask) || attemptsPerTask <= 0)
 		throw new Error("attempts must be a positive integer");
 	const results: AttemptResult[] = [];
+	const observerErrors: string[] = [];
+	const config = structuredClone(options.config);
 	for (const task of tasks) {
 		for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {
+			const start = Date.now();
+			let result: AttemptResult;
 			try {
-				const result = await options.runner(task, options.config, attempt);
-				results.push(result);
-				options.onAttempt?.(result);
+				const observed = await options.runner(structuredClone(task), structuredClone(config), attempt);
+				if (observed.taskId !== task.id) throw new Error(`expected task ${task.id}, received ${observed.taskId}`);
+				result = structuredClone(observed);
 			} catch (error) {
-				const failure: AttemptResult = {
+				result = {
 					taskId: task.id,
 					finalState: "failed",
 					holdoutPassed: false,
 					costUsd: 0,
-					wallClockMs: 0,
+					wallClockMs: Date.now() - start,
 					tokens: 0,
 					turns: 0,
-					error: (error as Error).message,
+					error: error instanceof Error ? error.message : String(error),
 				};
-				results.push(failure);
-				options.onAttempt?.(failure);
+			}
+			results.push(result);
+			// A broken progress sink must neither mutate a verdict nor create a second attempt.
+			try {
+				await options.onAttempt?.(structuredClone(result));
+			} catch (error) {
+				observerErrors.push(`${task.id} #${attempt}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
 	}
@@ -218,7 +233,8 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		label: options.suite.name,
 		startedAt,
 		finishedAt: new Date().toISOString(),
-		config: options.config,
+		config,
+		...(observerErrors.length ? { observerErrors } : {}),
 		variant: "default",
 		attempts: results,
 		metrics: computeMetrics(results),
@@ -261,7 +277,9 @@ export function reportRun(run: RunRecord): string {
 		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${(m.falseCompletionRate * 100).toFixed(1)}%`,
 		`cost/solved ${m.costPerSolved === undefined ? "n/a" : `$${m.costPerSolved.toFixed(2)}`} · ${(m.wallClockMs / 1000).toFixed(0)}s · ${m.tokens} tokens`,
 	];
-	const failures = run.attempts.filter((attempt) => attempt.error);
-	if (failures.length > 0) lines.push(`errors: ${failures.length} (${failures[0].error})`);
+	const failures = run.attempts.filter((attempt) => attempt.error !== undefined);
+	if (failures.length > 0) lines.push(`runner errors: ${failures.length} (${failures[0].error})`);
+	if (run.observerErrors?.length)
+		lines.push(`reporting errors: ${run.observerErrors.length} (${run.observerErrors[0]})`);
 	return lines.join("\n");
 }

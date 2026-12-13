@@ -64,6 +64,14 @@ describe("lab command", () => {
 		expect(run.config.loop.advisor).toBe(false);
 		expect(run.config.loop.redTeam).toBe(false);
 	});
+	it("records failed setup as a runner error with a distinct exit status", () => {
+		const { run, status, stdout } = lab({ setup: "false" });
+		expect(status).toBe(2);
+		expect(run.metrics.tasks).toBe(1);
+		expect(run.attempts[0].error).toContain("Command failed");
+		expect(stdout).toContain("runner errors: 1");
+	});
+
 	it("starts each repeated attempt with a fresh scripted provider", () => {
 		const { run, status, stderr } = lab({}, "--turns", "5", "--attempts", "2");
 		expect(status, stderr).toBe(0);

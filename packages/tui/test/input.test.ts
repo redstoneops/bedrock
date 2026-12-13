@@ -142,3 +142,155 @@ describe("independent side chat drafts", () => {
 		expect(app.editor.getExpandedText()).toBe(text);
 	});
 });
+
+describe("worker questions while browsing commands", () => {
+	it("waits for a choice without dropping a worker question or treating command keys as replies", async ({
+		onTestFinished,
+	}) => {
+		const { app, terminal, submitted, history } = setup();
+		onTestFinished(() => app.stop());
+		app.editor.setText("Keep the draft");
+		terminal.type("\x10");
+		const reply = app.ask("Which port?", ["5432", "3306"]);
+		for (const key of "goal") terminal.type(key);
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).toContain("Question waiting");
+		expect(app.view.question).toBeUndefined();
+		terminal.type("\r");
+		await Promise.resolve();
+		expect(app.editor.getText()).toBe("/goal Keep the draft");
+		expect(app.view.question).toContain("Which port?");
+		terminal.type("\r");
+		await expect(reply).resolves.toBe("5432");
+		expect(submitted).toEqual([]);
+		expect(history).toEqual([]);
+	});
+
+	it("skips cancelled questions and presents queued workers in order", async ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		terminal.type("\x10");
+		const controller = new AbortController();
+		const skipped = app.ask("Skipped", undefined, controller.signal);
+		const first = app.ask("Port number?");
+		const second = app.ask("Region?", ["North", "South"]);
+		controller.abort();
+		await expect(skipped).resolves.toBeUndefined();
+		terminal.type("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(app.view.question).toBe("Port number?");
+		for (const key of "5432\r") terminal.type(key);
+		await expect(first).resolves.toBe("5432");
+		expect(app.view.question).toContain("Region?");
+		terminal.type("\r");
+		await expect(second).resolves.toBe("North");
+	});
+
+	it("releases waiting workers when the app stops", async () => {
+		const { app, terminal } = setup();
+		terminal.type("\x10");
+		const replies = [app.ask("First"), app.ask("Second")];
+		app.stop();
+		await expect(Promise.all(replies)).resolves.toEqual([undefined, undefined]);
+		expect(app.view.question).toBeUndefined();
+		expect(app.view.pickerOpen).toBe(false);
+	});
+});
+
+describe("searching previous prompts", () => {
+	it("inserts a multiline match for editing, without sending or storing the query", async ({ onTestFinished }) => {
+		const terminal = new VirtualTerminal(78, 26);
+		const prior = "Inspect account logic\nUse UTC";
+		const submitted: string[] = [];
+		const history: string[] = [];
+		const app = new MissionApp({
+			terminal,
+			tickMs: 0,
+			history: [prior, prior, "Check invoices"],
+			onSubmit: (text) => submitted.push(text),
+			onHistory: (text) => history.push(text),
+		});
+		onTestFinished(() => app.stop());
+		app.start();
+		terminal.type("\x12");
+		for (const key of "utc account") terminal.type(key);
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).toContain("1 match");
+		terminal.type("\r");
+		await Promise.resolve();
+		expect(submitted).toEqual([]);
+		expect(history).toEqual([]);
+		expect(app.editor.getExpandedText()).toBe(prior);
+		terminal.type("!");
+		terminal.type("\r");
+		expect(submitted).toEqual([`${prior}!`]);
+	});
+
+	it("keeps a draft on cancel and finds prompts from this session", async ({ onTestFinished }) => {
+		const { app, terminal, history } = setup();
+		onTestFinished(() => app.stop());
+		for (const key of "Find project state\r") terminal.type(key);
+		const draft = "Please keep this text";
+		app.editor.setText(draft);
+		terminal.type("\x12");
+		terminal.type("\x1b");
+		await new Promise((r) => setTimeout(r, 150));
+		expect(app.editor.getText()).toBe(draft);
+		expect(app.view.interrupted).toBe(false);
+		app.editor.setText("");
+		for (const key of "/history state\r") terminal.type(key);
+		terminal.type("\r");
+		await Promise.resolve();
+		expect(app.editor.getText()).toBe("Find project state");
+		expect(history).toEqual(["Find project state"]);
+	});
+
+	it("keeps login and answer inputs out of the history picker", async ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		for (const key of "/login provider fake-private-value\r") terminal.type(key);
+		const reply = app.ask("Which machine?");
+		terminal.type("\x12");
+		expect(app.view.pickerOpen).toBe(false);
+		for (const key of "only-in-the-answer\r") terminal.type(key);
+		await expect(reply).resolves.toBe("only-in-the-answer");
+		terminal.type("\x12");
+		app.tui.renderNow(true);
+		const screen = terminal.screen().join("\n");
+		expect(screen).toContain("previous prompt");
+		expect(screen).not.toMatch(/fake-private-value|only-in-the-answer/);
+	});
+
+	it("can retrieve prompts beyond the 100-entry arrow history", async ({ onTestFinished }) => {
+		const terminal = new VirtualTerminal(84, 26);
+		const first = "Locate the old invoice prompt";
+		const app = new MissionApp({
+			terminal,
+			tickMs: 0,
+			history: [first, ...Array.from({ length: 150 }, (_, i) => `unrelated ${i}`)],
+		});
+		onTestFinished(() => app.stop());
+		app.start();
+		for (const key of "/history invoice\r") terminal.type(key);
+		terminal.type("\r");
+		await Promise.resolve();
+		expect(app.editor.getText()).toBe(first);
+	});
+
+	it("limits the searchable window and skips past sign-in arguments and queries", ({ onTestFinished }) => {
+		const terminal = new VirtualTerminal(84, 26);
+		const history = [
+			"stale record",
+			...Array.from({ length: 997 }, (_, i) => `regular prompt ${i}`),
+			"/LOGIN stale provider",
+			"/history stale",
+			`stale${"x".repeat(20_000)}`,
+		];
+		const app = new MissionApp({ terminal, tickMs: 0, history });
+		onTestFinished(() => app.stop());
+		app.start();
+		for (const key of "/history stale\r") terminal.type(key);
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).toContain("0 matches");
+	});
+});

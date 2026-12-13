@@ -105,6 +105,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | `/relentless` | toggle autonomous never-give-up mode |
 | PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
+| Ctrl+R or `/history [query]` | search past prompts and load one for editing |
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
@@ -137,6 +138,17 @@ questions and secrets stay out of prompt history. If a worker asks a question wh
 are typing, a separate field opens. Answer or press Esc to return to your draft at the
 same cursor position. Pending pastes stay in that draft.
 
+For example, type `/history parser timezone` to find prompts containing both words, even
+across separate lines. Enter loads the selected prompt for editing. A second Enter sends
+it. Esc keeps your draft. Prompt history is shared across projects, and a search shows
+each distinct prompt once. Searches and inline `/login` arguments are excluded. Arrow
+navigation in pi-tui stores up to 100 recent entries. Search can use up to 1,000 prompts
+of at most 20,000 characters each.
+
+A worker question arriving while you search a menu waits for the menu to close. The
+menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your
+selection first. Multiple workers take turns asking.
+
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
 Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
 status, time, exit code when available and a short explanation when the model provides one.
@@ -151,7 +163,8 @@ preview of the output or changed lines.
 
 Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
 `/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the
-panel. Esc returns to the transcript. Each result contains at most 80 preview lines. The panel
+panel. Esc returns to the transcript. The elapsed time on running tools refreshes each
+second even during silence. Each result contains at most 80 preview lines. The panel
 uses public labels and output previews and never expands raw argument objects.
 
 The header shows phase, goal, worker model and spend. The line below reserves space for a rotating
@@ -202,3 +215,20 @@ SIGINT cancels a non-interactive command.
 Pure renderers are tested as strings (`test/tui.test.ts`). The app is tested on `VirtualTerminal` with real
 pi-tui rendering and Editor input (`test/app.test.ts`). For a live check, run under tmux with a scripted
 model (see the `tui-components` skill).
+
+### Reproducing the tool panel stress case
+
+```sh
+node --conditions=bedrock-source packages/tui/test/tool-reflow.ts
+```
+
+The driver formats 300 synthetic Bash cards with 40 output lines each at 74 columns.
+One card is still running. It measures eight frames per block, with reuse off, on, on
+and off. Replacing card objects outside the timed region prevents row reuse. Each
+frame's SHA-256 must match the corresponding frame in every other block.
+
+On one macOS arm64 run with Node 26.15.0, the median of the 14 subsequent frames
+per condition was 403.70 ms without reuse and 1.37 ms with reuse. The four first
+frames took 402 to 444 ms. Opening a long history still takes work. This stress
+case measures only formatting. It excludes model calls and terminal drawing.
+Timing varies with machine load and is not a pass criterion.

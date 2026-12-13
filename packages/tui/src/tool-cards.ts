@@ -140,6 +140,19 @@ export function renderToolCard(
 	return lines.map((line) => truncateToWidth(line, width, "…"));
 }
 
+// Finished cards are immutable observations. Retain their expanded rows while a live
+// clock or an output update redraws the panel. The view replaces in-flight cards.
+const expandedRows = new WeakMap<ToolCallCard, { width: number; badge: string; rows: string[] }>();
+
+function expandedCard(card: ToolCallCard, width: number, badge: string, now: number): string[] {
+	if (card.status === "running") return renderToolCard(card, width, badge, true, now);
+	const cached = expandedRows.get(card);
+	if (cached?.width === width && cached.badge === badge) return cached.rows;
+	const rows = renderToolCard(card, width, badge, true, now);
+	expandedRows.set(card, { width, badge, rows });
+	return rows;
+}
+
 /** Read only public labels and summaries. Raw tool arguments can contain secrets or entire files. */
 export function toolDetails(view: MissionView, query: string, width: number, now = Date.now()): string[] {
 	const terms = query.toLowerCase().split(/\s+/);
@@ -152,7 +165,7 @@ export function toolDetails(view: MissionView, query: string, width: number, now
 		const index = view.workerIndex(card.workerId);
 		const badge = view.workers.size > 1 && index ? paint(`w${index} `, CYAN) : "";
 		if (lines.length) lines.push("");
-		lines.push(...renderToolCard(card, width, badge, true, now));
+		lines.push(...expandedCard(card, width, badge, now));
 	}
 	return lines.length ? lines : [query ? "No matching calls. Try /tools." : "No tool calls recorded yet."];
 }

@@ -33,6 +33,7 @@ const groups: Record<string, Command[]> = {
 		{ name: "sidebar", description: "Toggle plan and gate details (Ctrl+B)", missionOnly: true },
 	],
 	SESSION: [
+		{ name: "history", description: "Search prompts to edit (Ctrl+R)", argumentHint: "[query]" },
 		{ name: "resume", description: "Reopen a project session", argumentHint: "[session-id]" },
 		{ name: "fork", description: "Branch from a session", argumentHint: "[title|session-id]" },
 		{ name: "shortcuts", description: "Show keyboard shortcuts" },
@@ -58,7 +59,8 @@ export function shortcuts(layout: "mission" | "chat"): string[] {
 	return [
 		"Ctrl+P  Search commands     Tab  Complete     Esc  Close",
 		"Ctrl+O  Focus side chat    PgUp / PgDn  Scroll",
-		"↑ / ↓   Recall prompts     Ctrl+U  Clear search in a picker",
+		"Ctrl+R  Search prompts     ↑ / ↓   Recall prompts",
+		"Ctrl+U  Clear search in a picker",
 		"Esc     Interrupt when working or back out of a menu",
 		"Ctrl+C  Press twice within 1.5s to interrupt, or quit when idle",
 		...(layout === "mission" ? ["Ctrl+K  Agents   Ctrl+L  Evidence   Ctrl+B  Strategy and gate"] : []),

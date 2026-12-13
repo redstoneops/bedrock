@@ -20,6 +20,7 @@ const theme = {
 
 export interface PickerOptions {
 	allowCustom?: boolean;
+	initialQuery?: string;
 	interruptHint?: () => string | undefined;
 }
 
@@ -43,6 +44,7 @@ export class Picker {
 		options: PickerOptions = {},
 	) {
 		this.#title = title;
+		this.#query = options.initialQuery?.slice(0, 120) ?? "";
 		this.#items = [...items];
 		this.#rows = rows;
 		this.#onPick = onPick;

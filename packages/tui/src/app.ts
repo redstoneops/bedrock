@@ -172,7 +172,7 @@ export class MissionApp {
 		this.view.apply(event);
 		const panel = this.view.panel;
 		if (panel?.toolsQuery !== undefined && (event.type === "tool_call" || event.type === "tool_progress"))
-			panel.lines = toolDetails(this.view, panel.toolsQuery, this.terminal.columns);
+			panel.toolsWidth = undefined;
 		if (event.type === "mission_start" || event.type === "mission_finish") this.#syncTicker();
 		this.tui.requestRender();
 	}
@@ -447,6 +447,7 @@ export class MissionApp {
 					lines: toolDetails(this.view, args, this.terminal.columns),
 					offset: 0,
 					toolsQuery: args,
+					toolsWidth: this.terminal.columns,
 				};
 				break;
 			case "checks":

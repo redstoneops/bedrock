@@ -1,3 +1,4 @@
+import { createId } from "@bedrock/protocol";
 import { describe, expect, it } from "vitest";
 import { MissionApp, VirtualTerminal } from "../src/index.ts";
 
@@ -56,5 +57,56 @@ describe("panel navigation", () => {
 		expect(redraw()).toContain("entry-29.");
 		terminal.type("\x1b[A");
 		expect(redraw()).not.toContain("entry-29.");
+	});
+});
+
+describe("panel width", () => {
+	it("uses wrapped rows for paging and reflows both ways", ({ onTestFinished }) => {
+		const { app, terminal, redraw } = setup(32, 14);
+		onTestFinished(() => app.stop());
+		const records = Array.from(
+			{ length: 9 },
+			(_, i) => `Item ${i}: an unusually long line that names a file アカウント-${i}.mjs`,
+		);
+		app.showPanel("Paths", records);
+		const found = new Set<number>();
+		for (let i = 0; i < 10; i++) {
+			const screen = redraw();
+			for (const match of screen.matchAll(/-(\d)\.mjs/g)) found.add(Number(match[1]));
+			terminal.type("\x1b[6~");
+		}
+		expect([...found]).toEqual(records.map((_, i) => i));
+		terminal.resize(100, 24);
+		const wide = redraw();
+		expect(wide).toContain("1–9/9");
+		expect(wide).toContain("アカウント-8.mjs");
+	});
+
+	it("retains tool output after a terminal resize", ({ onTestFinished }) => {
+		const { app, terminal, redraw, send } = setup(118, 24);
+		onTestFinished(() => app.stop());
+		app.apply({
+			type: "tool_call",
+			missionId: createId("mission"),
+			at: "t",
+			card: {
+				toolCallId: "result",
+				workerId: createId("worker"),
+				name: "bash",
+				args: { command: "RAW_ARGS" },
+				label: "$ node check.cjs",
+				status: "ok",
+				startedAt: "t",
+				exitCode: 0,
+				preview: ["Armazenamento de medições em arquivos com várias colunas. Verifique a linha final. COMPLETE"],
+			},
+		});
+		expect(send("/tools bash")).toContain("COMPLETE");
+		terminal.resize(46, 20);
+		const compact = redraw();
+		expect(compact).toContain("COMPLETE");
+		expect(compact).not.toContain("RAW_ARGS");
+		terminal.resize(118, 24);
+		expect(redraw()).toContain("1–2/2");
 	});
 });

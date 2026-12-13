@@ -155,6 +155,7 @@ export class MissionView {
 		lines: string[];
 		offset: number;
 		toolsQuery?: string;
+		toolsWidth?: number;
 		progress?: boolean;
 		viewport?: { pageSize: number; last: number };
 	};

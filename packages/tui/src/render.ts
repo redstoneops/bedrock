@@ -24,7 +24,7 @@ import {
 	UNDERLINE,
 	YELLOW,
 } from "./style.ts";
-import { renderToolCard, toolText } from "./tool-cards.ts";
+import { renderToolCard, toolDetails, toolText } from "./tool-cards.ts";
 import { type ConversationLine, MissionView, resultLabel, reviewDetails } from "./view.ts";
 
 export { paint, REDSTONE } from "./style.ts";
@@ -656,12 +656,28 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));
 }
 
+// Static panels may contain hundreds of lines. Reflow only on resize or content change.
+const panelRows = new WeakMap<string[], { width: number; rows: string[] }>();
+
+function reflowPanel(lines: string[], width: number): string[] {
+	const cached = panelRows.get(lines);
+	if (cached?.width === width) return cached.rows;
+	const rows = lines.flatMap((line) => wrap(line, width));
+	panelRows.set(lines, { width, rows });
+	return rows;
+}
+
 function renderMainBody(view: MissionView, width: number, bodyHeight: number, now?: number): string[] {
 	const body: string[] = [];
 	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
-		if (view.panel.progress) view.panel.lines = progressPanel(view, width);
-		const { title, lines, offset } = view.panel;
+		const { title, offset, progress, toolsQuery } = view.panel;
+		if (progress) view.panel.lines = progressPanel(view, width);
+		if (toolsQuery !== undefined && view.panel.toolsWidth !== width) {
+			view.panel.lines = toolDetails(view, toolsQuery, width, now);
+			view.panel.toolsWidth = width;
+		}
+		const lines = progress || toolsQuery !== undefined ? view.panel.lines : reflowPanel(view.panel.lines, width);
 		const pageSize = bodyHeight - 2;
 		// Keyboard navigation needs the displayed rows, including split and short layouts.
 		view.panel.viewport = { pageSize, last: Math.max(0, lines.length - pageSize) };

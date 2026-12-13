@@ -172,6 +172,8 @@ For missions with checks, the area above the transcript lists milestones and the
 The footer shows ledger counts, the access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and key hints.
 In a command panel, arrows move one row and Page Up/Down moves by the visible page, even with
 Side Chat open. Home and End jump to the first and last page. Esc closes the panel.
+Long descriptions wrap inside panels. Resizing a terminal reflows expanded tool
+calls from the stored previews. The page counter counts display rows.
 Menus do not require a search
 query: arrows and Enter suffice. A Quick chat starts a fresh model conversation when its selected
 model changes. Changes to skills or sandbox policy keep the same conversation.

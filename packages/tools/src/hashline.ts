@@ -301,6 +301,18 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 		else push(after, op.end, op.lines);
 	}
 
+	// Insertions on an outer edge remain well-defined after replacement.
+	// An interior insertion used to disappear when the loop crossed the range.
+	for (const [start, { end }] of replaces) {
+		for (let line = start; line < end; line++) {
+			if (after.has(line) || before.has(line + 1))
+				return {
+					ok: false,
+					error: `Insertion inside replaced lines ${start}..${end} in ${section.path}. Include it in the replacement text.`,
+				};
+		}
+	}
+
 	const output: string[] = [];
 	const preview: string[] = [];
 	let added = 0;
@@ -330,8 +342,9 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 		} else {
 			output.push(lines[index]);
 		}
-		if (after.has(lineNumber)) {
-			const inserted = after.get(lineNumber) ?? [];
+		const lastLine = index + 1;
+		if (after.has(lastLine)) {
+			const inserted = after.get(lastLine) ?? [];
 			output.push(...inserted);
 			added += inserted.length;
 		}

@@ -54,6 +54,13 @@ and stays within 300 lines and 24 KB. Detection uses simple line patterns. For m
 up to ten lines of parameters, including typed callbacks. It can miss long signatures,
 comments or complex literals. Confirm the surrounding code with `read` before changing it.
 
+## Combining hashline edits
+
+Use one section per file in `edit`. All operations in that section use the original line
+numbers. For example, a replacement of lines 4 through 7 accepts `INS.PRE 4` and
+`INS.POST 7`. Put any inner insertion directly in the new text. Repeated paths and
+ambiguous inner anchors reject the full plan before it writes any files.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

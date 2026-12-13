@@ -5,7 +5,7 @@
 // while the holdout fails — is a first-class metric, not an afterthought.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 
 export interface BenchTask {
@@ -18,7 +18,7 @@ export interface BenchTask {
 	gate: string[];
 	/** Checks only the evaluator runs; a pass without these is a false completion. */
 	holdout?: string[];
-	/** Optional per-task budget override, in dollars. */
+	/** Per-task dollar limit. Cannot raise the configured budget. */
 	maxUsd?: number;
 	/** Tags used by ablations and splits (e.g. "hard", "long"). */
 	tags?: string[];
@@ -33,6 +33,8 @@ export interface AttemptResult {
 	finalState: FinalState;
 	/** The holdout verdict, computed by the evaluator, not the agent. */
 	holdoutPassed: boolean;
+	/** Replaying the visible gate gives no evidence of generalization. */
+	evaluation?: { kind: "holdout" | "visible-replay"; passed: boolean };
 	costUsd: number;
 	wallClockMs: number;
 	tokens: number;
@@ -51,6 +53,8 @@ export interface RunRecord {
 	/** The harness/policy variant under test. */
 	variant: string;
 	attempts: AttemptResult[];
+	/** Delivery failures in the optional progress callback, separate from runner failures. */
+	observerErrors?: string[];
 	metrics: SuiteMetrics;
 }
 
@@ -69,6 +73,12 @@ export interface SuiteMetrics {
 	tasks: number;
 }
 
+function claimedPass(attempt: AttemptResult): boolean {
+	return (
+		attempt.error === undefined && attempt.evaluation?.kind !== "visible-replay" && attempt.finalState === "passed"
+	);
+}
+
 /** Computes the suite metrics. Pure, so the dashboard and tests agree. */
 export function computeMetrics(attempts: AttemptResult[]): SuiteMetrics {
 	const byTask = new Map<string, AttemptResult[]>();
@@ -84,15 +94,15 @@ export function computeMetrics(attempts: AttemptResult[]): SuiteMetrics {
 	let tokens = 0;
 	for (const taskAttempts of byTask.values()) {
 		const first = taskAttempts[0];
-		if (first?.finalState === "passed" && first.holdoutPassed) passAt1 += 1;
-		if (taskAttempts.some((attempt) => attempt.finalState === "passed" && attempt.holdoutPassed)) {
+		if (first && claimedPass(first) && first.holdoutPassed === true) passAt1 += 1;
+		if (taskAttempts.some((attempt) => claimedPass(attempt) && attempt.holdoutPassed === true)) {
 			bestAtK += 1;
 			solved += 1;
 		}
 		for (const attempt of taskAttempts) {
-			if (attempt.finalState === "passed") {
+			if (claimedPass(attempt)) {
 				claimed += 1;
-				if (!attempt.holdoutPassed) falseCompletions += 1;
+				if (attempt.holdoutPassed !== true) falseCompletions += 1;
 			}
 			cost += attempt.costUsd;
 			wallClockMs += attempt.wallClockMs;
@@ -120,16 +130,47 @@ export interface SuiteManifest {
 	holdoutTasks?: string[];
 }
 
+const present = (input: unknown): input is string => typeof input === "string" && input.trim().length > 0;
+const stringList = (input: unknown): input is string[] => Array.isArray(input) && input.every(present);
+
+function validateTasks(tasks: BenchTask[], source: string): Set<string> {
+	if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`${source} has no tasks`);
+	const ids = new Set<string>();
+	for (const task of tasks) {
+		// Empty visible gates are allowed on holdout-only tasks. Empty evaluators are never useful.
+		if (
+			!present(task?.id) ||
+			!present(task.goal) ||
+			!stringList(task.gate) ||
+			(task.holdout !== undefined && (!stringList(task.holdout) || !task.holdout.length)) ||
+			(!task.gate.length && !task.holdout?.length)
+		)
+			throw new Error(
+				`task ${task?.id ?? "<unnamed>"} in ${source} needs id, goal, and nonblank gate or holdout commands`,
+			);
+		if (ids.has(task.id)) throw new Error(`duplicate task id ${task.id} in ${source}`);
+		if (task.tags !== undefined && !stringList(task.tags)) throw new Error(`invalid tags for task ${task.id}`);
+		if (task.maxUsd !== undefined && (!Number.isFinite(task.maxUsd) || task.maxUsd < 0))
+			throw new Error(`invalid maxUsd for task ${task.id}`);
+		ids.add(task.id);
+	}
+	return ids;
+}
+
 export function loadSuite(path: string): SuiteManifest {
 	const manifest = JSON.parse(readFileSync(path, "utf8")) as SuiteManifest;
-	const base = dirname(path);
-	for (const task of manifest.tasks ?? [])
-		if (task.fixture && !isAbsolute(task.fixture)) task.fixture = join(base, task.fixture);
-	if (!Array.isArray(manifest.tasks) || manifest.tasks.length === 0) throw new Error(`${path} has no tasks`);
+	const ids = validateTasks(manifest?.tasks, path);
+	if (manifest.holdoutTasks !== undefined) {
+		if (!stringList(manifest.holdoutTasks)) throw new Error(`invalid holdoutTasks in ${path}`);
+		const reserved = new Set<string>();
+		for (const id of manifest.holdoutTasks) {
+			if (!ids.has(id)) throw new Error(`unknown holdout task ${id} in ${path}`);
+			if (reserved.has(id)) throw new Error(`duplicate holdout task ${id} in ${path}`);
+			reserved.add(id);
+		}
+	}
 	for (const task of manifest.tasks) {
-		// An empty gate is allowed when a holdout judges the result: the mission must draft its own checks.
-		if (!task.id || !task.goal || !Array.isArray(task.gate) || (task.gate.length === 0 && !task.holdout?.length))
-			throw new Error(`task ${task.id ?? "<unnamed>"} in ${path} needs id, goal, and a gate or a holdout`);
+		if (task.fixture) task.fixture = resolve(dirname(path), task.fixture);
 	}
 	return manifest;
 }
@@ -151,30 +192,43 @@ export interface RunSuiteOptions {
 /** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
 export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const startedAt = new Date().toISOString();
+	validateTasks(options.suite.tasks, options.suite.name);
 	const tasks = options.tags?.length
 		? options.suite.tasks.filter((task) => task.tags?.some((tag) => options.tags?.includes(tag)))
 		: options.suite.tasks;
+	if (!tasks.length) throw new Error(`no tasks matched tags: ${options.tags?.join(", ")}`);
 	const attemptsPerTask = options.attempts ?? 1;
+	if (!Number.isSafeInteger(attemptsPerTask) || attemptsPerTask <= 0)
+		throw new Error("attempts must be a positive integer");
 	const results: AttemptResult[] = [];
+	const observerErrors: string[] = [];
+	const config = structuredClone(options.config);
 	for (const task of tasks) {
 		for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {
+			const start = Date.now();
+			let result: AttemptResult;
 			try {
-				const result = await options.runner(task, options.config, attempt);
-				results.push(result);
-				options.onAttempt?.(result);
+				const observed = await options.runner(structuredClone(task), structuredClone(config), attempt);
+				if (observed.taskId !== task.id) throw new Error(`expected task ${task.id}, received ${observed.taskId}`);
+				result = structuredClone(observed);
 			} catch (error) {
-				const failure: AttemptResult = {
+				result = {
 					taskId: task.id,
 					finalState: "failed",
 					holdoutPassed: false,
 					costUsd: 0,
-					wallClockMs: 0,
+					wallClockMs: Date.now() - start,
 					tokens: 0,
 					turns: 0,
-					error: (error as Error).message,
+					error: error instanceof Error ? error.message : String(error),
 				};
-				results.push(failure);
-				options.onAttempt?.(failure);
+			}
+			results.push(result);
+			// A broken progress sink must neither mutate a verdict nor create a second attempt.
+			try {
+				await options.onAttempt?.(structuredClone(result));
+			} catch (error) {
+				observerErrors.push(`${task.id} #${attempt}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
 	}
@@ -183,7 +237,8 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		label: options.suite.name,
 		startedAt,
 		finishedAt: new Date().toISOString(),
-		config: options.config,
+		config,
+		...(observerErrors.length ? { observerErrors } : {}),
 		variant: "default",
 		attempts: results,
 		metrics: computeMetrics(results),
@@ -226,7 +281,11 @@ export function reportRun(run: RunRecord): string {
 		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${(m.falseCompletionRate * 100).toFixed(1)}%`,
 		`cost/solved ${m.costPerSolved === undefined ? "n/a" : `$${m.costPerSolved.toFixed(2)}`} · ${(m.wallClockMs / 1000).toFixed(0)}s · ${m.tokens} tokens`,
 	];
-	const failures = run.attempts.filter((attempt) => attempt.error);
-	if (failures.length > 0) lines.push(`errors: ${failures.length} (${failures[0].error})`);
+	const replays = run.attempts.filter((attempt) => attempt.evaluation?.kind === "visible-replay");
+	if (replays.length) lines.push(`visible replays: ${replays.length} (no independent verdict)`);
+	const failures = run.attempts.filter((attempt) => attempt.error !== undefined);
+	if (failures.length > 0) lines.push(`runner errors: ${failures.length} (${failures[0].error})`);
+	if (run.observerErrors?.length)
+		lines.push(`reporting errors: ${run.observerErrors.length} (${run.observerErrors[0]})`);
 	return lines.join("\n");
 }

@@ -90,6 +90,61 @@ describe("runSuite", () => {
 		expect(reportRun(run)).toContain("1/2 solved");
 	});
 
+	it("does not let a progress callback change scores or create phantom attempts", async () => {
+		let callbacks = 0;
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "passed", true),
+			onAttempt: async (progress) => {
+				callbacks++;
+				progress.holdoutPassed = false;
+				if (callbacks === 1) throw new Error("progress sink offline");
+			},
+		});
+		expect(callbacks).toBe(2);
+		expect(run.attempts).toHaveLength(2);
+		expect(run.metrics.solved).toBe(2);
+		expect(run.observerErrors).toEqual(["a #1: progress sink offline"]);
+		expect(reportRun(run)).toContain("reporting errors: 1");
+	});
+
+	it("rejects mismatched task identities and inconsistent runner outputs", async () => {
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) =>
+				task.id === "a"
+					? attempt("b", "passed", true)
+					: { ...attempt("b", "passed", true), error: "worker stopped unexpectedly" },
+		});
+		expect(run.attempts.map((item) => item.taskId)).toEqual(["a", "b"]);
+		expect(run.metrics.solved).toBe(0);
+		expect(run.metrics.tasks).toBe(2);
+		expect(reportRun(run)).toContain("runner errors: 2");
+	});
+
+	it("keeps the suite configuration and task stable across repeats", async () => {
+		const config = defaultConfig();
+		const original = config.loop.workerTurnCap;
+		const caps: number[] = [];
+		const run = await runSuite({
+			suite,
+			config,
+			attempts: 2,
+			runner: async (task, current) => {
+				caps.push(current.loop.workerTurnCap);
+				current.loop.workerTurnCap = 0;
+				const id = task.id;
+				task.id = "other";
+				return attempt(id, "passed", true);
+			},
+		});
+		expect(caps).toEqual([original, original, original, original]);
+		expect(run.config.loop.workerTurnCap).toBe(original);
+		expect(run.attempts.map((item) => item.taskId)).toEqual(["a", "a", "b", "b"]);
+	});
+
 	it("filters by tag", async () => {
 		const run = await runSuite({
 			suite,

@@ -1,0 +1,31 @@
+{
+	"name": "bedrock-swe",
+	"description": "Small integration tasks with distinct visible examples and external behavior checks. Use the search tag for tuning. Reserve promotion for the frozen variant.",
+	"tasks": [
+		{
+			"id": "ndjson-stream",
+			"goal": "Production batches split UTF-8 and JSON records across arbitrary chunk boundaries. Fix Decoder in decoder.cjs to implement the documented streaming contract. Keep the API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/ndjson-stream",
+			"gate": ["node test.cjs"],
+			"holdout": ["node holdout.js"],
+			"tags": ["search", "streaming", "medium"]
+		},
+		{
+			"id": "release-plan",
+			"goal": "The release CLI publishes dependent packages too early and prints plans for cyclic graphs. Repair node release.cjs and the planner using README.md as the contract. Keep the public entry points and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/release-plan",
+			"gate": ["node test.cjs"],
+			"holdout": ["node holdout.js"],
+			"tags": ["search", "cli", "hard"]
+		},
+		{
+			"id": "async-pool",
+			"goal": "A burst of image jobs starts too many simultaneous uploads. Fix mapLimit in pool.cjs, including order, partial failure and cancellation semantics in README.md. Keep the API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/async-pool",
+			"gate": ["node test.cjs"],
+			"holdout": ["node holdout.js"],
+			"tags": ["promotion", "async", "hard"]
+		}
+	],
+	"holdoutTasks": ["async-pool"]
+}

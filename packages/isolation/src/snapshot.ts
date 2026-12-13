@@ -43,7 +43,7 @@ function stageProject(repo: string, env: Record<string, string> = {}) {
 		const restore = git(repo, ["reset", "-q", "HEAD", "--", ":(top).bedrock"]);
 		if (!restore.ok) throw new Error(`cannot exclude harness state: ${restore.stderr}`);
 	}
-	const tracked = git(repo, [...config, "add", "-u", "--", ":/"], env);
+	const tracked = git(repo, [...config, "add", "-u"], env);
 	if (!tracked.ok) throw new Error(`cannot update tracked files: ${tracked.stderr}`);
 }
 

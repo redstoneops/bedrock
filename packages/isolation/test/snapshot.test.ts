@@ -43,6 +43,18 @@ afterEach(() => {
 });
 
 describe("snapshots and candidates", () => {
+	it("accepts an empty Git tree containing only new runtime files", () => {
+		const dir = mkdtempSync(join(tmpdir(), "bedrock-empty-"));
+		dirs.push(dir);
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+		git("init", "-q");
+		git("-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "init");
+		mkdirSync(join(dir, ".bedrock"));
+		writeFileSync(join(dir, ".bedrock", "progress"), "starting");
+		const base = snapshotCommit(dir);
+		expect(git("ls-tree", "-r", base)).toBe("");
+		expect(workspaceMatchesCommit(dir, base)).toBe(true);
+	});
 	it("checks the full checkout against a snapshot while preserving staged edits and HEAD", () => {
 		const dir = repo();
 		const path = join(dir, "a.txt");

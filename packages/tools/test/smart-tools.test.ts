@@ -156,13 +156,17 @@ describe("inline edit tag recovery and card labels", () => {
 
 		const { ctx } = workspace({});
 		const bash = createBashTool(ctx);
+		// An immediate process.exit() can drop buffered stdout on a CI pipe.
 		const res = await bash.execute("1", {
 			command:
-				"node -e \"for(let i=0;i<300;i++)console.log('noise '+i);console.error('src/a.ts:9:1: error TS2304: Cannot find name foo');for(let i=0;i<300;i++)console.log('tail '+i);process.exit(1)\"",
+				"node -e \"for(let i=0;i<300;i++)console.log('noise '+i);console.error('src/a.ts:9:1: error TS2304: Cannot find name foo');for(let i=0;i<300;i++)console.log('tail '+i);process.exitCode=1\"",
 		});
 		expect(res.isError).toBe(true);
 		const out = (res.content[0] as { text: string }).text;
 		expect(out).toContain("Key errors:");
+		expect(out).toContain("201 lines /");
+		expect(out).toContain("tail 299");
+		expect(out).toContain("full output: artifact");
 		expect(out).toContain("error TS2304: Cannot find name foo");
 	});
 });

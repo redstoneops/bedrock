@@ -479,6 +479,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const allWorktrees: Array<{ worktree: Worktree; candidate?: CandidateView }> = [];
 	let winner: CandidateView | undefined;
 	let draft: CandidateView | undefined;
+	let openOutcome: WorkerOutcome | undefined;
 	const observations = observeChecks();
 	let refine: RefineBrief | undefined;
 	let parallelism = 1;
@@ -799,6 +800,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		);
 		workersUsed += workers.length;
 		for (const outcome of outcomes) summaries.push(outcome.report.summary);
+		if (openTask) openOutcome = outcomes[0];
 		if (controller?.cancelled) break;
 		const allFatalProviderError =
 			outcomes.length > 0 &&
@@ -1272,8 +1274,44 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			undefined,
 		);
 	const review = draft && !appliedRisk && !controller?.cancelled ? observations.review(draft) : undefined;
+	// An open task has one worker. Cancellation can bypass candidate creation.
+	// Count only changes we can actually observe, including removals and reversions.
+	let partial: ProofOfWork["partial"];
+	let unfinishedStat: ProofOfWork["diffStat"] | undefined;
+	if (openTask && !output && openOutcome) {
+		const reason = controller?.cancelled
+			? "cancelled"
+			: openOutcome.error
+				? "provider"
+				: openOutcome.turnCapReached
+					? "turn-limit"
+					: openOutcome.report.blocked
+						? "blocked"
+						: "interrupted";
+		if (initialFiles && initialTree) {
+			const after: FileSnapshot = new Map();
+			if (treeHash(primary, after)) {
+				const observed = fileChanges(initialFiles, after);
+				unfinishedStat = observed.stat;
+				partial = { reason, turns: openOutcome.turns, location: "workspace", files: observed.paths };
+			}
+		} else if (
+			bestFailed &&
+			kept.some((item) => item.commit === bestFailed.commit && item.label === bestFailed.branch)
+		) {
+			unfinishedStat = bestFailed.diffStat;
+			partial = {
+				reason,
+				turns: openOutcome.turns,
+				location: "branch",
+				branch: bestFailed.branch,
+				files: [...bestFailed.gate.integrity.changedPaths],
+			};
+		}
+	}
 	const proof: ProofOfWork = {
 		...(review ? { review } : {}),
+		...(partial ? { partial } : {}),
 		...(coaching.length ? { coaching } : {}),
 		missionId: mission.id,
 		finalState,
@@ -1282,9 +1320,9 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			(review
 				? "For review. No independent checks were configured."
 				: openTask && !controller?.cancelled
-					? "The worker did not return a complete, reviewable response."
+					? incompleteSummary(openOutcome)
 					: explainFinalState(finalState, winner ? [winner.gate] : results)),
-		diffStat: output?.diffStat ?? { files: 0, additions: 0, deletions: 0 },
+		diffStat: output?.diffStat ?? unfinishedStat ?? { files: 0, additions: 0, deletions: 0 },
 		gate: shown,
 		delivery,
 		evidence: [...evidenceIds].reverse(),
@@ -1467,6 +1505,14 @@ function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 		}
 	}
 	return { stat, paths: paths.sort(), fileOnly };
+}
+
+function incompleteSummary(outcome: WorkerOutcome | undefined): string {
+	if (outcome?.error) return "A model request failed before the worker could finish.";
+	if (outcome?.turnCapReached)
+		return `Turn limit reached after ${outcome.turns} ${outcome.turns === 1 ? "turn" : "turns"}. No final response.`;
+	if (outcome?.report.blocked) return "The worker reported a blocker before finishing.";
+	return "The worker did not return a complete, reviewable response.";
 }
 
 function workingTreeDiff(workspace: string, base: string): string {

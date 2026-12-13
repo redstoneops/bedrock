@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
@@ -299,6 +299,43 @@ describe("completion guarantees", () => {
 
 	const writeProgress = () =>
 		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
+
+	it.each(["workspace", "branch", "cancelled"] as const)(
+		"keeps unfinished %s changes separate from a response",
+		async (mode) => {
+			const root = mode === "branch" ? repo({ "README.md": "base\n" }) : worktreeRoot();
+			const controller = new MissionController();
+			const { ai } = aiWith([writeProgress()]);
+			const result = await run(root, ai, {
+				turnCap: 1,
+				controller,
+				stateDir: join(root, ".bedrock"),
+				onEvent(event) {
+					if (mode === "cancelled" && event.type === "tool_call" && event.card.status === "ok")
+						controller.cancel();
+				},
+			});
+			expect(result.finalState).toBe(mode === "cancelled" ? "cancelled" : "unverified");
+			expect(result.winner).toBeUndefined();
+			expect(result.proof.review).toBeUndefined();
+			expect(result.proof.delivery).toBeUndefined();
+			expect(result.proof.diffStat).toEqual({ files: 1, additions: 1, deletions: 0 });
+			expect(result.proof.partial).toMatchObject({
+				reason: mode === "cancelled" ? "cancelled" : "turn-limit",
+				location: mode === "branch" ? "branch" : "workspace",
+				files: ["PROGRESS.md"],
+			});
+			if (mode !== "cancelled") expect(result.proof.summary).toContain("Turn limit reached after 1 turn.");
+			if (mode === "branch") {
+				expect(result.proof.partial?.branch).toBe(result.proof.checkpoints[0].label);
+				expect(existsSync(join(root, "PROGRESS.md"))).toBe(false);
+			} else expect(readFileSync(join(root, "PROGRESS.md"), "utf8")).toBe("partial\n");
+			const proof = readFileSync(result.proofPath!, "utf8");
+			expect(proof).toContain("## Unfinished work");
+			expect(proof).toContain("PROGRESS.md");
+			expect(proof).not.toContain("## Worker response");
+		},
+	);
 
 	it("starts an open task on the first model call and reports observed files without certifying the answer", async () => {
 		const root = worktreeRoot();

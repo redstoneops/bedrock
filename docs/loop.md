@@ -132,3 +132,16 @@ running commands and checks through one `AbortSignal`, and the final state becom
 `passed` (a candidate passed at least one executed check with a clean integrity report), `unverified`
 (integrity findings, or no check ran at all — an empty gate can never pass and stops after one round),
 `exhausted` (budget), `partial` (some checks passed), `failed`, or `cancelled`.
+
+### Unfinished work
+
+An open task that stops before its final answer can still leave useful files.
+Look for `proof.partial` or the **Unfinished work** section of the saved proof.
+In a local folder the list compares the final snapshot to the starting one, including
+changes made outside the worker. For a retained Git candidate, inspect the named
+branch. It has not been applied to your checkout. A cancellation before Git inspection
+can instead leave a checkpoint with a path to the unfinished checkout.
+
+The limit reason and turn count follow the distinction in
+[Prime Agent's autonomous limits](https://github.com/PrimeIntellect-ai/prime-agent/blob/35ca7fa/crates/pa-core/src/autonomous/mod.rs).
+A partial observation never authorizes publication, a review response or a passing verdict.

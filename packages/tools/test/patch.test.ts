@@ -37,6 +37,43 @@ async function call(tool: { execute: unknown }, params: object): Promise<AgentTo
 const text = (result: AgentToolResult<unknown>) => (result.content[0]?.type === "text" ? result.content[0].text : "");
 
 describe("apply_patch grammar", () => {
+	it.each([
+		["*** Update File: old.ts\n*** Move to: present.ts", "already exists"],
+		["*** Update File: old.ts\n*** Move to: ./old.ts", "Repeated path"],
+		["*** Update File: old.ts\n-old\n+first\n*** Update File: ./old.ts\n-old\n+last", "Repeated path"],
+		["*** Add File: next.ts\n+new\n*** Add File: ./next.ts\n+other", "Repeated path"],
+		["*** Update File: old.ts\n*** Move to: next.ts\n*** Add File: next.ts\n+other", "Repeated path"],
+		["*** Delete File: old.ts\n*** Add File: old.ts/child.ts\n+new", "both a file and a directory"],
+		["*** Add File: child/file.ts\n+new\n*** Add File: child\n+new", "both a file and a directory"],
+	])("preflights colliding patch targets before writing %j", async (body, message) => {
+		const ctx = context({ "old.ts": "old\n", "present.ts": "owned\n" });
+		const patch = `*** Begin Patch\n*** Add File: first.ts\n+early\n${body}\n*** End Patch`;
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain(message);
+		expect(readFileSync(join(ctx.workspace, "old.ts"), "utf8")).toBe("old\n");
+		expect(readFileSync(join(ctx.workspace, "present.ts"), "utf8")).toBe("owned\n");
+		expect(existsSync(join(ctx.workspace, "first.ts"))).toBe(false);
+		expect(existsSync(join(ctx.workspace, "next.ts"))).toBe(false);
+		expect(existsSync(join(ctx.workspace, "child"))).toBe(false);
+	});
+
+	it("requests permission for the entire patch including move destinations", async () => {
+		const ctx = context({ "old.ts": "original\n" });
+		ctx.sandbox = new Sandbox({ workspace: ctx.workspace, preset: "strict", autonomous: false });
+		const requests: string[][] = [];
+		ctx.onPermission = async (request) => {
+			requests.push([...(request.paths ?? [])]);
+			return false;
+		};
+		const patch = "*** Begin Patch\n*** Update File: old.ts\n*** Move to: moved.ts\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(requests).toEqual([[join(ctx.workspace, "old.ts"), join(ctx.workspace, "moved.ts")]]);
+		expect(readFileSync(join(ctx.workspace, "old.ts"), "utf8")).toBe("original\n");
+		expect(existsSync(join(ctx.workspace, "moved.ts"))).toBe(false);
+	});
+
 	it("parses add, update with move, and delete", () => {
 		const parsed = parseApplyPatch(
 			"*** Begin Patch\n*** Add File: n.ts\n+one\n*** Update File: a.ts\n*** Move to: b.ts\n@@ fn\n x\n-y\n+z\n*** Delete File: old.ts\n*** End Patch",

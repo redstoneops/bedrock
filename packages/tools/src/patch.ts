@@ -199,7 +199,7 @@ export function createApplyPatchTool(ctx: ToolContext): AgentTool<typeof applyPa
 +file content
 *** Delete File: src/old.ts
 *** End Patch
-Include three lines of context around each change so the hunk is unambiguous. All files are checked before any is written.`,
+Include three lines of context around each change. Use one operation per file and one Update with multiple hunks for separate changes. Move destinations must be new. All files are checked before any is written.`,
 		parameters: applyPatchParameters,
 		execute: async (
 			_toolCallId,
@@ -207,13 +207,38 @@ Include three lines of context around each change so the hunk is unambiguous. Al
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
 			const parsed = parseApplyPatch(params.patch);
 			if (!parsed.ok) return failure(parsed.error);
-			type Planned = { absolute: string; relative: string; before: string; after?: string; removeFrom?: string };
-			const planned: Planned[] = [];
+			type Location = { absolute: string; relative: string };
+			const requests: { operation: PatchOperation; resolved: Location; target?: Location }[] = [];
+			const targets = new Map<string, string>();
 			for (const operation of parsed.operations) {
 				const resolved = resolveInside(ctx.workspace, operation.path);
 				if (!resolved.ok) return failure(resolved.error);
-				const permission = ctx.sandbox.check({ tool: "apply_patch", paths: [resolved.absolute] });
-				if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+				const target =
+					operation.kind === "update" && operation.moveTo
+						? resolveInside(ctx.workspace, operation.moveTo)
+						: undefined;
+				if (target && !target.ok) return failure(target.error);
+				for (const path of target ? [resolved, target] : [resolved]) {
+					if (targets.has(path.absolute))
+						return failure(`Repeated path ${path.relative}. Use one update with multiple hunks.`);
+					targets.set(path.absolute, path.relative);
+				}
+				requests.push({ operation, resolved, target });
+			}
+			for (const path of targets.keys()) {
+				for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+					if (targets.has(parent)) return failure(`${targets.get(parent)} cannot be both a file and a directory.`);
+				}
+			}
+			const request = { tool: "apply_patch", paths: [...targets.keys()] };
+			const permission = ctx.sandbox.check(request);
+			if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
+				return failure(`not approved: ${permission.reason}`);
+
+			type Planned = { absolute: string; relative: string; before: string; after?: string; removeFrom?: string };
+			const planned: Planned[] = [];
+			for (const { operation, resolved, target } of requests) {
 				const exists = existsSync(resolved.absolute);
 				if (operation.kind === "add") {
 					if (exists) return failure(`${resolved.relative} already exists; use *** Update File`);
@@ -236,9 +261,9 @@ Include three lines of context around each change so the hunk is unambiguous. Al
 					const before = readFileSync(resolved.absolute, "utf8");
 					const applied = applyHunks(before, operation.hunks, resolved.relative);
 					if (!applied.ok) return failure(applied.error);
-					if (operation.moveTo) {
-						const target = resolveInside(ctx.workspace, operation.moveTo);
-						if (!target.ok) return failure(target.error);
+					if (target) {
+						if (existsSync(target.absolute))
+							return failure(`${target.relative} already exists. Choose a new destination.`);
 						planned.push({
 							absolute: target.absolute,
 							relative: target.relative,

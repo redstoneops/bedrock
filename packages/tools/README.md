@@ -64,3 +64,10 @@ New files can use plain content without a header.
 
 Use UTF-8 text. `read` rejects malformed bytes before generating a tag, and
 `code`, `edit` and `write` reject incomplete Unicode characters before saving.
+
+## Optional patch tools
+
+Pass `edits: ["hashline", "patch", "str_replace"]` to `createTools` to include
+the optional editors. For `apply_patch`, use one operation per file. Group
+separate hunks in the same update. A move needs a new destination. The tool
+checks all paths together, including both ends of a move.

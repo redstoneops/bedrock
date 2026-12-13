@@ -123,6 +123,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				turnCap: options.turnCap ?? config.loop.workerTurnCap,
 				onEvent: options.onEvent,
 				...options.features,
+				strictGate: true,
 			});
 			return {
 				taskId: task.id,

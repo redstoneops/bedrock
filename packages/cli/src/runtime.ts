@@ -2,7 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	Ai,
 	configuredProviders,
@@ -158,16 +158,27 @@ export function createRuntime(options: RuntimeOptions): Runtime {
  * uncommitted `.git/info/exclude` (never to a tracked .gitignore).
  */
 export function excludeStateDir(workspace: string, stateDir: string): void {
-	const gitDir = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: workspace, encoding: "utf8" });
-	if (gitDir.status !== 0) return;
-	const relative = stateDir.startsWith(`${workspace}/`) ? stateDir.slice(workspace.length + 1) : undefined;
-	if (!relative) return;
-	const ignored = spawnSync("git", ["check-ignore", "-q", relative], { cwd: workspace });
-	if (ignored.status === 0) return;
-	const exclude = join(workspace, gitDir.stdout.trim(), "info", "exclude");
+	const local = relative(workspace, stateDir);
+	if (!local || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local) || /[\r\n]/.test(local)) return;
+	const paths = spawnSync("git", ["rev-parse", "--git-common-dir", "--show-prefix"], {
+		cwd: workspace,
+		encoding: "utf8",
+	});
+	if (paths.status !== 0) return;
+	// Git anchors info/exclude patterns at the checkout root, even from nested workspaces.
+	const lines = paths.stdout.split("\n");
+	const [commonDir, prefix] = lines;
+	if (!commonDir || lines.length !== 3 || paths.stdout.includes("\r")) return;
+	const dir = local.split(sep).join("/");
+	const ignored = spawnSync("git", ["check-ignore", "-q", "--", `./${dir}/`], { cwd: workspace });
+	if (ignored.status !== 1) return;
+	const literal = (prefix + dir).replace(/[\\*?[\]]/g, "\\$&");
+	const pattern = `/${literal}/`;
+	const exclude = resolve(workspace, commonDir, "info", "exclude");
 	const existing = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-	mkdirSync(join(exclude, ".."), { recursive: true });
-	appendFileSync(exclude, `${existing.endsWith("\n") || existing.length === 0 ? "" : "\n"}/${relative}/\n`);
+	if (existing.split(/\r?\n/).includes(pattern)) return;
+	mkdirSync(dirname(exclude), { recursive: true });
+	appendFileSync(exclude, `${existing.endsWith("\n") || existing.length === 0 ? "" : "\n"}${pattern}\n`);
 }
 
 /** True when the process can talk to a human (a TTY on stdin). */

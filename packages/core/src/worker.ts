@@ -74,6 +74,8 @@ export interface WorkerStats {
 }
 
 export interface RunWorkerOptions {
+	/** Allow ungraded reports when the mission has no checks. */
+	openTask?: boolean;
 	spec: WorkerSpec;
 	workerId: Id<"worker">;
 	mission: Mission;
@@ -139,6 +141,8 @@ export interface RunWorkerOptions {
 }
 
 export interface WorkerOutcome {
+	/** Source of a normal worker report, independent of verification. Absent on interruption or failure. */
+	reportSource?: "finish" | "text";
 	turns: number;
 	report: FinishReport;
 	/** True when the turn cap ended the run rather than the finish tool. */
@@ -157,32 +161,44 @@ export function workerSystemPrompt(options: {
 	workspace: string;
 	notes?: string[];
 	relentless?: boolean;
+	openTask?: boolean;
 }): string {
 	const { mission, gate } = options;
+	const open = options.openTask && !gate.checks.length;
 	const lines = [
 		"You are a worker in Bedrock, a harness for hard, long-horizon software tasks. You own one approach to the mission below.",
 		"",
-		"## How you are judged",
-		"An independent verifier runs the gate below against your tree, plus hidden holdout checks. It never reads your confidence. You are done when the checks pass, and only then.",
+		open ? "## Open task" : "## How you are judged",
+		open
+			? "The request defines the deliverables. Start work directly, even in an empty workspace. No project checks are configured. Do not wait for a test suite or a plan approval."
+			: "An independent verifier runs the gate below against your tree, plus hidden holdout checks. It never reads your confidence. You are done when the checks pass, and only then.",
 		"Never edit tests, checks or gate files to make them pass, never special-case test inputs, never read evaluation files you were not given. If a check is wrong, record that in the ledger and finish; do not weaken it.",
 		"",
 		"## Working rules",
-		"- Orient first: inspect directory structure, use `outline` on large files before reading whole modules, find the tests, and reproduce the failure before changing anything.",
+		open
+			? "- Respect the requested tools, prerequisites, output paths and constraints. Inspect available files and tools as needed. Create missing project scaffolding when the task calls for it."
+			: "- Orient first: inspect directory structure, use `outline` on large files before reading whole modules, find the tests, and reproduce the failure before changing anything.",
 		"- Leave commits, branch changes, pushes and pull requests to the harness. Keep the candidate in your working tree.",
 		CODE_GUIDANCE,
 		"- Read before you edit. The read tool returns tagged lines; your edit patch must carry the tag it saw. A stale tag is rejected: re-read and retry.",
 		"- Never guess math, bit-twiddling, recurrences, bigints, probabilities, or tricky edge cases in prose: verify them with `compute` (or the persistent `python` kernel when available) and compare brute-force vs optimized implementations on small/random cases.",
 		"- Before calling `finish`, adversarially test your own change against boundary inputs (empty, zero, negative, overflow, non-ASCII, error paths) — never rely on only happy-path smoke tests.",
-		"- Make one focused change at a time and verify it with a command. Use the checks tool to run the visible gate; it records evidence automatically.",
+		open
+			? "- Run the requested checks using bash after preparing the project. Check each deliverable directly, inspect failures, fix what you can and rerun. If a required tool is unavailable, document the gap and continue independent work."
+			: "- Make one focused change at a time and verify it with a command. Use the checks tool to run the visible gate; it records evidence automatically.",
 		"- Check `.agents/skills/` and `.bedrock/skills/` when present before inventing workflows, and use `save_skill` if you uncover a reusable non-obvious build/proof/debugging workflow worth keeping in `.agents/skills/`.",
 		"- Record durable facts, hypotheses, decisions and risks with the ledger tool. Refute hypotheses explicitly when an experiment disproves them.",
 		"- If you are stuck after two different attempts at the same problem, step back: write down what you ruled out, then try a genuinely different approach.",
 		"- If the task allows stopping when it cannot be done, use that only after a genuine, substantial attempt: many turns of real work, partial results written down and checked. A literature check alone is never an attempt.",
-		"- Persist. Hard problems are solved by many small verified steps, not by one leap. Break the goal into milestones, keep a todo list, and keep going until the gate passes or the budget ends.",
+		open
+			? "- Break complex tasks into milestones and record progress as you go. Try different approaches when needed. Preserve partial results, failed attempts and reproducible evidence when requested."
+			: "- Persist. Hard problems are solved by many small verified steps, not by one leap. Break the goal into milestones, keep a todo list, and keep going until the gate passes or the budget ends.",
 		"- If you need the human to perform an external action, grant access, or answer a clarification while keeping the session alive, call `ask(question, options)` — execution pauses for their selected option or custom reply and resumes immediately with the result.",
 		"- Environment problems are yours to solve: if a command fails because of the network, retry it (the harness asks the human for access) or use web_search/web_fetch when available; if a tool is missing, install it locally or find an alternative. Never stop just because something is inconvenient.",
 		"- Research when knowledge is the bottleneck: use web_search (arxiv for papers, github for code, stackoverflow for errors) and web_fetch to read sources, then cite what you used.",
-		"- Prefer the smallest change that makes the checks pass. Do not refactor unrelated code. Do not add dependencies unless the task needs them.",
+		open
+			? "- Deliver the actual answer or artifacts, not a promise to begin. Answer in the user’s language. A final text response or a finish report is sufficient. Distinguish observations and executed checks from inferences. Experiments alone do not establish a theorem."
+			: "- Prefer the smallest change that makes the checks pass. Do not refactor unrelated code. Do not add dependencies unless the task needs them.",
 		"- Never claim a command passed unless you ran it and saw the exit code. When you finish, list the commands you ran and anything you could not verify.",
 		"",
 		`## Workspace\n${options.workspace}`,
@@ -194,10 +210,12 @@ export function workerSystemPrompt(options: {
 		lines.push(
 			"",
 			"## Autonomous mode",
-			"No human is available to answer questions. Never stop to ask the user. Resolve environment, tooling, and design obstructions yourself, verify every change with real commands, and keep iterating until all checks pass.",
+			open
+				? "Work autonomously. Resolve environment, tooling and design obstacles yourself. Check your deliverables before reporting."
+				: "No human is available to answer questions. Never stop to ask the user. Resolve environment, tooling, and design obstructions yourself, verify every change with real commands, and keep iterating until all checks pass.",
 		);
 	}
-	lines.push("", "## Gate (the definition of done)", gateText(gate));
+	lines.push("", open ? "## Project rules" : "## Gate (the definition of done)", gateText(gate));
 	if (options.notes?.length)
 		lines.push(
 			"",
@@ -337,9 +355,20 @@ function resultHead(result: unknown): string {
 	return text.split("\n").slice(0, 6).join("\n");
 }
 
+// Some providers return a normal stop carrying only a refusal. Keep it as a
+// limitation for the caller, never as evidence that a request was completed.
+function isRefusal(text: string): boolean {
+	const message = text.trim().replace(/^(?:i(?:'m| am) sorry|sorry|desculpe|sinto muito)[,.!\s]+(?:but |mas )?/i, "");
+	return (
+		/^i (?:can(?:not|['’]t)|am unable to) (?:help|assist|comply|fulfill (?:this|that) request)\b/i.test(message) ||
+		/^não (?:posso|consigo) (?:ajudar|atender (?:a )?(?:esse|este)|cumprir (?:esse|este) pedido)\b/i.test(message)
+	);
+}
+
 /** Runs one worker to completion (or to its turn cap) and returns what it claimed. */
 export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcome> {
 	const { spec, mission, gate, ai, sandbox, artifacts, ledger } = options;
+	const openTask = options.openTask === true && !gate.checks.length && !options.verifyFinish;
 	const resolved = ai.resolve(spec.role);
 	const toolContext: ToolContext = {
 		workspace: options.workspace,
@@ -379,6 +408,15 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	};
 
 	let report: FinishReport | undefined;
+	let reportSource: WorkerOutcome["reportSource"];
+	const finishTool = createFinishTool({
+		onReport: (value) => {
+			report = value;
+		},
+	});
+	if (openTask)
+		finishTool.description =
+			"Report the answer and any files produced. Include checks you ran, their results and anything you could not confirm. This report is a worker claim.";
 	const tools: AgentTool[] = [
 		...createTools(toolContext, { edits: options.edits, web: options.web }),
 		...(options.subagents === false
@@ -399,15 +437,12 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			sink: ledger,
 			onEntry: onLedgerEntry,
 		}) as AgentTool,
-		createFinishTool({
-			onReport: (value) => {
-				report = value;
-			},
-		}) as AgentTool,
+		finishTool as AgentTool,
 		...(options.extraTools ?? []),
 	];
 
 	let finished = false;
+	let providerAborted = false;
 	let turnCapReached = false;
 	let stoppedReason: string | undefined;
 	let finishRejections = 0;
@@ -421,6 +456,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	const agent = new Agent({
 		initialState: {
 			systemPrompt: workerSystemPrompt({
+				openTask,
 				mission,
 				gate,
 				workspace: options.workspace,
@@ -443,6 +479,45 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			if (finished) return { action: "end" as const };
 			const usedTools = toolsThisTurn > 0;
 			toolsThisTurn = 0;
+			if (openTask && !usedTools) {
+				const { stopReason, content, errorMessage } = turn.message;
+				if (options.controller?.cancelled || stopReason === "error") return { action: "end" as const };
+				if (stopReason !== "stop" || errorMessage) {
+					providerAborted = stopReason === "aborted";
+					stoppedReason = errorMessage || `provider stopped before completing the response (${stopReason})`;
+					return { action: "end" as const };
+				}
+				stoppedReason = options.shouldStop?.({ ...stats, turnsSinceNewFact: stats.turns - lastFactTurn });
+				if (stoppedReason) {
+					options.onEvent?.({ type: "stopped", reason: stoppedReason });
+					return { action: "end" as const };
+				}
+				const text = content
+					.filter((part) => part.type === "text")
+					.map((part) => part.text)
+					.join("");
+				const queued = agent.hasQueuedMessages();
+				const enough = stats.turns >= (options.minEffortTurns ?? 0);
+				if (!queued && text.trim() && enough) {
+					report = { summary: text, checks: [], unverified: [] };
+					reportSource = "text";
+					finished = true;
+					return { action: "end" as const };
+				}
+				// Give an empty turn a single opportunity to recover. Never ask for
+				// JSON or an artificial finish call in an open task.
+				if (stats.turns >= spec.turnCap) turnCapReached = true;
+				else if (queued) return { action: "continue" as const };
+				else if (nudges++ === 0) {
+					agent.steer({
+						role: "user",
+						content: "Continue the requested work and provide your answer with any limitations.",
+						timestamp: Date.now(),
+					});
+					return { action: "continue" as const };
+				} else stoppedReason = "no usable response from the worker";
+				return { action: "end" as const };
+			}
 			// A model that stops talking has not finished: nudge it back to work a few times.
 			if (!usedTools && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
 				if (nudges < maxNudges && stats.turns < spec.turnCap && !options.controller?.cancelled) {
@@ -541,6 +616,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				}
 			}
 			finished = true;
+			if (openTask && report) reportSource = "finish";
 			return undefined;
 		},
 	});
@@ -662,8 +738,13 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		unsubscribe();
 		options.controller?.detach(agent);
 	}
-	const aborted = options.controller?.cancelled ?? false;
+	const aborted = providerAborted || (options.controller?.cancelled ?? false);
 	if (error && !aborted) options.onEvent?.({ type: "error", message: error });
+	if (openTask && report && (!report.summary.trim() || isRefusal(report.summary))) {
+		report.blocked = true;
+		stoppedReason = report.summary.trim() ? "worker declined the request" : "empty worker report";
+	}
+	if (aborted || error || stoppedReason || turnCapReached || report?.blocked) reportSource = undefined;
 	stats.turnsSinceNewFact = stats.turns - lastFactTurn;
 
 	const finalReport: FinishReport = report ?? {
@@ -680,5 +761,14 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		unverified: ["the worker did not report what it verified"],
 	};
 	options.onEvent?.({ type: "finished", report: finalReport });
-	return { turns: stats.turns, report: finalReport, turnCapReached, stoppedReason, stats, error, aborted };
+	return {
+		turns: stats.turns,
+		report: finalReport,
+		...(reportSource ? { reportSource } : {}),
+		turnCapReached,
+		stoppedReason,
+		stats,
+		error,
+		aborted,
+	};
 }

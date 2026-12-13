@@ -1,7 +1,16 @@
 # Git delivery
 
-In a Git worktree mission, Bedrock verifies a worker commit before it applies the patch.
-It checks the primary checkout against the original snapshot, including non-ignored untracked
+Run the CLI at a Git root with a first commit for worktree isolation and publication.
+In a subdirectory, a new repository without a commit or a folder without Git, Bedrock uses
+one worker directly in the selected folder. Its edits are visible immediately and survive a
+cancellation. Delivery flags require the committed Git root.
+
+A worktree mission inspects its candidate before applying the patch. When no checks are
+configured, an [open task](adr/0021-open-tasks.md) can return a draft for local review.
+Delivery flags require a verified result. If a worker stops before inspection, a dirty
+checkout stays on disk and its recovery path appears in the report.
+
+Before applying changes, Bedrock checks the primary checkout against the original snapshot, including non-ignored untracked
 files. A snapshot keeps versioned `.bedrock/CONTEXT.md` and `.bedrock/skills/` files, including
 local edits to tracked files. New files under `.bedrock/` stay out of snapshots and candidate
 commits so runtime state stays local. If the checkout changed during the mission, Bedrock leaves

@@ -39,6 +39,8 @@ export interface RunOptions
 			| "turnCap"
 			| "workerGuidance"
 			| "modelPlanning"
+			| "strictGate"
+			| "draftGate"
 			| "advisor"
 			| "cheeringGoal"
 			| "delivery"
@@ -165,6 +167,8 @@ export function createBedrock(options: BedrockOptions): Bedrock {
 				turnCap: input.turnCap,
 				workerGuidance: input.workerGuidance,
 				modelPlanning: input.modelPlanning,
+				strictGate: input.strictGate,
+				draftGate: input.draftGate,
 				advisor: input.advisor,
 				cheeringGoal: input.cheeringGoal,
 				delivery: input.delivery,

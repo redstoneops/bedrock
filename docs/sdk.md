@@ -142,6 +142,14 @@ try {
 - Enable `cheeringGoal: true` to request advisor feedback on each attempt. This can
   use additional model calls. Feedback has no vote in the verdict.
 
+## Review open tasks
+
+On a committed Git checkout without project checks, `result.proof.review` can contain a
+worker summary, changed files and observed commands. Check `result.finalState` before
+publishing. An open task remains `unverified`, even if a worker command succeeded.
+Set `strictGate: true` to require independent checks. Set `draftGate: true` to request
+model-generated checks before starting when none are detected.
+
 ## Watch execution
 
 Subscribe to `worker_activity` for model phases, `tool_progress` for live shell output

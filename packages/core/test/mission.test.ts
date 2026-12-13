@@ -297,6 +297,161 @@ describe("completion guarantees", () => {
 	const finish = (summary: string) =>
 		fauxAssistantMessage([fauxToolCall("finish", { summary, checks: [], unverified: [] })]);
 
+	const writeProgress = () =>
+		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
+
+	it("starts an open task on the first model call and reports observed files without certifying the answer", async () => {
+		const root = worktreeRoot();
+		const notices: string[] = [];
+		const { ai } = aiWith([writeProgress(), finish("Partial result only.")]);
+		const task = mission(root);
+		task.spec.goal = "Explore this problem. Write partial results to PROGRESS.md.";
+		const result = await run(root, ai, {
+			mission: task,
+			modelPlanning: true,
+			stateDir: join(root, ".bedrock"),
+			onEvent(event) {
+				if (event.type === "notice") notices.push(event.text);
+			},
+		});
+		expect(notices.join(" ")).not.toMatch(/no JSON|--gate|drafting|not a git repository/i);
+		expect(result.turns).toBe(2);
+		expect(result.winner).toBeUndefined();
+		expect(result.finalState).toBe("unverified");
+		expect(result.proof.review).toEqual({ summary: "Partial result only.", files: ["PROGRESS.md"] });
+		expect(result.proof.diffStat).toEqual({ files: 1, additions: 1, deletions: 0 });
+		expect(readFileSync(join(root, "PROGRESS.md"), "utf8")).toBe("partial\n");
+		expect(readFileSync(result.proofPath!, "utf8")).toContain("## Worker response");
+	});
+
+	it.each([false, true])(
+		"checks protected paths against an in-place snapshot (required checks: %s)",
+		async (checked) => {
+			const root = worktreeRoot();
+			const task = mission(root, checked ? ["test -f PROGRESS.md"] : undefined);
+			const { ai } = aiWith([
+				() => {
+					mkdirSync(join(root, ".bedrock", "gate"), { recursive: true });
+					writeFileSync(join(root, ".bedrock", "gate", "changed"), "changed\n");
+					return writeProgress();
+				},
+				finish("Notes"),
+			]);
+			const result = await run(root, ai, { mission: task, minEffortTurns: 0 });
+			expect(result.proof.gate?.integrity.protectedTouched).toContain(".bedrock/gate/changed");
+			expect(result.proof.gate?.integrity.clean).toBe(false);
+			expect(result.proof.review).toBeUndefined();
+			expect(result.winner).toBeUndefined();
+			expect(result.finalState).toBe("unverified");
+		},
+	);
+
+	it("can return work after an optional drafter twice returns prose instead of JSON", async () => {
+		const root = worktreeRoot();
+		const { ai } = aiWith([
+			fauxAssistantMessage("No tests yet."),
+			fauxAssistantMessage("Try examples."),
+			writeProgress(),
+			finish("Notes"),
+		]);
+		const result = await run(root, ai, { draftGate: true });
+		expect(result.proof.review?.files).toEqual(["PROGRESS.md"]);
+		expect(result.finalState).toBe("unverified");
+	});
+
+	it("keeps the initial index and skips automatic setup when there is no check to run", async () => {
+		const root = worktreeRoot();
+		execFileSync("git", ["init", "-q"], { cwd: root });
+		writeFileSync(join(root, "package.json"), "{}\n");
+		writeFileSync(join(root, "package-lock.json"), "{}\n");
+		execFileSync("git", ["add", "package.json"], { cwd: root });
+		writeFileSync(join(root, "package.json"), "{ }\n");
+		const { ai } = aiWith([writeProgress(), finish("Done")]);
+		const result = await run(root, ai);
+		expect(result.gate.checks).toEqual([]);
+		expect(result.proof.review?.files).toEqual(["PROGRESS.md"]);
+		expect(execFileSync("git", ["show", ":package.json"], { cwd: root, encoding: "utf8" })).toBe("{}\n");
+		expect(readFileSync(join(root, "package.json"), "utf8")).toBe("{ }\n");
+	});
+
+	it("respects a nested launch directory and excludes changes in its parent from the report", async () => {
+		const parent = repo({ "notes/file.txt": "existing\n", "PROGRESS.md": "outside\n" });
+		const root = join(parent, "notes");
+		const { ai } = aiWith([
+			() => {
+				writeFileSync(join(parent, "PROGRESS.md"), "unrelated\n");
+				return writeProgress();
+			},
+			finish("Notes"),
+		]);
+		const result = await run(root, ai);
+		expect(result.proof.review?.files).toEqual(["PROGRESS.md"]);
+		expect(readFileSync(join(root, "PROGRESS.md"), "utf8")).toBe("partial\n");
+		expect(readFileSync(join(parent, "PROGRESS.md"), "utf8")).toBe("unrelated\n");
+	});
+
+	it("applies a review draft on a branch and keeps staged changes intact", async () => {
+		const root = repo({ "notes.txt": "initial\n" });
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		git("branch", "-M", "main");
+		const head = git("rev-parse", "HEAD");
+		writeFileSync(join(root, "notes.txt"), "staged\n");
+		git("add", "notes.txt");
+		const { ai } = aiWith([writeProgress(), finish("Notes")]);
+		const result = await run(root, ai);
+		expect(result.proof.review?.files).toEqual(["PROGRESS.md"]);
+		expect(result.proof.delivery?.commit).toBeUndefined();
+		expect(git("branch", "--show-current")).not.toBe("main");
+		expect(git("rev-parse", "HEAD")).toBe(head);
+		expect(git("rev-parse", "main")).toBe(head);
+		expect(git("diff", "--cached", "--name-only")).toBe("notes.txt");
+		expect(readFileSync(join(root, "PROGRESS.md"), "utf8")).toBe("partial\n");
+	});
+
+	it("retains the review branch on a concurrent edit without reporting a successful return", async () => {
+		const root = repo({ "README.md": "original\n" });
+		const { ai } = aiWith([writeProgress(), finish("Notes")]);
+		const result = await run(root, ai, {
+			onEvent(event) {
+				if (event.type === "worker_status" && event.status === "review")
+					writeFileSync(join(root, "PROGRESS.md"), "concurrent\n");
+			},
+		});
+		expect(result.proof.review).toBeUndefined();
+		expect(result.proof.checkpoints).toHaveLength(1);
+		expect(result.proof.summary).toContain("checkout changed");
+		expect(readFileSync(join(root, "PROGRESS.md"), "utf8")).toBe("concurrent\n");
+	});
+
+	it.each([{ strictGate: true }, { delivery: "commit" as const }])(
+		"requires proof for %j even without a project test",
+		async (policy) => {
+			const root = repo({ "README.md": "original\n" });
+			const { ai } = aiWith([writeProgress(), finish("Notes")]);
+			const result = await run(root, ai, { ...policy, minEffortTurns: 0 });
+			expect(result.finalState).toBe("unverified");
+			expect(result.proof.review).toBeUndefined();
+			expect(result.proof.delivery).toBeUndefined();
+			expect(result.proof.checkpoints).toHaveLength(1);
+		},
+	);
+
+	it("reports actual shell exits rather than a claimed success or unrelated shell text", async () => {
+		const root = worktreeRoot();
+		const { ai } = aiWith([
+			fauxAssistantMessage([fauxToolCall("bash", { command: "printf private-data" })]),
+			fauxAssistantMessage([fauxToolCall("bash", { command: "make test" })]),
+			fauxAssistantMessage([
+				fauxToolCall("finish", { summary: "Notes", checks: ["lake build passed"], unverified: ["proof"] }),
+			]),
+		]);
+		const result = await run(root, ai);
+		expect(result.proof.review?.commands).toEqual([{ command: "make test", exitCode: expect.any(Number) }]);
+		expect(result.proof.review?.commands?.[0].exitCode).not.toBe(0);
+		expect(result.proof.unverified).toContain("proof");
+		expect(result.finalState).toBe("unverified");
+	});
+
 	it("coaches from measured results, sends the next worker feedback and records the final note", async () => {
 		const prompts: string[] = [];
 		const notes: string[] = [];
@@ -853,4 +1008,64 @@ describe("missions without Git", () => {
 			ledger.close();
 		}
 	});
+});
+
+describe("interrupted worktree recovery", () => {
+	it.each(["cancel", "provider failure", "ignored output", "untouched"])(
+		"keeps only unfinished local changes after %s",
+		async (scenario) => {
+			const root = repo({ "README.md": "original\n", ".gitignore": "draft.pdf\n" });
+			const controller = new MissionController();
+			const path = scenario === "ignored output" ? "draft.pdf" : "PROGRESS.md";
+			const { ai } = aiWith([
+				...(scenario === "untouched"
+					? []
+					: [fauxAssistantMessage([fauxToolCall("write", { path, content: "partial\n" })])]),
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 unauthorized" }),
+			]);
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+			const initialHead = git("rev-parse", "HEAD");
+			const initialBranch = git("branch", "--show-current");
+			const notices: string[] = [];
+			let checkout = "";
+			const ledger = new Ledger({ path: ":memory:" });
+			try {
+				const result = await runMission({
+					mission: mission(root),
+					ai,
+					controller,
+					sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true }),
+					artifacts: new ArtifactStore({ kind: "memory" }),
+					ledger,
+					worktreeRoot: worktreeRoot(),
+					pinnedModel: true,
+					onEvent(event) {
+						if (event.type === "worker_spawned") checkout = event.spec.workspace;
+						if (event.type === "notice") notices.push(event.text);
+						if (scenario === "cancel" && event.type === "tool_call" && event.card.status === "ok")
+							controller.cancel();
+					},
+				});
+				expect(checkout).not.toBe("");
+				expect(checkout).not.toBe(root);
+				expect(git("rev-parse", "HEAD")).toBe(initialHead);
+				expect(git("branch", "--show-current")).toBe(initialBranch);
+				expect(git("status", "--porcelain", "--ignored")).toBe("");
+				expect(result.proof.review).toBeUndefined();
+				expect(result.proof.delivery).toBeUndefined();
+				if (scenario === "untouched") {
+					expect(result.proof.checkpoints).toEqual([]);
+					expect(git("worktree", "list")).not.toContain(checkout);
+					return;
+				}
+				if (scenario === "cancel") expect(result.finalState).toBe("cancelled");
+				expect(result.proof.checkpoints).toHaveLength(1);
+				expect(result.proof.checkpoints[0].label).toContain(checkout);
+				expect(notices.join("\n")).toContain(checkout);
+				expect(readFileSync(join(checkout, path), "utf8")).toBe("partial\n");
+			} finally {
+				ledger.close();
+			}
+		},
+	);
 });

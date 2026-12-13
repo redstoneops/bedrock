@@ -14,6 +14,11 @@ worker's own `checks` tool; its runs are evidence, not verdicts.
 
 Red team findings can block a pass but never create one. Malformed reviews cannot supply evidence. A blocking rubric criterion requires exactly one verified positive score.
 
+A response for review is separate from a passing result. Open tasks record the worker's
+response, changed paths and the latest observed exit for recognized standalone checks
+such as `lake build` or `npm test` in the workspace root. A claimed result in the summary
+does not create an observation. See [ADR 0021](adr/0021-open-tasks.md).
+
 ## Selection
 
 `TournamentSelection` groups passing, integrity-clean candidates by normalized diff consensus: when a

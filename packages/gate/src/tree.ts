@@ -140,7 +140,19 @@ export function treeHash(workspace: string, snapshot?: FileSnapshot): string {
 	snapshot?.clear();
 	try {
 		const { base, files } = inspectChanges(workspace);
-		return base === undefined ? `nogit_${hashTree(workspace, snapshot)}` : fingerprint(workspace, base, files);
+		if (base === undefined) return `nogit_${hashTree(workspace, snapshot)}`;
+		if (snapshot && base) {
+			// In-place runs need a before/after file inventory, including tracked
+			// paths which are clean at just one end. Keep the gate hash unchanged.
+			const tracked = gitOutput(workspace, ["ls-files", "-z", "--cached", "--", "."]).split("\0");
+			const paths = [...new Set([...tracked, ...files])].filter((path) => {
+				if (!path || excluded(path)) return false;
+				const stat = lstatSync(join(workspace, path), { throwIfNoEntry: false });
+				return stat?.isFile() || stat?.isSymbolicLink();
+			});
+			fingerprint(workspace, base, paths, snapshot);
+		}
+		return fingerprint(workspace, base, files, base ? undefined : snapshot);
 	} catch {
 		snapshot?.clear();
 		return "";

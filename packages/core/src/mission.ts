@@ -1,11 +1,9 @@
 // @bedrock/core: the Crafter. One mission, from scout to proof of work.
 //
 // scout -> gate -> rounds of 1..N workers -> verify each -> select -> apply.
-// Each round's workers run distinct approaches in their own git worktrees,
-// branched from a snapshot of the user's working tree, so the primary checkout
-// is untouched until a verified winner exists. Between rounds the budget policy
-// decides from harness-computed signals: refine, branch, widen, escalate, ask
-// or stop. The final state comes from gate results, never from a model.
+// At a Git root with a commit, workers branch from a workspace snapshot.
+// Local folders use one worker in place. A review draft may reach the user's
+// folder, but only independent evidence can authorize publication.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +18,7 @@ import {
 	runGateAsync,
 	treeHash,
 	validateAcceptanceChecks,
+	withLocalChanges,
 } from "@bedrock/gate";
 import {
 	applyCandidate,
@@ -88,6 +87,7 @@ import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
 import { ParallelDistillRefiner } from "./refiner.ts";
 import { reflect, reflectSkill } from "./reflect.ts";
+import { canReview, observeChecks } from "./review.ts";
 import { discoverProjectSkills, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
 import { toolDescription } from "./tool-display.ts";
@@ -136,7 +136,9 @@ export interface MissionOptions {
 	modelPlanning?: boolean;
 	/** Asks the human to enable network access after a sandbox network denial. */
 	requestNetwork?: (command: string) => Promise<boolean>;
-	/** Draft acceptance checks with a model when the repository advertises none (default true with modelPlanning). */
+	/** Require executable evidence even for open-ended work. Publication always implies this. */
+	strictGate?: boolean;
+	/** Explicitly draft checks. By default only strict sessions with model planning do this. */
 	draftGate?: boolean;
 	/** Plan checkable milestones and continue each round from the furthest candidate (default with modelPlanning). */
 	milestones?: boolean;
@@ -249,15 +251,22 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 
 	// 2. Isolation base: a snapshot of the user's working tree, dirty changes included.
 	const git = isGitRepo(primary);
+	const head = git ? headCommit(primary) : undefined;
+	// Starting a worktree at its root would move subdirectory tasks to the wrong folder.
+	const prefix = head
+		? spawnSync("git", ["rev-parse", "--show-prefix"], { cwd: primary, encoding: "utf8" })
+		: undefined;
 	const useWorktrees =
-		(options.isolation ?? (mission.spec.isolation === "worktree" ? "worktree" : "inplace")) === "worktree" && git;
+		(options.isolation ?? (mission.spec.isolation === "worktree" ? "worktree" : "inplace")) === "worktree" &&
+		prefix?.status === 0 &&
+		prefix.stdout === "\n";
 	if (options.delivery !== undefined && !["commit", "pr", "auto-merge"].includes(options.delivery))
 		throw new Error("Unknown delivery mode");
 	if (options.delivery && !useWorktrees)
-		throw new Error("Git delivery requires worktree isolation in a Git repository");
-	const initialFiles: FileSnapshot | undefined = git ? undefined : new Map();
+		throw new Error("Git delivery requires worktree isolation at the root of a Git repository with a commit");
+	const initialFiles: FileSnapshot | undefined = useWorktrees ? undefined : new Map();
 	const initialTree = treeHash(primary, initialFiles);
-	let base = git ? (mission.baseCommit ?? headCommit(primary) ?? "") : "";
+	let base = head ? (mission.baseCommit ?? head) : "";
 	if (useWorktrees) {
 		try {
 			base = snapshotCommit(primary);
@@ -267,14 +276,18 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				"warning",
 			);
 		}
-	} else if (mission.spec.isolation === "worktree") {
-		notice("not a git repository: workers edit the workspace in place, one at a time", "warning");
+	} else {
+		notice("Working in this folder. Changes stay on disk.");
 	}
 
 	// 3. Gate: the definition of done, compiled before any solving.
 	phase("gate");
 	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands, extraChecks: hooks.checks });
-	if (gate.checks.length === 0 && (options.draftGate ?? options.modelPlanning ?? false)) {
+	const strict = Boolean(options.strictGate || options.delivery || options.validateAcceptance);
+	// An install command prepares dependencies. Alone it cannot verify work.
+	if (gate.checks.length === 1 && gate.checks[0].origin === "existing" && gate.checks[0].name === "install")
+		gate = { ...gate, checks: [], integrity: { ...gate.integrity, scriptInputs: undefined } };
+	if (gate.checks.length === 0 && (options.draftGate ?? (strict && options.modelPlanning))) {
 		notice("no project checks found; drafting acceptance checks from the goal");
 		const drafted = await draftAcceptanceChecks({
 			ai,
@@ -303,7 +316,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				drafted.checks = kept;
 			}
 		}
-		if (drafted.checks.length === 0 && drafted.error)
+		if (strict && drafted.checks.length === 0 && drafted.error)
 			notice(`could not draft acceptance checks: ${drafted.error}`, "warning");
 		gate = withDraftedChecks(gate, drafted);
 		if (drafted.checks.length > 0)
@@ -317,6 +330,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		if (outcomes.some((outcome) => !outcome.valid))
 			throw new Error("could not establish a stable acceptance baseline");
 	}
+	const allowReview = !strict && gate.checks.length === 0;
+	if (allowReview) gate.rationale = "Open task. Return the work for review with any checks the worker ran.";
 	const required = gate.checks.filter((check) => check.origin !== "existing");
 	gate = options.approveGate
 		? structuredClone(await options.approveGate(structuredClone(gate)))
@@ -352,7 +367,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		})),
 		at: now(),
 	});
-	if (gate.checks.length === 0)
+	const openTask = allowReview && gate.checks.length === 0;
+	if (!openTask && gate.checks.length === 0)
 		notice(
 			"the gate has no checks: nothing can be verified, so the best possible outcome is UNVERIFIED. Pass --gate.",
 			"warning",
@@ -375,12 +391,13 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		rootId,
 		nodes: { [rootId]: root },
 		createdAt: now(),
-		rationale:
-			"start with one worker; widen to parallel, distinct approaches only when the budget policy says diversity is the missing resource",
+		rationale: openTask
+			? "Work directly on the request and return the result for review."
+			: "Start with one worker and add parallel approaches when the budget policy calls for them.",
 	};
 	emit({ type: "strategy_tree", missionId: mission.id, tree, at: tree.createdAt });
 	const milestones: Milestone[] =
-		(options.milestones ?? options.modelPlanning ?? false)
+		!openTask && (options.milestones ?? options.modelPlanning ?? false)
 			? await planMilestones({ ai, goal: mission.spec.goal, gate, scout: report })
 			: [];
 	const milestoneNodes = milestones.map((milestone) => {
@@ -426,9 +443,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			maxParallelWorkers: options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4,
 		});
 	const maxWorkers = Math.max(1, options.maxAttempts ?? 3);
-	const maxParallel = useWorktrees
-		? Math.max(1, options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4)
-		: 1;
+	const maxParallel =
+		useWorktrees && !openTask ? Math.max(1, options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4) : 1;
 	const worktreeRoot =
 		options.worktreeRoot ??
 		join(
@@ -462,6 +478,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const unverifiedByWorker = new Map<string, string[]>();
 	const allWorktrees: Array<{ worktree: Worktree; candidate?: CandidateView }> = [];
 	let winner: CandidateView | undefined;
+	let draft: CandidateView | undefined;
+	const observations = observeChecks();
 	let refine: RefineBrief | undefined;
 	let parallelism = 1;
 	let workersUsed = 0;
@@ -478,6 +496,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				initialTree,
 				workspace: primary,
 				goal: mission.spec.goal,
+				openTask,
 				checks: gate.checks.map(({ id: _id, ...check }) => check),
 				invariants: gate.invariants,
 				integrity: gate.integrity,
@@ -540,6 +559,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					].join("\n")
 				: undefined;
 		const plan = await planApproaches({
+			openTask,
 			ai: options.modelPlanning ? ai : undefined,
 			mission,
 			gate,
@@ -607,6 +627,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					strategyId: worker.node.id,
 					role: "worker",
 					brief: workerBrief({
+						openTask,
 						mission,
 						gate,
 						title: worker.approach.title,
@@ -627,20 +648,22 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					status: "running",
 					at: now(),
 				});
-				const extraTools: AgentTool[] = [
-					createChecksTool({
-						gate,
-						workspace: worker.workspace,
-						missionId: mission.id,
-						ledger,
-						artifacts,
-						baseCommit: base || undefined,
-						onEvidence: (entry) => {
-							evidenceIds.push(entry.id);
-							emit({ type: "ledger_entry", missionId: mission.id, entry, at: now() });
-						},
-					}) as AgentTool,
-				];
+				const extraTools: AgentTool[] = openTask
+					? []
+					: [
+							createChecksTool({
+								gate,
+								workspace: worker.workspace,
+								missionId: mission.id,
+								ledger,
+								artifacts,
+								baseCommit: base || undefined,
+								onEvidence: (entry) => {
+									evidenceIds.push(entry.id);
+									emit({ type: "ledger_entry", missionId: mission.id, entry, at: now() });
+								},
+							}) as AgentTool,
+						];
 				if (enableKernel) {
 					worker.kernel = new Kernel({
 						workspace: worker.workspace,
@@ -650,6 +673,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				}
 				const pendingArgs = new Map<string, unknown>();
 				const outcome = await runWorker({
+					openTask,
 					spec,
 					workerId: worker.workerId,
 					mission,
@@ -694,7 +718,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					},
 					edits: options.edits,
 					web: options.web,
-					minEffortTurns: options.minEffortTurns ?? (options.longHorizon || options.relentless ? 150 : 40),
+					minEffortTurns:
+						options.minEffortTurns ?? (openTask ? 0 : options.longHorizon || options.relentless ? 150 : 40),
 					verifyFinish:
 						options.guardFinish !== false && gate.checks.some((check) => check.visibility === "visible")
 							? async (signal) => {
@@ -745,8 +770,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						if (event.type === "turn") turns += 1;
 						forwardWorkerEvent(event, worker.workerId, pendingArgs, emit, mission.id);
 						if (event.type === "tool_end" && event.name === "bash") {
-							const args = pendingArgs.get(event.toolCallId) as { command?: string } | undefined;
+							const args = pendingArgs.get(event.toolCallId) as { command?: string; cwd?: string } | undefined;
 							const details = event.details as { exitCode?: number; durationMs?: number } | undefined;
+							if (openTask && (!args?.cwd || args.cwd === "."))
+								observations.record(args?.command, details?.exitCode);
 							appendEntry({
 								id: createId("entry"),
 								missionId: mission.id,
@@ -823,14 +850,15 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			});
 			if (worker.worktree) stack.result.commit = commit;
 			if (local && candidateHash === stack.result.treeHash) {
-				stack.result.integrity.changedPaths = local.paths;
+				stack.result.integrity = withLocalChanges(gate, stack.result.integrity, local.paths);
+				if (!stack.result.integrity.clean) stack.result.passed = false;
 				if (local.fileOnly) {
 					unverifiedByWorker.set(worker.workerId, [
 						...(unverifiedByWorker.get(worker.workerId) ?? []),
 						`line counts omitted for ${local.fileOnly} changed file(s) outside the bounded text comparison`,
 					]);
 				}
-				if (!candidateHash.startsWith("nogit_")) {
+				if (candidateHash.startsWith("nogit_") === git || (git && headCommit(primary) !== head)) {
 					stack.result.passed = false;
 					stack.result.unverifiedReason = "Workspace changed version control during verification.";
 				}
@@ -850,16 +878,19 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			const entry = allWorktrees.find((item) => item.worktree === worker.worktree);
 			if (entry) entry.candidate = candidate;
 			const passed = isPassing(stack.result, gate, candidate.treeHash);
-			worker.node.status = passed ? "passed" : "failed";
+			if (openTask && initialTree && worker.outcome?.reportSource && canReview(candidate, gate)) draft = candidate;
+			const status = passed ? "passed" : draft === candidate ? "review" : "failed";
+			worker.node.status = status;
 			emit({ type: "strategy_node", missionId: mission.id, node: worker.node, at: now() });
-			emit({
-				type: "verification",
-				missionId: mission.id,
-				workerId: worker.workerId,
-				level: 2,
-				result: stack.result,
-				at: now(),
-			});
+			if (!openTask)
+				emit({
+					type: "verification",
+					missionId: mission.id,
+					workerId: worker.workerId,
+					level: 2,
+					result: stack.result,
+					at: now(),
+				});
 			if (options.cheeringGoal && !controller?.cancelled) {
 				const text = await cheer(ai, stack.result, passed, controller?.signal);
 				if (!controller?.cancelled) {
@@ -879,9 +910,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				type: "worker_status",
 				missionId: mission.id,
 				workerId: worker.workerId,
-				status: passed ? "passed" : "failed",
+				status,
 				at: now(),
 			});
+			if (openTask) continue;
 			appendEntry({
 				id: createId("entry"),
 				missionId: mission.id,
@@ -896,6 +928,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			});
 		}
 		emitSummary();
+
+		// A normal open response is ready to read. Replaying the same request without a
+		// test signal cannot improve the verdict or authorize a publication.
+		if (openTask) break;
 
 		// Progress beyond pass/fail: milestones reached and archive coverage decide parent selection.
 		let roundMilestones = 0;
@@ -1088,30 +1124,31 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		}
 	}
 
-	// 8. Apply the verified winner to the user's working tree.
-	if (winner && !controller?.cancelled) {
-		const workspace = allWorktrees.find((item) => item.candidate === winner)?.worktree.path ?? primary;
-		if (treeHash(workspace) !== winner.treeHash || (useWorktrees && !matchesCandidate(workspace, winner.commit))) {
-			appliedRisk = "the candidate changed after verification";
-		} else if (useWorktrees && !workspaceMatchesCommit(primary, base)) {
+	// 8. Both verified patches and review drafts must survive the same workspace comparisons.
+	const output = winner ?? draft;
+	if (output && !controller?.cancelled) {
+		const workspace = allWorktrees.find((item) => item.candidate === output)?.worktree.path ?? primary;
+		if (treeHash(workspace) !== output.treeHash || (useWorktrees && !matchesCandidate(workspace, output.commit))) {
+			appliedRisk = "the candidate changed after inspection";
+		} else if (useWorktrees && output.diffStat.files > 0 && !workspaceMatchesCommit(primary, base)) {
 			appliedRisk = "the checkout changed during the mission, so Bedrock left it untouched";
-		} else if (useWorktrees) {
+		} else if (useWorktrees && output.diffStat.files > 0) {
 			try {
 				const branch = prepareDeliveryBranch(primary, mission.id);
-				const applied = applyCandidate(primary, base, winner.commit);
+				const applied = applyCandidate(primary, base, output.commit);
 				if (!applied.ok) appliedRisk = applied.detail;
-				else if (!workspaceMatchesCommit(primary, winner.commit))
-					appliedRisk = "the applied workspace differs from the verified candidate";
+				else if (!workspaceMatchesCommit(primary, output.commit))
+					appliedRisk = "the applied workspace differs from the candidate";
 				else {
-					const detail = `applied ${applied.files.length} verified file(s) on ${branch.branch}`;
+					const detail = `applied ${applied.files.length} ${draft ? "draft" : "verified"} file(s) on ${branch.branch}`;
 					notice(detail);
 					delivery = { branch: branch.branch, ok: true, detail };
-					if (options.delivery) {
+					if (winner && options.delivery) {
 						const outcome = deliverMission({
 							repo: primary,
 							branch,
 							baseCommit: base,
-							winnerCommit: winner.commit,
+							winnerCommit: output.commit,
 							pullRequest: options.delivery === "pr" || options.delivery === "auto-merge",
 							autoMerge: options.delivery === "auto-merge",
 						});
@@ -1121,11 +1158,12 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					}
 				}
 			} catch (error) {
-				appliedRisk = `could not deliver the verified change: ${(error as Error).message}`;
+				appliedRisk = `could not deliver the change: ${(error as Error).message}`;
 			}
 		}
 		if (appliedRisk) {
-			if (useWorktrees) appliedRisk += `. Inspect branch ${winner.branch} and run the gate again.`;
+			if (useWorktrees && output.diffStat.files > 0)
+				appliedRisk += `. Inspect branch ${output.branch} and run the gate again.`;
 			notice(appliedRisk, "error");
 		}
 		appendEntry({
@@ -1136,15 +1174,15 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			createdAt: now(),
 			command: useWorktrees ? "compare workspace tree with candidate commit" : "compare workspace tree hash",
 			exitCode: appliedRisk ? 1 : 0,
-			treeHash: winner.treeHash,
-			summary: appliedRisk ?? "the checkout matches the verified candidate",
+			treeHash: output.treeHash,
+			summary: appliedRisk ?? "the checkout matches the candidate",
 			tags: ["apply"],
 		});
 	}
 
 	// 9. Clean up worktrees. Keep the winner's branch when it could not be applied,
 	// and the best failed candidate's branch so a human can inspect it.
-	const bestFailed = !winner
+	const bestFailed = !output
 		? candidates.reduce<CandidateView | undefined>(
 				(max, candidate) => (!max || candidate.gate.passRatio > max.gate.passRatio ? candidate : max),
 				undefined,
@@ -1152,15 +1190,41 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		: undefined;
 	const kept: Array<{ label: string; commit: string }> = [];
 	for (const { worktree, candidate } of allWorktrees) {
+		// Cancellation or a provider failure can stop the round before commitAll.
+		// Keep the checkout itself, including ignored outputs a branch cannot recover.
+		if (!candidate) {
+			const revision = headCommit(worktree.path);
+			const status = spawnSync(
+				"git",
+				[
+					"status",
+					"--porcelain",
+					"--untracked-files=normal",
+					"--ignored=matching",
+					"--",
+					".",
+					...["node_modules", ".venv", "venv"].map((dir) => `:(exclude,glob)**/${dir}`),
+				],
+				{ cwd: worktree.path, encoding: "utf8" },
+			);
+			if (revision !== worktree.base || status.status !== 0 || status.stdout.length > 0) {
+				const label = `${worktree.branch} (unfinished checkout at ${worktree.path})`;
+				kept.push({ label, commit: revision ?? worktree.base });
+				notice(`Work stopped before inspection. Kept ${label}. Changes remain local.`, "warning");
+				continue;
+			}
+		}
 		const keep =
 			(candidate && candidate === bestFailed && candidate.diffStat.files > 0) ||
-			(candidate === winner && appliedRisk !== undefined);
+			(candidate === output &&
+				(appliedRisk !== undefined || Boolean(controller?.cancelled)) &&
+				Boolean(candidate?.diffStat.files));
 		removeWorktree(worktree, true, keep);
 		if (keep && candidate) kept.push({ label: worktree.branch, commit: candidate.commit });
 	}
 
 	// 10. Reflect, then prove.
-	phase("reflect");
+	if (!openTask) phase("reflect");
 	const finalState = computeFinalState(winner ? [winner.gate] : results, {
 		gate,
 		treeHash: winner?.treeHash,
@@ -1168,7 +1232,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		cancelled: controller?.cancelled,
 		exhausted: exhausted && !winner,
 	});
-	if (options.reflect && options.playbook && !controller?.cancelled) {
+	if (!openTask && options.reflect && options.playbook && !controller?.cancelled) {
 		const deltas = await reflect({
 			ai,
 			goal: mission.spec.goal,
@@ -1182,7 +1246,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		if (deltas.length > 0) notice(`playbook: ${deltas.length} lesson(s) recorded for future missions`);
 	}
 	let postVerificationSkill: string | undefined;
-	if ((options.reflect || options.saveSkills) && !controller?.cancelled) {
+	if (!openTask && (options.reflect || options.saveSkills) && !controller?.cancelled) {
 		const skillPath = await reflectSkill({
 			ai,
 			workspace: primary,
@@ -1201,12 +1265,20 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			(max, result) => (!max || result.passRatio > max.passRatio ? result : max),
 			undefined,
 		);
+	const review = draft && !appliedRisk && !controller?.cancelled ? observations.review(draft) : undefined;
 	const proof: ProofOfWork = {
+		...(review ? { review } : {}),
 		...(coaching.length ? { coaching } : {}),
 		missionId: mission.id,
 		finalState,
-		summary: appliedRisk ?? explainFinalState(finalState, winner ? [winner.gate] : results),
-		diffStat: winner?.diffStat ?? { files: 0, additions: 0, deletions: 0 },
+		summary:
+			appliedRisk ??
+			(review
+				? "For review. No independent checks were configured."
+				: openTask && !controller?.cancelled
+					? "The worker did not return a complete, reviewable response."
+					: explainFinalState(finalState, winner ? [winner.gate] : results)),
+		diffStat: output?.diffStat ?? { files: 0, additions: 0, deletions: 0 },
 		gate: shown,
 		delivery,
 		evidence: [...evidenceIds].reverse(),
@@ -1218,8 +1290,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			...hooks.warnings,
 			...(shown?.integrity.suspicious.map((finding) => finding.detail) ?? []),
 			...(appliedRisk ? [appliedRisk] : []),
-			...(gate.checks.length === 0 ? ["no checks were run"] : []),
-			...(gate.checks.every((check) => check.visibility === "visible")
+			...(!openTask && gate.checks.length === 0 ? ["no checks were run"] : []),
+			...(gate.checks.length > 0 && gate.checks.every((check) => check.visibility === "visible")
 				? ["no holdout checks: the pass rests on checks the worker could see"]
 				: []),
 		],
@@ -1385,7 +1457,11 @@ function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 
 function workingTreeDiff(workspace: string, base: string): string {
 	if (!base) return "";
-	const result = spawnSync("git", ["diff", base], { cwd: workspace, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+	const result = spawnSync("git", ["diff", "--relative", base, "--", "."], {
+		cwd: workspace,
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+	});
 	return result.status === 0 ? result.stdout : "";
 }
 

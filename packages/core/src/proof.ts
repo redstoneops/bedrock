@@ -7,7 +7,7 @@ import type { ProofOfWork } from "@bedrock/protocol";
 /** Renders the proof as markdown: verdict first, then evidence, then what is not proven. */
 export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 	const lines = [
-		`# Proof of work: ${proof.finalState.toUpperCase()}`,
+		proof.review ? "# Work for review" : `# Proof of work: ${proof.finalState.toUpperCase()}`,
 		"",
 		`**Goal:** ${goal}`,
 		"",
@@ -16,6 +16,18 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 		"## Change",
 		`${proof.diffStat.files} files, +${proof.diffStat.additions} -${proof.diffStat.deletions}`,
 	];
+	if (proof.review) {
+		lines.push("", "## Worker response", "", proof.review.summary);
+		if (proof.review.files.length)
+			lines.push("", "## Changed paths", ...proof.review.files.map((file) => `- \`${file}\``));
+		if (proof.review.commands?.length) {
+			lines.push(
+				"",
+				"## Observed worker commands",
+				...proof.review.commands.map(({ command, exitCode }) => `- \`${command}\` (exit ${exitCode})`),
+			);
+		}
+	}
 	if (proof.delivery) {
 		const { branch, commit, prUrl, detail } = proof.delivery;
 		lines.push("", "## Delivery", `Branch \`${branch}\``, "", detail);
@@ -25,7 +37,7 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 	if (proof.gate) {
 		lines.push("", "## Gate", `Tree \`${proof.gate.treeHash || "unavailable"}\``);
 		if (proof.gate.gateDigest) lines.push(`Definition \`${proof.gate.gateDigest}\``);
-		if (proof.gate.commit) lines.push(`Verified commit \`${proof.gate.commit}\``);
+		if (proof.gate.commit) lines.push(`Candidate commit \`${proof.gate.commit}\``);
 		if (proof.gate.unverifiedReason) lines.push(proof.gate.unverifiedReason);
 		lines.push("");
 		for (const run of proof.gate.visible)

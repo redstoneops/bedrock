@@ -81,6 +81,28 @@ describe("Ai", () => {
 		await expect(ai.call("worker", "hi")).rejects.toThrow(/all models for role "worker" failed: b/);
 	});
 
+	it("refuses to substitute a catalog default when an explicit selection is missing", () => {
+		const { ai } = testAi();
+		ai.config.roles.roles.scout = { model: "faux/typo", pinned: true };
+		expect(() => ai.resolve("scout")).toThrow(/faux\/typo.*unavailable.*bedrock models/);
+		ai.setAvailableProviders([]);
+		ai.config.roles.roles.worker.pinned = true;
+		expect(() => ai.resolve("worker")).toThrow(/faux\/opus.*unavailable/);
+		expect(ai.cost.calls).toBe(0);
+	});
+
+	it("preserves configured alternatives for consent but skips them in a pinned single-role call", async () => {
+		const { ai, faux } = testAi([["faux/gpt"]]);
+		ai.config.roles.roles.worker.pinned = true;
+		faux.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded" }),
+			fauxAssistantMessage("not requested"),
+		]);
+		expect(ai.fallbackModels("worker")[0]?.id).toBe("gpt");
+		await expect(ai.call("worker", "find the bug")).rejects.toThrow("overloaded");
+		expect(ai.cost.calls).toBe(1);
+	});
+
 	it("degrades a stale configured model to something in the catalog", () => {
 		const { ai } = testAi();
 		ai.config.roles.roles.scout = { model: "nobody/missing" };

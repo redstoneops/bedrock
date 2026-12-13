@@ -57,7 +57,7 @@ const KNOWN_KEYS = new Set([
 export function applyGlobalModel(rolesConfig: RolesConfig, model: ModelRef): RolesConfig {
 	const nextRoles = { ...rolesConfig.roles };
 	for (const role of ROLES) {
-		nextRoles[role] = { ...nextRoles[role], model };
+		nextRoles[role] = { ...nextRoles[role], model, pinned: true };
 	}
 	return { ...rolesConfig, default: model, roles: nextRoles };
 }
@@ -174,7 +174,11 @@ export function applyOverrides(
 	};
 	if (overrides.model) {
 		if (overrides.role)
-			next.roles.roles[overrides.role] = { ...next.roles.roles[overrides.role], model: overrides.model };
+			next.roles.roles[overrides.role] = {
+				...next.roles.roles[overrides.role],
+				model: overrides.model,
+				pinned: true,
+			};
 		else next.roles = applyGlobalModel(next.roles, overrides.model);
 	}
 	if (overrides.maxUsd !== undefined) next.budget = { ...next.budget, usd: overrides.maxUsd };

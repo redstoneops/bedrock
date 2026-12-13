@@ -710,6 +710,50 @@ describe("completion guarantees", () => {
 		expect(result.finalState).toBe("passed");
 	});
 
+	it.each(["headless", "decline", "accept", "relentless"] as const)(
+		"asks before a pinned worker changes models at one provider (%s)",
+		async (mode) => {
+			const root = brokenRepo();
+			const faux = fauxProvider({ models: [{ id: "requested" }, { id: "costlier" }] });
+			const models = createModels();
+			models.setProvider(faux.provider);
+			const prompts: string[] = [];
+			const used: string[] = [];
+			const record =
+				(message: ReturnType<typeof fauxAssistantMessage>) =>
+				(_context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
+					used.push(model.id);
+					return message;
+				};
+			faux.setResponses([
+				record(fauxAssistantMessage("", { stopReason: "error", errorMessage: "model_not_found: requested" })),
+				record(writeFix),
+				record(finish("done")),
+			]);
+			const config = defaultConfig();
+			config.roles.default = `${faux.provider.id}/requested`;
+			config.roles.roles.worker = { model: config.roles.default };
+			const result = await run(root, new Ai({ config, models }), {
+				pinnedModel: true,
+				relentless: mode === "relentless",
+				minEffortTurns: 0,
+				ask:
+					mode === "headless"
+						? undefined
+						: async (question, choices) => {
+								prompts.push(question);
+								return choices?.[mode === "accept" ? 1 : 0];
+							},
+			});
+			const allowed = mode === "accept" || mode === "relentless";
+			expect(used).toEqual(allowed ? ["requested", "costlier", "costlier"] : ["requested"]);
+			expect(result.finalState === "passed").toBe(allowed);
+			if (mode === "accept" || mode === "decline")
+				expect(prompts).toEqual([expect.stringMatching(/requested.*costlier/)]);
+			else expect(prompts).toEqual([]);
+		},
+	);
+
 	it("never silently jumps to another provider on 402 Insufficient Balance when model is pinned", async () => {
 		const root = brokenRepo();
 		const deepseek = fauxProvider({ provider: "deepseek-faux", models: [{ id: "deepseek-chat" }] });

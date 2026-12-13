@@ -170,7 +170,7 @@ export interface MissionOptions {
 	policy?: BudgetPolicy;
 	/** Edit tools for workers (default hashline). */
 	edits?: EditTool[];
-	/** Explicit user-selected model lock; prevents silent cross-provider fallback unless relentless. */
+	/** Explicit user-selected model lock; prevents silent model changes unless relentless. */
 	pinnedModel?: boolean;
 	/** Called when the active worker model changes due to recovery or rotation. */
 	onModel?: (model: string) => void;
@@ -1123,7 +1123,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		if (decision.action === "escalate") {
 			const nextEffort = ai.escalateEffort("worker");
 			notice(`escalated worker effort to ${nextEffort}`);
-			if (roundProgress.stagnantRounds >= 2 || nextEffort === "xhigh" || nextEffort === "max") {
+			if (
+				(!options.pinnedModel || options.relentless) &&
+				(roundProgress.stagnantRounds >= 2 || nextEffort === "xhigh" || nextEffort === "max")
+			) {
 				const rotated = ai.rotateModel("worker");
 				if (rotated) notice(`rotated worker model to ${rotated.provider}/${rotated.id} to escape stagnation`);
 			}

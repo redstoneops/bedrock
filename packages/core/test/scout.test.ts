@@ -50,3 +50,29 @@ it("reads branch, detached revision and dirty state without treating filenames a
 	git("add", "--", name);
 	expect(inspect().vcs?.clean).toBe(false);
 });
+
+it.each(['{"scripts":', "null", "false", "[]"])(
+	"scouts a damaged project (%s) and keeps independent commands",
+	(text) => {
+		writeFileSync(join(workspace, "package.json"), text);
+		writeFileSync(join(workspace, "package-lock.json"), "{}");
+		writeFileSync(join(workspace, "Cargo.toml"), "[package]");
+		const report = inspect();
+		expect(report.commands).toEqual({ build: "cargo build", test: "cargo test" });
+		expect(report.notes).toContainEqual(expect.stringContaining("Could not read package.json"));
+		expect(report.buildSystem).toBe("cargo");
+	},
+);
+
+it("keeps valid package scripts when adjacent fields have the wrong type", () => {
+	writeFileSync(
+		join(workspace, "package.json"),
+		JSON.stringify({
+			scripts: { build: {}, test: "node --test", check: "  " },
+			workspaces: false,
+			packageManager: 42,
+		}),
+	);
+	expect(inspect()).toMatchObject({ buildSystem: "npm", commands: { test: "npm run test" } });
+	expect(inspect().commands).toEqual({ test: "npm run test" });
+});

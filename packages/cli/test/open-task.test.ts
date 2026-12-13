@@ -137,3 +137,12 @@ it.each([true, false])("reports interrupted edits and exits unsuccessfully (json
 		expect(result.stdout).not.toMatch(/== (?:ANSWER|PASSED|FOR REVIEW) ==/);
 	}
 });
+
+it("accepts a repair request in a folder with an unfinished package.json", () => {
+	writeFileSync(join(workspace, "package.json"), '{"scripts":');
+	const result = run("Explain what to do to restore the package manifest.");
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toContain(answer);
+	expect(result.stdout + result.stderr).toContain("Could not read package.json");
+	expect(result.stdout).not.toContain("PASSED");
+});

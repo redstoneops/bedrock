@@ -422,6 +422,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					createSubagentTool({
 						ai,
 						context: toolContext,
+						pinnedModel: options.pinnedModel,
+						relentless: options.relentless,
 						edits: options.edits,
 						web: options.web,
 						signal: () => options.controller?.signal,
@@ -705,7 +707,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					error = failure;
 					break;
 				}
-				if (options.pinnedModel && !options.relentless) {
+				if ((options.pinnedModel || ai.config.roles.roles[spec.role]?.pinned) && !options.relentless) {
 					const nextRef = modelKey(next);
 					if (!options.ask) {
 						error = failure;

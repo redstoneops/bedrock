@@ -1,0 +1,10 @@
+const assert = require("node:assert/strict");
+const { DatabaseSync } = require("node:sqlite");
+const apply = require("./apply.cjs");
+const db = new DatabaseSync(":memory:");
+db.exec(require("node:fs").readFileSync("schema.sql", "utf8"));
+db.exec("INSERT INTO stock VALUES ('p',2)");
+const event = { id: "r1", sku: "p", delta: 3 };
+assert.deepEqual(apply(db, [event, event]), { applied: 1, skipped: 1 });
+assert.equal(db.prepare("SELECT qty FROM stock WHERE sku='p'").get().qty, 5);
+db.close();

@@ -65,7 +65,7 @@ export function createVerifier(options: VerifierOptions): WorkspaceVerifier {
 	const workspace = realpathSync(options.workspace);
 	if (options.holdout?.some((command) => !command.trim())) throw new Error("Holdout commands cannot be blank");
 	const mission = newMission(workspace, { goal: "Verify workspace", gate: options.gate });
-	const gate = compileGate(mission, scout({ workspace, mission }), {
+	const gate = compileGate(mission, scout({ workspace, mission, probes: "none" }), {
 		extraChecks: options.holdout?.map((command, index) => ({
 			id: createId("check"),
 			name: `holdout-${index + 1}`,

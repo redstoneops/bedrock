@@ -190,3 +190,37 @@ describe("Side Chat paging", () => {
 		},
 	);
 });
+
+it("reports real Quick input and activity instead of mission placeholders", ({ onTestFinished }) => {
+	const { app, send, redraw } = setup(60, 18);
+	onTestFinished(() => app.stop());
+	app.view.goal = "quick";
+	const initial = send("/status");
+	expect(initial).not.toMatch(/bootstrap|Goal: quick|Workers observed|Latest input/);
+	send("Check UTC conversion");
+	app.view.model = "script/scripted";
+	const missionId = createId("mission");
+	const workerId = createId("worker");
+	const card = {
+		name: "bash",
+		status: "running" as const,
+		workerId,
+		toolCallId: "example",
+		label: "Run checks",
+		args: { internal: "hidden" },
+		startedAt: "t",
+	};
+	app.apply({ type: "tool_call", missionId, at: "t", card });
+	const work = send("/status");
+	expect(work).toContain("State: busy · Running bash");
+	expect(work).toContain("Model: script/scripted");
+	expect(work).toContain("Latest input: Check UTC conversion");
+	expect(work).not.toContain("hidden");
+	app.apply({ type: "tool_call", missionId, at: "t", card: { ...card, status: "ok" } });
+	app.apply({ type: "worker_activity", missionId, workerId, activity: "retrying", at: "t" });
+	expect(redraw()).toContain("State: busy · Retrying");
+	app.setBusy(false, "ready");
+	const idle = redraw();
+	expect(idle).toContain("State: idle");
+	expect(idle).not.toContain("Retrying");
+});

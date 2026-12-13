@@ -168,6 +168,7 @@ export class MissionApp {
 	}
 
 	setSideChatBusy(busy: boolean): void {
+		if (this.view.sideChat.busy !== busy) this.#interrupt.reset();
 		this.view.sideChat.busy = busy;
 		this.#syncTicker();
 		this.tui.requestRender();
@@ -477,9 +478,9 @@ export class MissionApp {
 			return;
 		}
 		this.view.scroll = 0;
-		if (this.view.busy && this.view.layout === "mission") {
+		if (this.view.busy) {
 			this.view.note(`(steering) ${trimmed}`, "user");
-		} else if (!this.view.busy) {
+		} else {
 			// Echo immediately so the unified transcript UI updates the instant the user submits.
 			this.view.note(trimmed, "user");
 			if (this.view.layout === "mission") {
@@ -577,11 +578,15 @@ export class MissionApp {
 	#globalKey(data: string): { consume?: boolean } | undefined {
 		if (matchesKey(data, "ctrl+c")) {
 			const action =
-				this.view.busy || this.view.sideChat.busy || this.view.accountPending
+				(this.view.busy && !this.view.interrupted) || this.view.sideChat.busy || this.view.accountPending
 					? "interrupt"
 					: this.#closePicker || this.#answer
 						? "cancel"
-						: "quit";
+						: this.view.busy
+							? undefined
+							: "quit";
+			// A second interrupt during shutdown must not re-cancel the request or quit the app.
+			if (!action) return { consume: true };
 			if (this.#interrupt.press(action)) {
 				this.#closePicker?.();
 				this.#answer?.(undefined);
@@ -608,6 +613,17 @@ export class MissionApp {
 			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
 		)
 			return undefined;
+		// pi-tui clears the draft, undo and paste registry before invoking onSubmit.
+		// Steering a cancelled turn cannot reliably deliver a new prompt.
+		if (
+			this.view.busy &&
+			this.view.interrupted &&
+			!this.#answer &&
+			this.editor === this.#mainEditor &&
+			matchesKey(data, "enter") &&
+			!this.editor.getText().trimStart().startsWith("/")
+		)
+			return { consume: true };
 		if (!this.#answer && matchesKey(data, "ctrl+r")) {
 			void this.#history();
 			return { consume: true };
@@ -699,6 +715,7 @@ export class MissionApp {
 				return { consume: true };
 			}
 			if (this.view.busy) {
+				if (this.view.interrupted) return { consume: true };
 				this.view.interrupted = true;
 				this.#syncTicker();
 				this.view.note("interrupting… (the mission stops after the current step)");

@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `activity.ts` | Public model, tool and phase labels for the status row and Quick session panel |
 | `live-panel.ts` | Current status, task, cost and verification details |
 | `progress.ts` | current action, check feedback and the live `/progress` panel |
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
@@ -99,7 +100,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Key | Action |
 | --- | --- |
 | Enter | send: a new mission goal when idle, steering while busy, an answer when asked |
-| Esc | interrupt the mission (or decline a question) |
+| Esc | close the active panel or picker, decline a question, or return from Side Chat. In the main prompt, stop the current task |
 | Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
 | Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
 | `/relentless` | toggle autonomous never-give-up mode |
@@ -145,12 +146,22 @@ each distinct prompt once. Searches and inline `/login` arguments are excluded. 
 navigation in pi-tui stores up to 100 recent entries. Search can use up to 1,000 prompts
 of at most 20,000 characters each.
 
+While the main task says **Stopping…**, you can draft the next prompt. Enter holds it
+in the editor until the current step stops. Press Enter again when idle to send it.
+Slash commands such as `/status` remain available. Extra Esc or Ctrl+C presses while
+stopping leave the original interruption in progress. A pending Ctrl+C confirmation
+expires when a turn finishes, including a reply in Side Chat.
+
 A worker question arriving while you search a menu waits for the menu to close. The
 menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your
 selection first. Multiple workers take turns asking.
 
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
-Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
+Your prompts and steering appear as highlighted `▌` blocks. In both Quick and Mission
+Control, `(steering)` marks an instruction submitted during a running turn. The marker
+records your input. Check the response and tool output for its effect.
+
+Tool cards show the action, target,
 status, time, exit code when available and a short explanation when the model provides one.
 Running commands show up to four recent lines. A completed shell call shows the end of its
 recorded output. Edits highlight added and removed lines. A `preview` label marks a dry run.
@@ -160,6 +171,13 @@ After `/clear`, new text appears without restoring the cleared transcript.
 
 With `--no-tui`, logs show the purpose of a command when provided, its exit status and a short
 preview of the output or changed lines.
+
+In Quick, `/status` shows the active model, access, session and current activity.
+The latest input appears only when a user message is present in the transcript.
+
+When another round starts, its checks are pending. Open `/checks` for the previous
+report until the next result arrives. The gate count and `/progress` only summarize
+the active round.
 
 Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
 `/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the
@@ -245,3 +263,18 @@ The 80-line display window keeps nearby lines around a recognized failure
 even in the middle of a command result. Each gap is labelled. Live progress
 uses a four-line tail. For larger logs the shell tool itself may already have
 shortened the result. Its artifact holds the captured output.
+
+### Prompt retention
+
+A partial last line in the JSONL file is skipped. The next submission starts on
+its own line. After 2,000 physical records, the next append replaces the file
+with at most 1,000 recent prompts, including the new one. Replacement uses a
+private file in the same folder. The format stays compatible with previous
+versions. The separate append and retention limits were informed by
+[Codex message history](https://github.com/openai/codex/blob/9596d6e/codex-rs/message-history/src/lib.rs).
+
+Multiple terminals take turns writing under a short-lived
+[SQLite writer reservation](https://sqlite.org/lang_transaction.html).
+The empty `history.jsonl.lock` sidecar contains no prompts and can remain after
+exit. An interrupted process releases its reservation automatically. A session
+can skip saving a prompt if another writer blocks for more than 250 ms.

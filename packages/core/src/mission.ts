@@ -245,7 +245,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 
 	// 1. Scout: cheap, deterministic, no model calls.
 	phase("scout");
-	const report = scout({ workspace: primary, mission });
+	const strict = Boolean(options.strictGate || options.delivery || options.validateAcceptance);
+	const mayDraft = options.draftGate ?? (strict && options.modelPlanning);
+	const autoKernel = options.kernel === undefined && Boolean(options.relentless || options.longHorizon);
+	const report = scout({ workspace: primary, mission, probes: mayDraft ? "all" : autoKernel ? "python" : "none" });
 	report.missionId = mission.id;
 	emit({ type: "scout_report", missionId: mission.id, report, at: report.createdAt });
 
@@ -283,11 +286,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	// 3. Gate: the definition of done, compiled before any solving.
 	phase("gate");
 	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands, extraChecks: hooks.checks });
-	const strict = Boolean(options.strictGate || options.delivery || options.validateAcceptance);
 	// An install command prepares dependencies. Alone it cannot verify work.
 	if (gate.checks.length === 1 && gate.checks[0].origin === "existing" && gate.checks[0].name === "install")
 		gate = { ...gate, checks: [], integrity: { ...gate.integrity, scriptInputs: undefined } };
-	if (gate.checks.length === 0 && (options.draftGate ?? (strict && options.modelPlanning))) {
+	if (gate.checks.length === 0 && mayDraft) {
 		notice("no project checks found; drafting acceptance checks from the goal");
 		const drafted = await draftAcceptanceChecks({
 			ai,
@@ -421,6 +423,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	progress(`gate compiled with ${gate.checks.length} checks`);
 
 	const workerModel = ai.resolve("worker").model;
+	const pinnedModel = options.pinnedModel || ai.config.roles.roles.worker?.pinned;
 	const contextBudget =
 		options.contextBudgetTokens ??
 		(workerModel.contextWindow ? Math.floor(workerModel.contextWindow * 0.6) : 120_000);
@@ -712,7 +715,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					contextBudgetTokens: contextBudget,
 					compactWithModel: Boolean(options.modelPlanning),
 					relentless: options.relentless,
-					pinnedModel: options.pinnedModel,
+					pinnedModel,
 					onModelSwitch: (nextModel) => {
 						options.onModel?.(nextModel);
 						notice(`switched active worker model to ${nextModel}`, "warning");
@@ -809,7 +812,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					outcome.error !== undefined &&
 					(isBillingOrQuotaError(outcome.error) || /invalid_api_key|unauthori[sz]ed|\b401\b/i.test(outcome.error)),
 			);
-		if (allFatalProviderError && options.pinnedModel && !options.relentless) {
+		if (allFatalProviderError && pinnedModel && !options.relentless) {
 			notice("stopping mission: pinned model provider returned a fatal billing/auth error", "warning");
 			break;
 		}
@@ -1126,7 +1129,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			const nextEffort = ai.escalateEffort("worker");
 			notice(`escalated worker effort to ${nextEffort}`);
 			if (
-				(!options.pinnedModel || options.relentless) &&
+				(!pinnedModel || options.relentless) &&
 				(roundProgress.stagnantRounds >= 2 || nextEffort === "xhigh" || nextEffort === "max")
 			) {
 				const rotated = ai.rotateModel("worker");

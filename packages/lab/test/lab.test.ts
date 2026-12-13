@@ -54,6 +54,27 @@ describe("metrics", () => {
 		expect(metrics.solved).toBe(2);
 	});
 
+	it("keeps first attempts, retry costs and claim counts stable on interleaved histories", () => {
+		const trials: AttemptResult[] = [];
+		for (let index = 0; index < 1000; index++) {
+			trials.push(
+				attempt("a", index === 999 ? "passed" : "failed", index === 999, 0.125),
+				attempt("b", "passed", index === 0, 0.125),
+				{ ...attempt("c", "passed", false, 0.125), evaluation: { kind: "visible-replay", passed: true } },
+			);
+		}
+		Object.freeze(trials);
+		expect(computeMetrics(trials)).toEqual({
+			tasks: 3,
+			solved: 2,
+			passAt1: 1 / 3,
+			bestAtK: 2 / 3,
+			falseCompletionRate: 999 / 1001,
+			costPerSolved: 187.5,
+			tokens: 300000,
+			wallClockMs: 3000000,
+		});
+	});
 	it("reports no cost per solve when nothing was solved", () => {
 		const metrics = computeMetrics([attempt("a", "failed", false)]);
 		expect(metrics.costPerSolved).toBeUndefined();

@@ -5,7 +5,7 @@
 // while the holdout fails — is a first-class metric, not an afterthought.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 
 export interface BenchTask {
@@ -120,16 +120,47 @@ export interface SuiteManifest {
 	holdoutTasks?: string[];
 }
 
+const present = (input: unknown): input is string => typeof input === "string" && input.trim().length > 0;
+const stringList = (input: unknown): input is string[] => Array.isArray(input) && input.every(present);
+
+function validateTasks(tasks: BenchTask[], source: string): Set<string> {
+	if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`${source} has no tasks`);
+	const ids = new Set<string>();
+	for (const task of tasks) {
+		// Empty visible gates are allowed on holdout-only tasks. Empty evaluators are never useful.
+		if (
+			!present(task?.id) ||
+			!present(task.goal) ||
+			!stringList(task.gate) ||
+			(task.holdout !== undefined && (!stringList(task.holdout) || !task.holdout.length)) ||
+			(!task.gate.length && !task.holdout?.length)
+		)
+			throw new Error(
+				`task ${task?.id ?? "<unnamed>"} in ${source} needs id, goal, and nonblank gate or holdout commands`,
+			);
+		if (ids.has(task.id)) throw new Error(`duplicate task id ${task.id} in ${source}`);
+		if (task.tags !== undefined && !stringList(task.tags)) throw new Error(`invalid tags for task ${task.id}`);
+		if (task.maxUsd !== undefined && (!Number.isFinite(task.maxUsd) || task.maxUsd < 0))
+			throw new Error(`invalid maxUsd for task ${task.id}`);
+		ids.add(task.id);
+	}
+	return ids;
+}
+
 export function loadSuite(path: string): SuiteManifest {
 	const manifest = JSON.parse(readFileSync(path, "utf8")) as SuiteManifest;
-	const base = dirname(path);
-	for (const task of manifest.tasks ?? [])
-		if (task.fixture && !isAbsolute(task.fixture)) task.fixture = join(base, task.fixture);
-	if (!Array.isArray(manifest.tasks) || manifest.tasks.length === 0) throw new Error(`${path} has no tasks`);
+	const ids = validateTasks(manifest?.tasks, path);
+	if (manifest.holdoutTasks !== undefined) {
+		if (!stringList(manifest.holdoutTasks)) throw new Error(`invalid holdoutTasks in ${path}`);
+		const reserved = new Set<string>();
+		for (const id of manifest.holdoutTasks) {
+			if (!ids.has(id)) throw new Error(`unknown holdout task ${id} in ${path}`);
+			if (reserved.has(id)) throw new Error(`duplicate holdout task ${id} in ${path}`);
+			reserved.add(id);
+		}
+	}
 	for (const task of manifest.tasks) {
-		// An empty gate is allowed when a holdout judges the result: the mission must draft its own checks.
-		if (!task.id || !task.goal || !Array.isArray(task.gate) || (task.gate.length === 0 && !task.holdout?.length))
-			throw new Error(`task ${task.id ?? "<unnamed>"} in ${path} needs id, goal, and a gate or a holdout`);
+		if (task.fixture) task.fixture = resolve(dirname(path), task.fixture);
 	}
 	return manifest;
 }
@@ -151,10 +182,14 @@ export interface RunSuiteOptions {
 /** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
 export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const startedAt = new Date().toISOString();
+	validateTasks(options.suite.tasks, options.suite.name);
 	const tasks = options.tags?.length
 		? options.suite.tasks.filter((task) => task.tags?.some((tag) => options.tags?.includes(tag)))
 		: options.suite.tasks;
+	if (!tasks.length) throw new Error(`no tasks matched tags: ${options.tags?.join(", ")}`);
 	const attemptsPerTask = options.attempts ?? 1;
+	if (!Number.isSafeInteger(attemptsPerTask) || attemptsPerTask <= 0)
+		throw new Error("attempts must be a positive integer");
 	const results: AttemptResult[] = [];
 	for (const task of tasks) {
 		for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {

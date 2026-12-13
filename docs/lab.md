@@ -102,6 +102,12 @@ bedrock lab tb refs/terminal-bench/original-tasks --tags hard
 The [suite manifest](../evals/bedrock-hard/suite.json) names each task, goal, fixture, gate, holdout,
 and tags. Fixture paths are relative to the suite file. `holdoutTasks` are reserved for promotion decisions.
 
+A suite needs distinct task IDs and at least one nonblank gate or holdout command per
+task. Every name in `holdoutTasks` must identify exactly one task. Resolve fixture paths
+relative to the manifest. Unknown tags that select no tasks and attempt counts other than
+positive integers stop the run before any task is attempted. A failed preflight never
+produces a zero-task score.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

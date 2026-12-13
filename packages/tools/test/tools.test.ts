@@ -18,6 +18,7 @@ import {
 	diffStat,
 	parsePatch,
 	parseSectionHeader,
+	patchPaths,
 	renderTaggedFile,
 	type ToolContext,
 } from "../src/index.ts";
@@ -179,6 +180,44 @@ describe("parsePatch and applySection", () => {
 });
 
 describe("file tools", () => {
+	it("keeps arrays and destructuring in the body while recognizing tagged bracket sections", async () => {
+		const initial = "placeholder\n";
+		const root = workspace({ "a.ts": initial, "b.json": initial });
+		const patch = [
+			`¶a.ts#${contentTag(initial)}`,
+			"PUT 1",
+			"  [first, second] = load();",
+			"  [items].forEach(render);",
+			`[b.json#${contentTag(initial)}]`,
+			"PUT 1",
+			"[",
+			"  [1, 2],",
+			"  [3, 4]",
+			"]",
+		].join("\n");
+		const result = await createEditTool(context(root)).execute("arrays", { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(
+			"  [first, second] = load();\n  [items].forEach(render);\n",
+		);
+		expect(JSON.parse(readFileSync(join(root, "b.json"), "utf8"))).toEqual([
+			[1, 2],
+			[3, 4],
+		]);
+		expect(patchPaths(patch)).toEqual(["a.ts", "b.json"]);
+	});
+	it("keeps bracket characters in actual paths and rejects unbalanced wrappers", () => {
+		expect(parseSectionHeader("¶pages/[id]")).toMatchObject({ path: "pages/[id]" });
+		expect(parseSectionHeader("[pages/[id]#ABCD]")).toEqual({ path: "pages/[id]", tag: "ABCD" });
+		expect(parseSectionHeader("[a,b] = tuple")).toBeNull();
+	});
+	it("supports legacy file-like bracket sections with operations", () => {
+		const patch = "[src/a.ts]\nPUT 1\nconst a = 1;\n[src/b.ts]\nPUT 1\nconst b = 2;";
+		expect(patchPaths(patch)).toEqual(["src/a.ts", "src/b.ts"]);
+		const parsed = parsePatch(patch);
+		expect(parsed.ok && parsed.sections.length).toBe(2);
+	});
+
 	it("applies insertions at the outer edges of a replacement and rejects anchors it consumes", async () => {
 		const root = workspace({ "calc.js": "a\nb\nc\n" });
 		const tool = createEditTool(context(root));

@@ -54,7 +54,9 @@ export interface SectionSpec {
 export function parseSectionHeader(line: string): SectionSpec | null {
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("¶") && !trimmed.startsWith("[")) return null;
-	const inner = trimmed.replace(/^[¶[]/, "").replace(/\]$/, "");
+	const wrapped = trimmed.startsWith("[");
+	if (wrapped && !trimmed.endsWith("]")) return null;
+	const inner = wrapped ? trimmed.slice(1, -1) : trimmed.slice(1);
 	const match = /^(.+?)(?:#([0-9A-Fa-f]{4}))?$/.exec(inner);
 	if (!match) return null;
 	const path = match[1].trim();
@@ -128,6 +130,17 @@ const PUT_RE = /^PUT\s+(?:(\d+)(?:\.([=*<>])(\d*))?|\.([<>]))$/;
 const CUT_RE = /^CUT\s+(\d+)(?:\*=(\d+)\*)?$/;
 const INS_RE = /^INS\.(PRE|POST)\s+(\d+)$/;
 
+// Inside an operation, bracketed lines are usually array syntax. Keep legacy
+// bare path sections when a file-like header is followed by a new operation.
+export function patchHeader(lines: string[], index: number, inSection: boolean): SectionSpec | null {
+	const raw = lines[index];
+	const header = parseSectionHeader(raw);
+	if (!header || !inSection || header.tag || raw.trimStart().startsWith("¶")) return header;
+	if (!raw.startsWith("[") || !/^[^,\s]+[./][^,\s]+$/.test(header.path)) return null;
+	const next = lines[index + 1]?.trim() ?? "";
+	return PUT_RE.test(next) || CUT_RE.test(next) || INS_RE.test(next) ? header : null;
+}
+
 /**
  * Parses a hashline patch into sections of ops. Lines that are not headers or
  * operations are content for the preceding operation.
@@ -143,8 +156,8 @@ export function parsePatch(patch: string): ParseResult {
 		op = undefined;
 	};
 
-	for (const raw of lines) {
-		const header = parseSectionHeader(raw);
+	for (const [index, raw] of lines.entries()) {
+		const header = patchHeader(lines, index, section !== undefined);
 		if (header) {
 			flush();
 			section = { path: header.path, tag: header.tag, ops: [] };

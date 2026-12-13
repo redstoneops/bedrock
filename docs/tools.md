@@ -61,6 +61,11 @@ numbers. For example, a replacement of lines 4 through 7 accepts `INS.PRE 4` and
 `INS.POST 7`. Put any inner insertion directly in the new text. Repeated paths and
 ambiguous inner anchors reject the full plan before it writes any files.
 
+Use `¶path#TAG` for every section to avoid ambiguity with arrays in code. Legacy
+`[path#TAG]` headers are accepted. An untagged bracket line inside a patch body
+remains source text unless it looks like a left-aligned path followed by another
+operation.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

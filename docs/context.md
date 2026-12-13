@@ -7,8 +7,15 @@ Append-only JSONL per session under `.bedrock/sessions/<session>.jsonl`. Replay 
 
 ## Artifacts and truncation (`artifacts.ts`)
 
-Content-addressed files under `.bedrock/artifacts`. `truncateOutput` keeps head and tail and states what
-was dropped; the `artifact` tool reads the rest by handle.
+The store keeps content-addressed files under `.bedrock/artifacts`. `truncateOutput`
+limits retained lines and includes its clipping notice in the byte budget. Even a single
+long JSON line keeps a prefix and suffix on UTF-8 boundaries. The caller can save the
+original and pass its handle to the `artifact` tool for further inspection.
+
+The `artifact` tool starts at the zero-based source line `offset`, even for a regular
+expression search. A filtered page gives the next source offset when more matches exist.
+For a very long line, copy the returned `offset` and `column` together to resume inside
+that line. Text pages fit in 32,000 UTF-8 bytes including line numbers and instructions.
 
 ## Prompt assembly (`prompt.ts`)
 

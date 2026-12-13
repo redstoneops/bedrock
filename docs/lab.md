@@ -83,6 +83,11 @@ empty command list or a blank command fails evaluation. Omitting `holdout` rerun
 and adds no independent coverage. The worker and evaluator share a host.
 See [ADR 0016](adr/0016-isolate-holdout.md).
 
+Setup and evaluator commands run in Bash with [`pipefail`](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html).
+A formatter such as `tail` cannot hide an upstream failure in a pipeline. A setup failure
+stops the attempt before the worker starts. When a command intentionally handles errors,
+its final exit status still determines the result.
+
 [Suite metrics](../packages/lab/src/bench.ts) include pass@1 and best@k with holdouts, cost per
 solved task, elapsed time, and tokens. The false-completion rate divides false completions by
 attempts reporting `passed`. Inspect the number of passes too. The rate is zero when none pass.

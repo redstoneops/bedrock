@@ -38,7 +38,8 @@ export function runHoldout(workspace: string, commands: string[]): boolean {
 	if (!commands.length || commands.some((command) => !command.trim())) return false;
 	return commands.every(
 		(command) =>
-			spawnSync("bash", ["-lc", command], { cwd: workspace, timeout: 600_000, stdio: "ignore" }).status === 0,
+			spawnSync("bash", ["-o", "pipefail", "-lc", command], { cwd: workspace, timeout: 600_000, stdio: "ignore" })
+				.status === 0,
 	);
 }
 
@@ -83,7 +84,8 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 		const ledger = new Ledger({ path: ":memory:" });
 		try {
 			const evaluator = task.fixture ? stageFixture(workspace, task.fixture) : undefined;
-			if (task.setup) execFileSync("bash", ["-lc", task.setup], { cwd: workspace, stdio: "ignore" });
+			if (task.setup)
+				execFileSync("bash", ["-o", "pipefail", "-lc", task.setup], { cwd: workspace, stdio: "ignore" });
 			for (const args of [
 				["init", "-q"],
 				["add", "-A"],

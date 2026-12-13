@@ -78,6 +78,25 @@ describe("mission runner with an independent holdout", () => {
 		expect(runHoldout(tmpdir(), ["   "])).toBe(false);
 	});
 
+	it("fails the holdout when a formatter hides a failing check in a pipeline", () => {
+		expect(runHoldout(tmpdir(), ["printf '42' | cat"])).toBe(true);
+		expect(runHoldout(tmpdir(), ["printf '42' | (cat && exit 7) | cat"])).toBe(false);
+	});
+
+	it("stops a failed setup pipeline before creating the worker", async () => {
+		let created = false;
+		const runner = createMissionRunner({
+			makeAi: () => {
+				created = true;
+				throw new Error("worker started");
+			},
+		});
+		await expect(runner({ ...rangeOnly.tasks[0], setup: "(exit 7) | cat" }, config, 1)).rejects.toMatchObject({
+			status: 7,
+		});
+		expect(created).toBe(false);
+	});
+
 	it("scores a general fix as solved", async () => {
 		const run = await runSuite({
 			suite: rangeOnly,

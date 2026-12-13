@@ -478,9 +478,9 @@ export function renderLedger(view: MissionView, width: number): string {
 	if (!view.busy && !view.sideChat.open && !view.proof && !view.ledger.total && !view.workers.size) {
 		const hint =
 			remaining >= 65
-				? " Enter send    / commands    Ctrl+P search    ↑↓ history    /help"
+				? " Enter send   / commands   Ctrl+P menu   Ctrl+R history   /help"
 				: remaining >= 40
-					? " / commands   Ctrl+P search   ↑↓ history"
+					? " / commands  Ctrl+P menu  Ctrl+R history"
 					: remaining >= 24
 						? " / commands    Ctrl+P"
 						: " / commands";
@@ -501,7 +501,7 @@ export function renderLedger(view: MissionView, width: number): string {
 			? "sidechat focused · Ctrl+O main · /sidechat close"
 			: view.busy
 				? `type to steer · Esc interrupt · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat · Ctrl+K"}`
-				: `↑↓ history · Ctrl+P commands · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat"}`;
+				: `Ctrl+R history · Ctrl+P commands · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat"}`;
 	const shortKey =
 		view.sideChat.focus === "sidechat" ? "Ctrl+O main" : view.busy ? "Esc interrupt" : "Ctrl+P commands";
 	const right = paint(remaining >= 105 || (view.layout === "chat" && remaining >= 66) ? keys : shortKey, DIM);

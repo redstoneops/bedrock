@@ -105,6 +105,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | `/relentless` | toggle autonomous never-give-up mode |
 | PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
+| Ctrl+R or `/history [query]` | search past prompts and load one for editing |
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
@@ -136,6 +137,13 @@ Editor history, paste handling and line editing come from pi-tui's `Editor`. Pro
 questions and secrets stay out of prompt history. If a worker asks a question while you
 are typing, a separate field opens. Answer or press Esc to return to your draft at the
 same cursor position. Pending pastes stay in that draft.
+
+For example, type `/history parser timezone` to find prompts containing both words, even
+across separate lines. Enter loads the selected prompt for editing. A second Enter sends
+it. Esc keeps your draft. Prompt history is shared across projects, and a search shows
+each distinct prompt once. Searches and inline `/login` arguments are excluded. Arrow
+navigation in pi-tui stores up to 100 recent entries. Search can use up to 1,000 prompts
+of at most 20,000 characters each.
 
 A worker question arriving while you search a menu waits for the menu to close. The
 menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your

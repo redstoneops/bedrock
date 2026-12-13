@@ -23,7 +23,7 @@ import { InterruptConfirmation } from "./interrupt.ts";
 import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
-import { toolDetails } from "./tool-cards.ts";
+import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
 
 const GRAY = "\u001b[90m";
@@ -58,7 +58,7 @@ export interface MissionAppOptions {
 	onSideChat?: (question: string) => void;
 	/** Prompts from earlier sessions, oldest first; ↑ in the editor recalls them. */
 	history?: string[];
-	/** Called with every submitted prompt or command (never answers to questions or secrets). */
+	/** Called with prompts to persist, excluding answers, secrets, login commands and history queries. */
 	onHistory?: (text: string) => void;
 	/** Ticks the clock and spinner; 0 disables (tests). */
 	tickMs?: number;
@@ -72,6 +72,7 @@ export class MissionApp {
 	readonly cockpit: MissionControl;
 	readonly #mainEditor: Editor;
 	readonly #sideEditor: Editor;
+	readonly #recent = new Set<string>();
 	#replyEditor?: Editor;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
@@ -117,8 +118,8 @@ export class MissionApp {
 				applyCompletion: (...args) => commands.applyCompletion(...args),
 			});
 			editor.onSubmit = (text) => this.#submit(text);
-			for (const entry of options.history ?? []) editor.addToHistory(entry);
 		}
+		for (const entry of options.history?.slice(-1000) ?? []) this.#remember(entry);
 		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
@@ -419,17 +420,46 @@ export class MissionApp {
 		});
 	}
 
+	#remember(text: string): boolean {
+		if (!text.trim() || /^\s*\/(?:login|history)(?:\s|$)/i.test(text)) return false;
+		this.#mainEditor.addToHistory(text);
+		this.#sideEditor.addToHistory(text);
+		// The CLI limits saved entries to 20,000 characters.
+		if (text.length > 20_000) return true;
+		this.#recent.delete(text);
+		this.#recent.add(text);
+		if (this.#recent.size > 1000) {
+			const oldest = this.#recent.values().next().value;
+			if (oldest !== undefined) this.#recent.delete(oldest);
+		}
+		return true;
+	}
+
+	// Search inspiration: Codex chat_composer_history.rs (Apache-2.0). Arrow history stays separate.
+	async #history(query = ""): Promise<void> {
+		const entries = Array.from(this.#recent).reverse();
+		if (!entries.length) {
+			this.note("No saved prompts yet. Send a prompt first.");
+			return;
+		}
+		const chosen = await this.choose(
+			"History · Enter to edit",
+			entries.map((value) => ({ value, label: toolText(value).replace(/\s+/gu, " ") })),
+			undefined,
+			{ initialQuery: toolText(query) },
+		);
+		if (chosen !== undefined) {
+			this.editor.setText(chosen);
+			this.tui.requestRender();
+		}
+	}
+
 	#submit(text: string): void {
 		if (this.#answer) return;
 		const trimmed = text.trim();
 		this.editor.setText("");
 		if (trimmed.length === 0) return;
-		// A user may inadvertently paste a credential as a login argument.
-		if (!/^\/login(?:\s|$)/i.test(trimmed)) {
-			this.#mainEditor.addToHistory(trimmed);
-			this.#sideEditor.addToHistory(trimmed);
-			this.#options.onHistory?.(trimmed);
-		}
+		if (this.#remember(trimmed)) this.#options.onHistory?.(trimmed);
 		if (trimmed.startsWith("/")) {
 			const boundary = trimmed.search(/\s/);
 			this.#command(
@@ -468,6 +498,9 @@ export class MissionApp {
 			return;
 		}
 		switch (command) {
+			case "history":
+				void this.#history(args);
+				break;
 			case "help":
 				this.showPanel("COMMANDS  ·  Ctrl+P to run  ·  /help <topic>", commandHelp(this.view.layout, args));
 				break;
@@ -575,6 +608,10 @@ export class MissionApp {
 			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
 		)
 			return undefined;
+		if (!this.#answer && matchesKey(data, "ctrl+r")) {
+			void this.#history();
+			return { consume: true };
+		}
 		if (!this.#answer && matchesKey(data, "ctrl+p")) {
 			const commands = commandsFor(this.view.layout).map(({ name, description }) => ({
 				value: name,

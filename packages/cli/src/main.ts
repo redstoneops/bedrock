@@ -48,7 +48,7 @@ import type {
 } from "@bedrock/protocol";
 import { createId, shortId } from "@bedrock/protocol";
 import { Sandbox, validateWebHost } from "@bedrock/sandbox";
-import { MissionApp, plainToolCall, resultLabel, reviewDetails } from "@bedrock/tui";
+import { MissionApp, partialDetails, plainToolCall, resultLabel, reviewDetails } from "@bedrock/tui";
 import { btwCommand } from "./btw.ts";
 import { applyGlobalModel, applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
@@ -276,7 +276,7 @@ function proseEmitter(): (event: BedrockEvent) => void {
 					lines.push(...reviewDetails(proof.review), proof.summary);
 					for (const item of proof.unverified) lines.push(`Unverified: ${item}`);
 					for (const risk of proof.risks) lines.push(`Risk: ${risk}`);
-				} else lines.push(proof.summary);
+				} else lines.push(proof.summary, ...partialDetails(proof));
 				process.stdout.write(`\n${lines.join("\n")}\n`);
 				break;
 			}
@@ -631,7 +631,7 @@ async function missionMode(
 			});
 			if (cli.values.json)
 				process.stdout.write(
-					`${JSON.stringify({ type: "result", finalState: result.finalState, review: result.proof.review, cost: result.proof.cost, proof: result.proofPath })}\n`,
+					`${JSON.stringify({ type: "result", finalState: result.finalState, review: result.proof.review, partial: result.proof.partial, cost: result.proof.cost, proof: result.proofPath })}\n`,
 				);
 			else if (result.proofPath) process.stdout.write(`proof: ${result.proofPath}\n`);
 			if (controller.cancelled) return 130;

@@ -145,3 +145,6 @@ can instead leave a checkpoint with a path to the unfinished checkout.
 The limit reason and turn count follow the distinction in
 [Prime Agent's autonomous limits](https://github.com/PrimeIntellect-ai/prime-agent/blob/35ca7fa/crates/pa-core/src/autonomous/mod.rs).
 A partial observation never authorizes publication, a review response or a passing verdict.
+
+The CLI prints the first six unfinished paths and exits unsuccessfully. Use
+`--json` for the full `partial.files` list. In a terminal, open `/proof` for all paths.

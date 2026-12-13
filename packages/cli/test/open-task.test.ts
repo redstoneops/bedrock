@@ -110,3 +110,30 @@ it("shows a coding change, its purpose and shell result in a log without termina
 	expect(result.stdout).toMatch(/Conferir o valor[\s\S]*exit 0[\s\S]*42/);
 	expect(result.stdout).not.toContain("\x1b");
 });
+
+it.each([true, false])("reports interrupted edits and exits unsuccessfully (json=%s)", (json) => {
+	writeFileSync(
+		join(home, "script.json"),
+		JSON.stringify([
+			{ tools: [{ name: "code", args: { reason: "Save progress", path: "PROGRESS.md", content: "partial\n" } }] },
+		]),
+	);
+	const result = run("Record initial results", "--turns", "1", json ? "--json" : "--no-tui");
+	expect(result.status, result.stderr).toBe(1);
+	if (json) {
+		const final = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}");
+		expect(final.partial).toMatchObject({
+			reason: "turn-limit",
+			location: "workspace",
+			turns: 1,
+			files: ["PROGRESS.md"],
+		});
+		expect(final.review).toBeUndefined();
+	} else {
+		expect(result.stdout).toContain("== UNVERIFIED ==");
+		expect(result.stdout).toMatch(
+			/Turn limit reached after 1 turn\. No final response\.\nUnfinished changes in this folder\n {2}PROGRESS.md/,
+		);
+		expect(result.stdout).not.toMatch(/== (?:ANSWER|PASSED|FOR REVIEW) ==/);
+	}
+});

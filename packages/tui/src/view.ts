@@ -67,6 +67,19 @@ export function resultLabel(proof: ProofOfWork): string {
 	return proof.finalState.toUpperCase();
 }
 
+export function partialDetails(proof: ProofOfWork, maxFiles = 6): string[] {
+	if (!proof.partial) return [];
+	const { files, branch } = proof.partial;
+	if (!files.length && !branch) return ["No changes observed in the working directory."];
+	const lines = [branch ? `Unfinished on ${branch}. Not applied.` : "Unfinished changes in this folder"];
+	for (const file of files.slice(0, maxFiles)) {
+		const path = /[\p{Cc}]/u.test(file) ? JSON.stringify(file) : file;
+		lines.push(`  ${path}`);
+	}
+	if (files.length > maxFiles) lines.push(`  … ${files.length - maxFiles} more in the proof`);
+	return lines;
+}
+
 export function reviewDetails(review: NonNullable<ProofOfWork["review"]>): string[] {
 	const lines: string[] = [];
 	if (review.files.length) lines.push("Changed files", ...review.files.map((file) => `  ${file}`));

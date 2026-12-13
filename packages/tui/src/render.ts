@@ -25,7 +25,7 @@ import {
 	YELLOW,
 } from "./style.ts";
 import { renderToolCard, toolText } from "./tool-cards.ts";
-import { type ConversationLine, MissionView, resultLabel, reviewDetails } from "./view.ts";
+import { type ConversationLine, MissionView, partialDetails, resultLabel, reviewDetails } from "./view.ts";
 
 export { paint, REDSTONE } from "./style.ts";
 
@@ -566,6 +566,7 @@ export function renderProof(view: MissionView, width: number, inline = false): s
 	} else {
 		lines.push(
 			proof.summary,
+			...partialDetails(proof, inline ? 3 : Infinity),
 			`diff: ${proof.diffStat.files} file${proof.diffStat.files === 1 ? "" : "s"}, ${paint(`+${proof.diffStat.additions}`, GREEN)} ${paint(`-${proof.diffStat.deletions}`, RED)}    cost: ${money(proof.cost.usd)} · ${proof.cost.tokens} tokens · ${duration(proof.cost.wallClockMs)}`,
 		);
 	}

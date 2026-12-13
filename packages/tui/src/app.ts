@@ -624,10 +624,12 @@ export class MissionApp {
 			this.view.panel = undefined;
 			this.tui.requestRender();
 		}
-		// PgUp/PgDn scroll the transcript; End (or any submit) jumps back to the live end.
+		// While following the transcript, End belongs to the editor.
 		if (
 			!this.#closePicker &&
-			(matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || matchesKey(data, "end"))
+			(matchesKey(data, "pageUp") ||
+				matchesKey(data, "pageDown") ||
+				(matchesKey(data, "end") && this.view.scroll > 0))
 		) {
 			const page = Math.max(3, this.terminal.rows - 10);
 			if (matchesKey(data, "end")) this.view.scroll = 0;

@@ -99,7 +99,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
 | Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
 | `/relentless` | toggle autonomous never-give-up mode |
-| PgUp / PgDn / End | scroll the transcript back; End (or sending anything) follows the live end again |
+| PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |

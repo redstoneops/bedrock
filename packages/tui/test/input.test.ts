@@ -70,3 +70,26 @@ describe("commands applied to pasted drafts", () => {
 		},
 	);
 });
+
+describe("editor navigation", () => {
+	it("moves to the end of the current line while composing a draft", ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		app.editor.setText("Experiment");
+		terminal.type("\x1b[H");
+		terminal.type("\x1b[F");
+		terminal.type("!");
+		expect(app.editor.getText()).toBe("Experiment!");
+	});
+
+	it("uses End to follow the transcript first when scrolled back", ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		app.editor.setText("Experiment");
+		terminal.type("\x1b[H");
+		app.view.scroll = 9;
+		terminal.type("\x1b[F");
+		expect(app.view.scroll).toBe(0);
+		expect(app.editor.getCursor().col).toBe(0);
+	});
+});

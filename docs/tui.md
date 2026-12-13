@@ -145,6 +145,10 @@ each distinct prompt once. Searches and inline `/login` arguments are excluded. 
 navigation in pi-tui stores up to 100 recent entries. Search can use up to 1,000 prompts
 of at most 20,000 characters each.
 
+While the main task says **Stopping…**, you can draft the next prompt. Enter holds it
+in the editor until the current step stops. Press Enter again when idle to send it.
+Slash commands such as `/status` remain available.
+
 A worker question arriving while you search a menu waits for the menu to close. The
 menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your
 selection first. Multiple workers take turns asking.

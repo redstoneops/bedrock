@@ -475,6 +475,9 @@ export function renderLedger(view: MissionView, width: number): string {
 				: " Waiting for provider    Esc cancel";
 		return fit(access + paint(hint, DIM), width);
 	}
+	if (view.busy && view.interrupted && !view.question && view.sideChat.focus === "main") {
+		return fit(access + paint(" Enter to send when idle", YELLOW), width);
+	}
 	if (!view.busy && !view.sideChat.open && !view.proof && !view.ledger.total && !view.workers.size) {
 		const hint =
 			remaining >= 65

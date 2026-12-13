@@ -608,6 +608,17 @@ export class MissionApp {
 			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
 		)
 			return undefined;
+		// pi-tui clears the draft, undo and paste registry before invoking onSubmit.
+		// Steering a cancelled turn cannot reliably deliver a new prompt.
+		if (
+			this.view.busy &&
+			this.view.interrupted &&
+			!this.#answer &&
+			this.editor === this.#mainEditor &&
+			matchesKey(data, "enter") &&
+			!this.editor.getText().trimStart().startsWith("/")
+		)
+			return { consume: true };
 		if (!this.#answer && matchesKey(data, "ctrl+r")) {
 			void this.#history();
 			return { consume: true };

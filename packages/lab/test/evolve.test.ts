@@ -1,6 +1,6 @@
 import { defaultConfig } from "@bedrock/protocol";
 import { describe, expect, it } from "vitest";
-import { type EvolveOptions, evolve, runSuite, type Variant } from "../src/index.ts";
+import { type EvolveOptions, evolve, type RunRecord, runSuite, type Variant } from "../src/index.ts";
 
 function variant(id: string): Variant {
 	return { id, description: id, config: defaultConfig(), patch: { turns: [2, 4] } };
@@ -216,5 +216,113 @@ describe("held-out promotion", () => {
 				}),
 			}),
 		).rejects.toThrow("inconsistent");
+	});
+});
+
+describe("search trial integrity", () => {
+	it("reads the search split once before the baseline and recomputes stale summaries", async () => {
+		const options = experiment();
+		const calls: string[] = [];
+		const result = await evolve({
+			...options,
+			rounds: 2,
+			search: async () => {
+				calls.push("search");
+				return options.search();
+			},
+			evaluate: async (v) => {
+				calls.push(v.id);
+				const run = await options.evaluate(v);
+				run.metrics.bestAtK = 0;
+				return run;
+			},
+		});
+		expect(calls).toEqual(["search", "base", "candidate"]);
+		expect(result.archive.map((e) => e.score.success)).toEqual([0.5, 1]);
+		expect(result.log[0]).toContain("50.0%");
+		expect(result.promoted?.variant.id).toBe("candidate");
+	});
+
+	it("matches local task digests against the baseline", async () => {
+		const options = experiment();
+		await expect(
+			evolve({
+				...options,
+				evaluate: async (v) => {
+					const run = await options.evaluate(v);
+					for (const attempt of run.attempts)
+						attempt.inputs = {
+							taskDigest: (v.id === "base" ? attempt.taskId : "f").repeat(64),
+							workerModels: ["one/test"],
+							turnCap: 1,
+							parallel: 1,
+							maxAttempts: 1,
+							modelPlanning: false,
+							pinnedModel: true,
+						};
+					return run;
+				},
+			}),
+		).rejects.toThrow("different task inputs");
+	});
+	const edits: [string, (run: RunRecord) => void][] = [
+		["declared split", (run) => run.plan!.reserved.push("a")],
+		["declared split", (run) => run.plan!.tasks.reverse()],
+		[
+			"different search attempt counts",
+			(run) => {
+				run.plan!.attemptsPerTask = 2;
+			},
+		],
+		[
+			"runner error",
+			(run) => {
+				run.attempts[0].error = "setup failed";
+			},
+		],
+		["attempts", (run) => run.attempts.pop()],
+		[
+			"independent verdict",
+			(run) => {
+				run.attempts[0].evaluation = { kind: "visible-replay", passed: true };
+			},
+		],
+		[
+			"mix external summaries",
+			(run) => {
+				delete run.plan;
+				run.attempts = [];
+			},
+		],
+		[
+			"invalid resource",
+			(run) => {
+				run.attempts[0].costUsd = -1;
+			},
+		],
+	];
+	it.each(edits)("blocks invalid search evidence before holdout (%s)", async (message, edit) => {
+		const options = experiment();
+		await expect(
+			evolve({
+				...options,
+				evaluate: async (v) => {
+					const run = await options.evaluate(v);
+					if (v.id === "candidate") edit(run);
+					return run;
+				},
+				evaluateHoldout: async () => {
+					throw new Error("unexpected holdout");
+				},
+			}),
+		).rejects.toThrow(message);
+	});
+	it("requires distinct search runs and disallows duplicate IDs", async () => {
+		const options = experiment();
+		const single = await options.evaluate(options.base);
+		await expect(evolve({ ...options, evaluate: async () => single })).rejects.toThrow("reused search run");
+		await expect(evolve({ ...options, search: async () => [{ id: "a" }, { id: "a" }] })).rejects.toThrow(
+			"duplicate search task",
+		);
 	});
 });

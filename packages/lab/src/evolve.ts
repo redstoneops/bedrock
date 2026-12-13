@@ -7,8 +7,11 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig } from "@bedrock/protocol";
-import { formatLabCost, type RunRecord } from "./bench.ts";
+import { computeMetrics, formatLabCost, type RunRecord } from "./bench.ts";
+import { compareRuns } from "./compare.ts";
+import { samples } from "./trials.ts";
 
 export interface Variant {
 	id: string;
@@ -45,7 +48,7 @@ export interface ArchiveEntry {
 
 export interface EvolveOptions {
 	base: Variant;
-	/** Search-split tasks, in a stable order. */
+	/** Search-split tasks, read once before the baseline in a stable order. */
 	search: () => Promise<Array<{ id: string }>>;
 	/** Evaluates a variant on the search split and returns its run. */
 	evaluate: (variant: Variant) => Promise<RunRecord>;
@@ -100,12 +103,15 @@ export async function evolve(options: EvolveOptions): Promise<EvolveResult> {
 	rate("holdoutThreshold", holdoutThreshold);
 	const base = structuredClone(options.base);
 
-	const baseRun = await evaluate(structuredClone(base));
-	archive.push({ variant: base, runId: baseRun.runId, score: scoreOf(base.id, baseRun) });
-	log.push(`round 0: baseline success ${(baseRun.metrics.bestAtK * 100).toFixed(1)}%`);
+	const ids = (await search()).map((task) => task.id);
+	if (new Set(ids).size !== ids.length) throw new Error("duplicate search task");
+	const baseRun = structuredClone(await evaluate(structuredClone(base)));
+	const initial = scoreOf(base.id, baseRun, ids);
+	archive.push({ variant: base, runId: baseRun.runId, score: initial });
+	if (!baseRun.plan) log.push("Using aggregate scores from an external evaluator. Trial evidence unavailable.");
+	log.push(`round 0: baseline success ${(initial.success * 100).toFixed(1)}%`);
 
 	for (let round = 1; round <= rounds; round++) {
-		await search();
 		// Both sides of the callback boundary are snapshots. A later round cannot
 		// rewrite an earlier score, ID or nested policy object.
 		const proposals = structuredClone(await propose(structuredClone(archive), round));
@@ -113,7 +119,8 @@ export async function evolve(options: EvolveOptions): Promise<EvolveResult> {
 		for (const variant of proposals) {
 			if (archive.some((entry) => entry.variant.id === variant.id)) continue;
 			const run = await evaluate(structuredClone(variant));
-			const entry: ArchiveEntry = { variant, runId: run.runId, score: scoreOf(variant.id, run) };
+			if (archive.some((entry) => entry.runId === run.runId)) throw new Error(`reused search run ${run.runId}`);
+			const entry: ArchiveEntry = { variant, runId: run.runId, score: scoreOf(variant.id, run, ids, baseRun) };
 			archive.push(entry);
 			log.push(
 				`  ${variant.id}: success ${(entry.score.success * 100).toFixed(1)}% cost ${entry.score.costPerSolved === undefined ? "n/a" : formatLabCost(entry.score.costPerSolved)}`,
@@ -188,15 +195,33 @@ function validateCost(value: number | undefined): void {
 	if (value !== undefined && (!Number.isFinite(value) || value < 0)) throw new Error("invalid cost per solved task");
 }
 
-function scoreOf(variantId: string, run: RunRecord): VariantScore {
-	rate("search success", run.metrics.bestAtK);
-	rate("false completion rate", run.metrics.falseCompletionRate);
-	validateCost(run.metrics.costPerSolved);
+function scoreOf(variantId: string, run: RunRecord, ids: string[], baseline?: RunRecord): VariantScore {
+	// A legacy external grader may return aggregates. Never mix that evidence
+	// with recorded trials or let missing attempts silently downgrade a run.
+	if (baseline && Boolean(baseline.plan) !== Boolean(run.plan))
+		throw new Error("cannot mix external summaries and recorded search trials");
+	if (!run.plan && run.attempts.length) throw new Error("search trials require a recorded plan");
+	if (run.plan) {
+		if (run.plan.reserved.length || !isDeepStrictEqual(run.plan.tasks, ids))
+			throw new Error("search tasks must match the declared split and exclude reserved tasks");
+		if (baseline && baseline.plan?.attemptsPerTask !== run.plan.attemptsPerTask)
+			throw new Error("different search attempt counts");
+		const local = run.attempts.some((a) => a.inputs !== undefined);
+		if (baseline && (local || baseline.attempts.some((a) => a.inputs !== undefined))) compareRuns(baseline, run);
+		else if (local) samples(run);
+		else samples(run, true);
+	}
+	const metrics = run.plan ? computeMetrics(run.attempts) : run.metrics;
+	rate("search success", metrics.bestAtK);
+	rate("false completion rate", metrics.falseCompletionRate);
+	validateCost(metrics.costPerSolved);
+	if (metrics.bestAtK > 0 && metrics.costPerSolved === undefined)
+		throw new Error("missing cost for solved search tasks");
 	return {
 		variantId,
-		success: run.metrics.bestAtK,
-		costPerSolved: run.metrics.costPerSolved,
-		falseCompletionRate: run.metrics.falseCompletionRate,
+		success: metrics.bestAtK,
+		costPerSolved: metrics.costPerSolved,
+		falseCompletionRate: metrics.falseCompletionRate,
 	};
 }
 

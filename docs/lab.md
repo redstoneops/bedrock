@@ -197,6 +197,14 @@ copy of each variant. The proposer gets a snapshot of the archive. Return new
 variants with distinct IDs and structured-cloneable patches. Editing a snapshot
 cannot revise an earlier score or policy. Each entry keeps its original run ID.
 
+`search()` declares the ordered task IDs once, before evaluating the baseline.
+Return a `runSuite` record for each variant. The loop recomputes scores from
+trials and refuses runner errors, repeated run IDs, missing tasks, uneven
+repetitions and any task reserved for promotion. Local runs must also match
+the baseline's task and grader digests. External callbacks that supply only
+aggregate metrics (empty attempts, no plan) remain a trusted interface.
+The log marks these explicitly. Keep them separate from recorded trials.
+
 Select one finalist using search data alone. Maximize best@k, then minimize
 cost per solved task. A variant with more false completions than the baseline is
 ineligible. A tie leaves the baseline in place and skips the held-out evaluation.

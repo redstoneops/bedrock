@@ -618,9 +618,6 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	const focused = view.sideChat.focus === "sidechat";
 	const spin = view.sideChat.busy ? `${spinner(view, now)} ` : "";
 	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}`;
-	const titleHint = paint("Ctrl+O · Esc · /sidechat close", DIM);
-	const titleWidth = Math.max(8, width - visibleWidth(titleHint) - 1);
-	const titleRow = `${fit(titleLeft, titleWidth)} ${titleHint}`;
 	const divider = paint("─".repeat(Math.max(1, width)), focused ? CYAN : GRAY);
 	const bodyHeight = Math.max(1, height - 2);
 	const content: string[] = [];
@@ -652,8 +649,16 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 		}
 	}
 	if (view.sideChat.busy) content.push(paint(" · thinking about task context…", DIM));
-	const visible = content.slice(-bodyHeight);
+	if (content.at(-1) === "") content.pop();
+	const scroll = Math.min(view.sideChat.scroll ?? 0, Math.max(0, content.length - bodyHeight));
+	view.sideChat.pageSize = bodyHeight;
+	view.sideChat.scroll = scroll;
+	const end = content.length - scroll;
+	const visible = content.slice(Math.max(0, end - bodyHeight), end);
 	while (visible.length < bodyHeight) visible.push("");
+	const hint = scroll ? `↓ ${scroll} · End` : width >= 50 ? "PgUp/PgDn · Ctrl+O · /sidechat close" : "PgUp · Ctrl+O";
+	const titleWidth = Math.max(visibleWidth(titleLeft), width - visibleWidth(hint) - 1);
+	const titleRow = `${fit(titleLeft, titleWidth)} ${paint(hint, DIM)}`;
 	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));
 }
 

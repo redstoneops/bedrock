@@ -156,3 +156,37 @@ describe("live panels", () => {
 		expect(screen).not.toContain("nested-hidden-test");
 	});
 });
+
+describe("Side Chat paging", () => {
+	it.for([68, 108])(
+		"reaches every paragraph at %i columns and scrolls only the focused pane",
+		(width, { onTestFinished }) => {
+			const { app, terminal, redraw, send } = setup(width, 20);
+			onTestFinished(() => app.stop());
+			for (let i = 0; i < 30; i++) app.view.note(`Main ${i}.`);
+			send("/sidechat");
+			const items = Array.from({ length: 20 }, (_, i) => `Part ${i}.`);
+			app.view.sideChat.messages = [{ role: "assistant", text: items.join("\n\n") }];
+			expect(redraw()).toContain("Part 19.");
+			const seen = new Set<number>();
+			for (let i = 0; i < 30; i++) {
+				const page = redraw();
+				for (const match of page.matchAll(/Part (\d+)\./g)) seen.add(Number(match[1]));
+				if (page.includes("Part 0.")) break;
+				terminal.type("\x1b[5~");
+			}
+			expect(app.view.scroll).toBe(0);
+			expect(seen.size).toBe(20);
+			expect(redraw()).toContain("End");
+			terminal.type("\x0f");
+			terminal.type("\x1b[5~");
+			expect(redraw()).toContain("Part 0.");
+			expect(app.view.scroll).toBeGreaterThan(0);
+			const previous = app.view.scroll;
+			terminal.type("\x0f");
+			terminal.type("\x1b[F");
+			expect(redraw()).toContain("Part 19.");
+			expect(app.view.scroll).toBe(previous);
+		},
+	);
+});

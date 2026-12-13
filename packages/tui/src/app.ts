@@ -423,14 +423,15 @@ export class MissionApp {
 			);
 			return;
 		}
-		this.view.scroll = 0;
 		this.view.panel = undefined;
 		if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
+			this.view.sideChat.scroll = 0;
 			this.view.sideChat.messages.push({ role: "user", text: trimmed });
 			this.#options.onSideChat?.(trimmed);
 			this.tui.requestRender();
 			return;
 		}
+		this.view.scroll = 0;
 		if (this.view.busy && this.view.layout === "mission") {
 			this.view.note(`(steering) ${trimmed}`, "user");
 		} else if (!this.view.busy) {
@@ -499,12 +500,14 @@ export class MissionApp {
 					this.view.sideChat.open = false;
 					this.#focusChat("main");
 				} else if (arg === "clear") {
+					this.view.sideChat.scroll = 0;
 					this.view.sideChat.messages = [];
 				} else if (arg === "main") {
 					if (this.view.sideChat.open) this.#focusChat("main");
 				} else if (arg) {
 					this.view.sideChat.open = true;
 					this.#focusChat("sidechat");
+					this.view.sideChat.scroll = 0;
 					this.view.sideChat.messages.push({ role: "user", text: arg });
 					this.#options.onSideChat?.(arg);
 				} else {
@@ -610,15 +613,16 @@ export class MissionApp {
 			this.tui.requestRender();
 		}
 		// While following the transcript, End belongs to the editor.
+		const side = this.view.sideChat.focus === "sidechat" ? this.view.sideChat : undefined;
+		const scroll = side ? (side.scroll ?? 0) : this.view.scroll;
 		if (
 			!this.#closePicker &&
-			(matchesKey(data, "pageUp") ||
-				matchesKey(data, "pageDown") ||
-				(matchesKey(data, "end") && this.view.scroll > 0))
+			(matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || (matchesKey(data, "end") && scroll > 0))
 		) {
-			const page = Math.max(3, this.terminal.rows - 10);
-			if (matchesKey(data, "end")) this.view.scroll = 0;
-			else this.view.scroll = Math.max(0, this.view.scroll + (matchesKey(data, "pageUp") ? page : -page));
+			const page = side ? (side.pageSize ?? 1) : Math.max(3, this.terminal.rows - 10);
+			const next = matchesKey(data, "end") ? 0 : Math.max(0, scroll + (matchesKey(data, "pageUp") ? page : -page));
+			if (side) side.scroll = next;
+			else this.view.scroll = next;
 			this.tui.requestRender();
 			return { consume: true };
 		}

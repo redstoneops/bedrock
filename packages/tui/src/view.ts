@@ -49,6 +49,8 @@ export interface SideChatState {
 	focus: "main" | "sidechat";
 	busy: boolean;
 	messages: SideChatMessage[];
+	scroll?: number;
+	pageSize?: number;
 }
 
 export interface GateRow {

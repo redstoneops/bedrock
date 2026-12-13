@@ -41,6 +41,14 @@ describe("differentFamilies", () => {
 });
 
 describe("Ai", () => {
+	it("skips a cancelled advisor request before contacting any provider", async () => {
+		const { ai } = testAi();
+		await expect(ai.call("advisor", "feedback", { signal: AbortSignal.abort() })).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		expect(ai.cost.calls).toBe(0);
+	});
+
 	it("routes a role to its configured model and reports cost", async () => {
 		const { ai, faux } = testAi();
 		faux.setResponses([fauxAssistantMessage("the bug is in the lexer")]);

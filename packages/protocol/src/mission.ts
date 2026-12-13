@@ -60,7 +60,7 @@ export interface ProofOfWork {
 	review?: {
 		summary: string;
 		files: string[];
-		commands?: { command: string; exitCode: number }[];
+		commands?: { command: string; exitCode: number; attempts?: number }[];
 	};
 	/** Optional advisor commentary. Never used as verification evidence. */
 	coaching?: string[];

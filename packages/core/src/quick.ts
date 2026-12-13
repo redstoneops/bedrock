@@ -10,6 +10,7 @@ import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import { createCheckFeedback } from "./feedback.ts";
 import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
@@ -110,6 +111,16 @@ export class QuickSession {
 			this.agent.steer({ role: "user", content: text, timestamp: Date.now() });
 			return;
 		}
+		// Steering belongs to the current run. A new prompt gets its own check history.
+		this.agent.afterToolCall = createCheckFeedback((feedback) =>
+			this.#options.onEvent({
+				type: "check_feedback",
+				missionId: this.missionId,
+				workerId: this.workerId,
+				feedback,
+				at: new Date().toISOString(),
+			}),
+		);
 		this.#options.onEvent({
 			type: "notice",
 			missionId: this.missionId,

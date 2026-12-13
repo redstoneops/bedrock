@@ -769,11 +769,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						if (event.type === "tool_start") pendingArgs.set(event.toolCallId, event.args);
 						if (event.type === "turn") turns += 1;
 						forwardWorkerEvent(event, worker.workerId, pendingArgs, emit, mission.id);
+						if (openTask && event.type === "check_feedback" && event.feedback.status !== "recheck")
+							observations.record(event.feedback.command, event.feedback.exitCode);
 						if (event.type === "tool_end" && event.name === "bash") {
-							const args = pendingArgs.get(event.toolCallId) as { command?: string; cwd?: string } | undefined;
+							const args = pendingArgs.get(event.toolCallId) as { command?: string } | undefined;
 							const details = event.details as { exitCode?: number; durationMs?: number } | undefined;
-							if (openTask && (!args?.cwd || args.cwd === "."))
-								observations.record(args?.command, details?.exitCode);
 							appendEntry({
 								id: createId("entry"),
 								missionId: mission.id,
@@ -892,7 +892,13 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					at: now(),
 				});
 			if (options.cheeringGoal && !controller?.cancelled) {
-				const text = await cheer(ai, stack.result, passed, controller?.signal);
+				const text = await cheer(
+					ai,
+					stack.result,
+					passed,
+					controller?.signal,
+					draft === candidate ? observations.review(candidate) : undefined,
+				);
 				if (!controller?.cancelled) {
 					coaching.push(text);
 					const at = now();
@@ -1283,6 +1289,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		delivery,
 		evidence: [...evidenceIds].reverse(),
 		unverified: [
+			...(review?.commands ?? [])
+				.filter((item) => item.exitCode !== 0)
+				.map(
+					(item) => `${item.command} last exited with code ${item.exitCode}. Rerun it after fixing the failure.`,
+				),
 			...(postVerificationSkill ? [`saved after verification: ${postVerificationSkill}`] : []),
 			...new Set(winner ? (unverifiedByWorker.get(winner.workerId) ?? []) : [...unverifiedByWorker.values()].flat()),
 		],
@@ -1329,6 +1340,9 @@ export function forwardWorkerEvent(
 			break;
 		case "text":
 			emit({ type: "assistant_delta", missionId, workerId, text: event.text, append: !event.start, at });
+			break;
+		case "check_feedback":
+			emit({ type: "check_feedback", missionId, workerId, feedback: event.feedback, at });
 			break;
 		case "tool_progress":
 			emit({ type: "tool_progress", missionId, workerId, toolCallId: event.toolCallId, preview: event.preview, at });

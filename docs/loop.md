@@ -60,11 +60,26 @@ path. Existing checks, user requirements, publication and lab evaluation keep th
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
+## Following a failed check
+
+In Quick and open missions, a failed check gives the worker a short instruction with the
+exit code. The worker can inspect the first failure, make a change and run the check again.
+The first effective edit adds one reminder. Another edit or a preview does not repeat it.
+This adds no model calls and starts no commands on its own.
+
+Bedrock tracks [known commands](../packages/core/src/review.ts) such as `npm test` and
+`lake build` when run as standalone shell commands in the workspace root. A zero exit
+from the same command clears its failure. A different check or a blocked command leaves
+it pending. Steering keeps this state. A new Quick prompt starts a fresh set of checks.
+The feedback text stays out of output previews and recorded command evidence.
+
 ## Coaching a retry
 
-Use `/cheering-goal <task>` to request one extra advisor response per verified attempt, including
+Use `/cheering-goal <task>` to request one extra advisor response per attempt, including
 a winning attempt. The advisor receives visible check names and counts, statuses, the integrity
-flag and the candidate verdict. The prompt omits worker claims, command output and holdout details.
+flag and the candidate verdict. For a local draft it also receives the number of changed files
+and up to ten observed checks with exit codes and repeat counts. The prompt omits worker
+claims, command output and holdout details.
 It asks for a strength and a concrete improvement in Brazilian Portuguese. Bedrock adds
 “Vai lá, você consegue!” and sends the latest note to the next round. Malformed or unavailable
 responses fall back to a local message based on check counts. The model request has a 15-second

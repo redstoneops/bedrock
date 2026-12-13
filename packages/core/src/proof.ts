@@ -24,7 +24,10 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 			lines.push(
 				"",
 				"## Observed worker commands",
-				...proof.review.commands.map(({ command, exitCode }) => `- \`${command}\` (exit ${exitCode})`),
+				...proof.review.commands.map(
+					({ command, exitCode, attempts }) =>
+						`- \`${command}\` (exit ${exitCode}${attempts ? `, ${attempts} runs` : ""})`,
+				),
 			);
 		}
 	}

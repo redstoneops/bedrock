@@ -7,7 +7,7 @@
 
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore } from "@bedrock/context";
-import type { Gate, Id, LedgerEntry, Mission, WorkerActivity, WorkerSpec } from "@bedrock/protocol";
+import type { CheckFeedback, Gate, Id, LedgerEntry, Mission, WorkerActivity, WorkerSpec } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import {
 	createFinishTool,
@@ -19,18 +19,13 @@ import {
 	type ToolContext,
 	type WebToolsOptions,
 } from "@bedrock/tools";
-import type {
-	AgentEvent,
-	AgentMessage,
-	AgentTool,
-	AgentToolResult,
-	ThinkingLevel,
-} from "@earendil-works/pi-agent-core";
+import type { AgentEvent, AgentMessage, AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AdvisorVerdict } from "./advisor.ts";
 import { compactContext, compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
+import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
@@ -41,6 +36,7 @@ export type WorkerEvent =
 	| { type: "turn"; turn: number }
 	| { type: "text"; text: string; start: boolean }
 	| { type: "activity"; activity: WorkerActivity }
+	| { type: "check_feedback"; feedback: CheckFeedback }
 	| { type: "tool_progress"; toolCallId: string; preview: string[] }
 	| { type: "tool_start"; toolCallId: string; name: string; args: unknown }
 	| {
@@ -257,7 +253,8 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 		if (preview.length) return { type: "tool_progress", toolCallId: event.toolCallId, preview };
 	}
 	if (event.type === "tool_execution_end") {
-		const preview = toolPreview(event.result, false, event.toolName === "bash");
+		const result = originalToolResult(event.result);
+		const preview = toolPreview(result, false, event.toolName === "bash");
 		return {
 			type: "tool_end",
 			toolCallId: event.toolCallId,
@@ -267,7 +264,7 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 			durationMs: event.durationMs,
 			head: preview.slice(0, 6).join("\n"),
 			preview,
-			details: (event.result as AgentToolResult<unknown> | undefined)?.details,
+			details: result?.details,
 		};
 	}
 	return undefined;
@@ -347,7 +344,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function resultHead(result: unknown): string {
-	const record = result as AgentToolResult<unknown> | undefined;
+	const record = originalToolResult(result);
 	const text = (record?.content ?? [])
 		.filter((part): part is { type: "text"; text: string } => part.type === "text")
 		.map((part) => part.text)
@@ -452,6 +449,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let effortRejections = 0;
 	const maxRejections = options.maxFinishRejections ?? (options.relentless ? 8 : 3);
 	const maxNudges = options.relentless ? 6 : 3;
+	const checkFeedback = openTask
+		? createCheckFeedback((feedback) => options.onEvent?.({ type: "check_feedback", feedback }))
+		: undefined;
 
 	const agent = new Agent({
 		initialState: {
@@ -578,7 +578,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			return { action: "continue" as const };
 		},
 		afterToolCall: async (context, signal) => {
-			if (context.toolCall.name !== "finish") return undefined;
+			if (context.toolCall.name !== "finish") return checkFeedback?.(context, signal);
 			if (
 				!options.verifyFinish &&
 				effortRejections < 4 &&

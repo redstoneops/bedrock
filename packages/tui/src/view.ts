@@ -8,6 +8,7 @@ import type {
 	AdvisorNote,
 	BedrockEvent,
 	BudgetAction,
+	CheckFeedback,
 	CheckRun,
 	Id,
 	LedgerSummary,
@@ -70,11 +71,33 @@ export function reviewDetails(review: NonNullable<ProofOfWork["review"]>): strin
 	const lines: string[] = [];
 	if (review.files.length) lines.push("Changed files", ...review.files.map((file) => `  ${file}`));
 	if (review.commands?.length)
-		lines.push("Commands run", ...review.commands.map(({ command, exitCode }) => `  [exit ${exitCode}] ${command}`));
+		lines.push(
+			"Commands run",
+			...review.commands.map(
+				({ command, exitCode, attempts }) =>
+					`  [exit ${exitCode}] ${command}${attempts && attempts > 1 ? ` · ${attempts} runs` : ""}`,
+			),
+		);
 	return lines;
 }
 
+type Action = Pick<ToolCallCard, "name" | "label" | "reason" | "status" | "exitCode" | "durationMs">;
+
+function newProgress() {
+	return {
+		calls: 0,
+		edits: 0,
+		errors: 0,
+		updatedAt: Date.now(),
+		recent: [] as Action[],
+		checks: new Map<string, CheckFeedback>(),
+	};
+}
+
+const editing = new Set(["code", "edit", "apply_patch", "str_replace", "write"]);
+
 export class MissionView {
+	progress = newProgress();
 	/** Only public activity states and tool names belong in the status bar. */
 	animate = true;
 	modelActivity?: WorkerActivity;
@@ -127,7 +150,7 @@ export class MissionView {
 	layout: "mission" | "chat" = "mission";
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
-	panel?: { title: string; lines: string[]; offset: number; toolsQuery?: string };
+	panel?: { title: string; lines: string[]; offset: number; toolsQuery?: string; progress?: boolean };
 	/** Lines scrolled up from the bottom of the transcript; 0 follows the live end. */
 	scroll = 0;
 	/** Web research summary for the welcome screen, e.g. "search + fetch any host". */
@@ -164,13 +187,34 @@ export class MissionView {
 			this.startedAt = Date.now();
 			this.interrupted = false;
 		}
+		if (!this.accountPending) {
+			this.progress = newProgress();
+			if (this.layout === "chat") this.todos = [];
+		}
 		this.busy = true;
 		this.modelActivity = undefined;
 		this.#streamingWorker = undefined;
 		this.#runningTools.clear();
 	}
 
+	endWork(): void {
+		this.busy = false;
+		this.#runningTools.clear();
+	}
+
 	apply(event: BedrockEvent): this {
+		// Heartbeats signal liveness. Only visible work resets the quiet interval.
+		switch (event.type) {
+			case "mission_phase":
+			case "worker_activity":
+			case "worker_turn":
+			case "assistant_delta":
+			case "tool_call":
+			case "tool_progress":
+			case "verification":
+			case "check_feedback":
+				this.progress.updatedAt = Date.now();
+		}
 		switch (event.type) {
 			case "mission_start":
 				this.beginWork();
@@ -189,7 +233,7 @@ export class MissionView {
 			case "mission_finish":
 				this.proof = event.proof;
 				this.phase = "done";
-				this.busy = false;
+				this.endWork();
 				this.status = event.proof.review
 					? `${resultLabel(event.proof)} · /proof for details · enter a new task or /quit`
 					: `${resultLabel(event.proof)} · type a new mission, or /quit`;
@@ -269,6 +313,12 @@ export class MissionView {
 				}
 				break;
 			}
+			case "check_feedback": {
+				const key = `${event.workerId}:${event.feedback.command}`;
+				this.progress.checks.delete(key);
+				this.progress.checks.set(key, event.feedback);
+				break;
+			}
 			case "tool_progress": {
 				const key = `${event.workerId}:${event.toolCallId}`;
 				const active = this.#runningTools.get(key);
@@ -290,8 +340,24 @@ export class MissionView {
 							preview: event.card.preview ?? (event.card.head ? undefined : previous.preview),
 						}
 					: event.card;
+				if (!previous) this.progress.calls++;
 				if (card.status === "running") this.#runningTools.set(key, card);
-				else this.#runningTools.delete(key);
+				else {
+					this.#runningTools.delete(key);
+					const { name, label, reason, status, exitCode, durationMs, diffStat } = card;
+					const failed = status === "error" || (exitCode !== undefined && exitCode !== 0);
+					if (failed) this.progress.errors++;
+					else if (
+						editing.has(name) &&
+						card.args?.dryRun !== true &&
+						(!diffStat || diffStat.additions + diffStat.deletions > 0)
+					)
+						this.progress.edits++;
+					if (name !== "finish") {
+						this.progress.recent.unshift({ name, label, reason, status, exitCode, durationMs });
+						if (this.progress.recent.length > 6) this.progress.recent.pop();
+					}
+				}
 				this.modelActivity = "waiting";
 				// Call IDs are local to each worker. Update only its matching in-flight card.
 				const existing = previous && this.conversation.findLast((line) => line.card === previous);
@@ -398,6 +464,8 @@ export class MissionView {
 	/** Clears per-mission state so the same view can show the next mission. */
 	reset(): void {
 		this.panel = undefined;
+		this.progress = newProgress();
+		this.#runningTools.clear();
 		this.strategy = { rootId: "" as Id<"strategy">, nodes: {} };
 		this.workers.clear();
 		this.gate = [];
@@ -471,10 +539,15 @@ export class MissionView {
 	}
 
 	/** The newest running tool, falling back to older parallel calls as each finishes. */
-	activity(): { name: string; label: string; since: number } | undefined {
+	activity(): { name: string; label: string; reason?: string; since: number } | undefined {
 		const card = Array.from(this.#runningTools.values()).at(-1);
 		return card
-			? { name: card.name, label: card.label, since: Date.parse(card.startedAt) || this.startedAt }
+			? {
+					name: card.name,
+					label: card.label,
+					reason: card.reason,
+					since: Date.parse(card.startedAt) || this.startedAt,
+				}
 			: undefined;
 	}
 

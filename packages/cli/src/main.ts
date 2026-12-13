@@ -249,6 +249,12 @@ function proseEmitter(): (event: BedrockEvent) => void {
 				if (event.card.status !== "running" || event.card.reason || event.card.name === "bash")
 					process.stdout.write(`\n${plainToolCall(event.card)}\n`);
 				break;
+			case "check_feedback": {
+				const { status, command, attempt } = event.feedback;
+				if (status === "recheck") process.stdout.write(`\n  Pending retest: ${command}\n`);
+				if (status === "recovered") process.stdout.write(`\n  Passed on run ${attempt}: ${command}\n`);
+				break;
+			}
 			case "advisor_note":
 				process.stdout.write(`\n  advisor ${event.note.tag}: ${event.note.text}\n`);
 				break;

@@ -449,7 +449,52 @@ describe("completion guarantees", () => {
 		expect(result.proof.review?.commands).toEqual([{ command: "make test", exitCode: expect.any(Number) }]);
 		expect(result.proof.review?.commands?.[0].exitCode).not.toBe(0);
 		expect(result.proof.unverified).toContain("proof");
+		expect(result.proof.unverified.join(" ")).toContain("make test last exited");
 		expect(result.finalState).toBe("unverified");
+	});
+
+	it("tracks a failed check through an edit and a successful rerun without granting an independent pass", async () => {
+		const root = worktreeRoot();
+		const before = "module.exports = (a, b) => a - b;\n";
+		writeFileSync(join(root, "calc.js"), before);
+		writeFileSync(join(root, "check.cjs"), 'process.exitCode = require("./calc.js")(2, 3) === 5 ? 0 : 1;\n');
+		const check = () => fauxAssistantMessage([fauxToolCall("bash", { command: "node check.cjs" })]);
+		let measured = "";
+		const { ai } = aiWith([
+			check(),
+			fauxAssistantMessage([fauxToolCall("read", { path: "calc.js" })]),
+			fauxAssistantMessage([
+				fauxToolCall("code", {
+					reason: "Somar os argumentos",
+					path: "calc.js",
+					tag: contentTag(before),
+					edits: [{ old: "a - b", new: "a + b" }],
+				}),
+			]),
+			check(),
+			finish("untrusted report"),
+			(context) => {
+				measured = JSON.stringify(context.messages);
+				return fauxAssistantMessage("No JSON");
+			},
+		]);
+		const updates: string[] = [];
+		const result = await run(root, ai, {
+			cheeringGoal: true,
+			stateDir: join(root, ".bedrock"),
+			onEvent(event) {
+				if (event.type === "check_feedback") updates.push(event.feedback.status);
+			},
+		});
+		expect(updates).toEqual(["failed", "recheck", "recovered"]);
+		expect(result.proof.review?.commands).toEqual([{ command: "node check.cjs", exitCode: 0, attempts: 2 }]);
+		expect(result.proof.unverified.join(" ")).not.toContain("last exited");
+		expect(result.finalState).toBe("unverified");
+		expect(result.winner).toBeUndefined();
+		expect(measured).toContain("node check.cjs");
+		expect(measured).not.toMatch(/untrusted report|module.exports|Somar os argumentos/);
+		expect(result.proof.coaching?.[0]).toMatch(/node check.cjs.*Vai lá, você consegue!/);
+		expect(readFileSync(result.proofPath!, "utf8")).toContain("exit 0, 2 runs");
 	});
 
 	it("coaches from measured results, sends the next worker feedback and records the final note", async () => {

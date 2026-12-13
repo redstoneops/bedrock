@@ -12,9 +12,9 @@
   <a href="https://github.com/redstoneops/bedrock/actions/workflows/ci.yml">CI</a>
 </p>
 
-![Bedrock editing a sum function, streaming a test run and expanding the tool history](docs/assets/code-session.gif)
+![Bedrock showing a failed test, a sum function edit and a successful rerun in /progress](docs/assets/code-session.gif)
 
-*Recorded in a terminal with a scripted provider. Bedrock edits the file and runs the Node.js checks locally.*
+*Recorded in a terminal with a scripted provider. The same Node.js checks pass 1 of 3 cases before the edit and 3 of 3 after it.*
 
 ## Quick start
 
@@ -51,6 +51,11 @@ The activity row shows elapsed time and the current step. While a command runs, 
 shows live output. A [`code` edit](docs/tools.md#editing-with-code) shows its purpose, the
 changed lines and the actual counts. Use `/tools code` to inspect the diff.
 
+Open [`/progress`](docs/tui.md) during a run to see recent actions and pending tests.
+When a recognized check fails, Bedrock prompts the worker to find the cause. A file
+change marks the check **Recheck**. **Recovered** appears only after the same command
+succeeds. The panel lists independent checks separately.
+
 **In a folder without tests**, the first model call starts the task. Bedrock returns an
 **ANSWER** or files **FOR REVIEW**. The saved verdict stays `unverified`. In an empty folder,
 a newly initialized Git repository or a subfolder, changes stay in that folder. At a Git root
@@ -65,7 +70,8 @@ which returns zero only for a verified pass. [How open tasks work](docs/adr/0021
 | --- | --- |
 | `/skill test-first` | Load the bundled guide for reproducing a failure and testing the fix. |
 | `/goal Fix the parser when the last field is empty` | Start a mission using available project checks. |
-| `/cheering-goal Fix the parser when the last field is empty` | Add feedback in Brazilian Portuguese after each verified attempt. |
+| `/cheering-goal Fix the parser when the last field is empty` | Get feedback in Brazilian Portuguese after each attempt. |
+| `/progress` | Follow current work, test failures, retries and pending items. |
 | `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |
 | `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
 | `/resume` · `/fork` | Reopen saved work or branch from a session. |
@@ -105,6 +111,7 @@ separate evaluator finds a case the mission missed.
 ### Feedback between attempts
 
 `/cheering-goal` asks the configured advisor model for one measured strength and one next step.
+On an open task it sees file counts and observed check results.
 The next round receives the latest suggestion. The last note stays in the proof. This costs one
 extra model request per attempt. If the response is missing or invalid, Bedrock generates a short
 local note from the counts. Feedback has no vote in selection.

@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `progress.ts` | current action, check feedback and the live `/progress` panel |
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
 | `virtual-terminal.ts` | an in-memory `Terminal` that replays pi-tui output into a screen buffer, for tests |
 
@@ -101,6 +102,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
+| `/progress` | follow the current task, recent actions and checks in either layout |
 | `/tools [filter]` | inspect tool calls, live output, timing and edit previews, newest first |
 | `/checks` | inspect status and duration of recorded verification checks |
 | `/goal <task>` | start a mission in Mission Control |
@@ -149,6 +151,18 @@ the model is preparing an edit, **Running** shows the tool name and **Retrying**
 attempt. Private reasoning stays out of the indicator.
 Set `BEDROCK_NO_ANIMATION=1` to keep a static dot and an updating clock. This is automatic for
 `TERM=dumb`.
+
+A second row shows the current tool target and purpose or the last completed action. After 12 seconds
+without new activity it shows the quiet interval. A heartbeat alone does not reset that clock.
+
+Use `/progress` to see tool calls, successful edits, tool errors, pending tasks and the six most
+recent actions. The panel updates while the agent works and resets for a new mission or Quick turn.
+Dry runs, failed edits and empty diffs do not count as applied edits. Counts describe tool calls
+in the working directory, including a worker's isolated checkout. Use `/proof` for the delivered files.
+
+**Worker checks** show observed command exits. **Recheck** means a file changed after a failure.
+**Recovered** means a later run of that command succeeded. **Independent checks** have a separate
+section and determine whether a mission can pass.
 
 For missions with checks, the area above the transcript lists milestones and the approaches tried.
 The footer shows ledger counts, the access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and key hints.

@@ -6,6 +6,7 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
 	BLUE,
 	BOLD,
@@ -162,7 +163,14 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 	const room = Math.max(1, width - visibleWidth(elapsed) - 5);
 	const label = tool && room < visibleWidth(phase) ? tool : phase;
 	const title = truncateToWidth(label, room, "…");
-	const live = `${spinner(view, now)} ${paint(title, BOLD)} ${paint(`· ${elapsed}`, CYAN)}`;
+	const accent = tool
+		? YELLOW
+		: view.modelActivity === "responding"
+			? GREEN
+			: view.modelActivity === "coding"
+				? MAGENTA
+				: CYAN;
+	const live = `${spinner(view, now)} ${paint(title, BOLD + accent)} ${paint(`· ${elapsed}`, CYAN)}`;
 	const parts: string[] = [];
 	if (view.sideChat.open && view.sideChat.focus === "sidechat") parts.push("SIDE CHAT · Ctrl+O main");
 	const milestones = view.milestones();
@@ -652,6 +660,7 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number, no
 	const body: string[] = [];
 	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
+		if (view.panel.progress) view.panel.lines = progressPanel(view, width);
 		const { title, lines, offset } = view.panel;
 		const pageSize = bodyHeight - 2;
 		const from = Math.max(0, Math.min(offset, lines.length - pageSize));
@@ -714,8 +723,11 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number, no
 export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
 	const withInput = options.input !== false;
 	const header = renderHeader(view, width);
-	const status = renderStatus(view, width, options.now);
-	const chrome = 3 + (withInput ? 1 : 0);
+	const live = view.busy && !view.accountPending && !view.question && !view.interrupted && !view.interruptHint;
+	const hint = live ? progressHint(view, width) : "";
+	const status = renderStatus(view, width - visibleWidth(hint), options.now) + hint;
+	const detail = live && height >= 9 ? [progressDetail(view, width, options.now)] : [];
+	const chrome = 3 + detail.length + (withInput ? 1 : 0);
 	const bodyHeight = Math.max(3, height - chrome);
 	let body: string[];
 	if (!view.sideChat.open) {
@@ -738,7 +750,7 @@ export function renderMission(view: MissionView, width: number, height: number, 
 			...renderSideChat(view, width, sideHeight, options.now),
 		];
 	}
-	const lines = [header, status, ...body.slice(-bodyHeight), renderLedger(view, width)];
+	const lines = [header, status, ...detail, ...body.slice(-bodyHeight), renderLedger(view, width)];
 	if (withInput) lines.push(renderInput(view, width));
 	return lines.map((line) => fit(line, width));
 }

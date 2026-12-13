@@ -16,6 +16,14 @@ import type { Role } from "./roles.ts";
 
 export type AdvisorTag = "aside" | "concern" | "blocker";
 
+/** A worker command's measured outcome. Only independent verification can select a winner. */
+export interface CheckFeedback {
+	command: string;
+	status: "failed" | "recheck" | "recovered" | "passed";
+	exitCode?: number;
+	attempt: number;
+}
+
 /** Public progress signals. They never carry the provider's reasoning or partial message. */
 export type WorkerActivity = "waiting" | "thinking" | "responding" | "retrying" | "coding";
 
@@ -112,6 +120,13 @@ export type BedrockEvent =
 			workerId: Id<"worker">;
 			toolCallId: string;
 			preview: string[];
+			at: Timestamp;
+	  }
+	| {
+			type: "check_feedback";
+			missionId: Id<"mission">;
+			workerId: Id<"worker">;
+			feedback: CheckFeedback;
 			at: Timestamp;
 	  }
 	| { type: "tool_call"; missionId: Id<"mission">; card: ToolCallCard; at: Timestamp }

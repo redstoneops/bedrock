@@ -277,7 +277,7 @@ export class MissionApp {
 	setBusy(busy: boolean, status?: string): void {
 		if (this.view.busy !== busy) this.#interrupt.reset();
 		if (busy && !this.view.busy) this.view.beginWork();
-		else this.view.busy = busy;
+		else if (!busy) this.view.endWork();
 		this.#syncTicker();
 		if (status !== undefined) this.view.status = status;
 		this.tui.requestRender();
@@ -429,6 +429,9 @@ export class MissionApp {
 				break;
 			case "shortcuts":
 				this.showPanel("KEYBOARD SHORTCUTS", shortcuts(this.view.layout));
+				break;
+			case "progress":
+				this.view.panel = { title: "PROGRESS", progress: true, lines: [], offset: 0 };
 				break;
 			case "tools":
 				this.view.panel = {
@@ -591,7 +594,7 @@ export class MissionApp {
 				this.tui.requestRender();
 				return { consume: true };
 			}
-			const page = Math.max(3, this.terminal.rows - 8);
+			const page = Math.max(1, this.cockpit.rows() - (this.view.busy ? 6 : 5));
 			const delta = matchesKey(data, "up")
 				? -1
 				: matchesKey(data, "down")

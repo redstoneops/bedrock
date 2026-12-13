@@ -8,6 +8,29 @@ type Review = NonNullable<ProofOfWork["review"]>;
 // heredocs, credentials or unrelated actions after a successful test.
 const checks = [
 	"lake build",
+	"node --test",
+	"node test.js",
+	"node test.cjs",
+	"node test.mjs",
+	"node check.js",
+	"node check.cjs",
+	"node check.mjs",
+	"npm run lint",
+	"npm run type-check",
+	"pnpm run check",
+	"pnpm run build",
+	"pnpm run lint",
+	"pnpm run typecheck",
+	"npx vitest run",
+	"bun run check",
+	"cargo check",
+	"cargo clippy",
+	"make check",
+	"ruff check .",
+	"uv run ruff check .",
+	"python -m pytest",
+	"python -m pytest -q",
+	"python3 -m unittest",
 	"npm test",
 	"npm run test",
 	"npm run check",
@@ -31,21 +54,31 @@ const checks = [
 	"python3 -m pytest -q",
 ];
 
+/** Only explicitly listed, single, standalone commands can create a test reminder. */
+export function recognizedCheck(command: unknown): string | undefined {
+	if (typeof command !== "string") return;
+	const normalized = command.trim();
+	return checks.includes(normalized) ? normalized : undefined;
+}
+
 export function observeChecks() {
-	const commands = new Map<string, number>();
+	const commands = new Map<string, { exitCode: number; attempts: number }>();
 	return {
 		record(command: unknown, exitCode: unknown) {
-			if (typeof command !== "string" || typeof exitCode !== "number" || !Number.isInteger(exitCode)) return;
-			const normalized = command.trim();
-			if (checks.includes(normalized)) commands.set(normalized, exitCode);
+			const normalized = recognizedCheck(command);
+			if (normalized && typeof exitCode === "number" && Number.isInteger(exitCode))
+				commands.set(normalized, { exitCode, attempts: (commands.get(normalized)?.attempts ?? 0) + 1 });
 		},
 		review(candidate: CandidateView): Review {
+			const observed = Array.from(commands, ([command, { exitCode, attempts }]) => ({
+				command,
+				exitCode,
+				...(attempts > 1 ? { attempts } : {}),
+			}));
 			return {
 				summary: candidate.summary,
 				files: [...candidate.gate.integrity.changedPaths],
-				...(commands.size
-					? { commands: Array.from(commands, ([command, exitCode]) => ({ command, exitCode })) }
-					: {}),
+				...(observed.length ? { commands: observed } : {}),
 			};
 		},
 	};

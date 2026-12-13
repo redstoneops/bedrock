@@ -161,6 +161,7 @@ export class MissionView {
 		live?: LivePanel;
 		toolsQuery?: string;
 		toolsWidth?: number;
+		toolsSecond?: number;
 		progress?: boolean;
 		viewport?: { pageSize: number; last: number };
 	};

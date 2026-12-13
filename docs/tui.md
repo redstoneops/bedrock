@@ -151,7 +151,8 @@ preview of the output or changed lines.
 
 Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
 `/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the
-panel. Esc returns to the transcript. Each result contains at most 80 preview lines. The panel
+panel. Esc returns to the transcript. The elapsed time on running tools refreshes each
+second even during silence. Each result contains at most 80 preview lines. The panel
 uses public labels and output previews and never expands raw argument objects.
 
 The header shows phase, goal, worker model and spend. The line below reserves space for a rotating
@@ -202,3 +203,20 @@ SIGINT cancels a non-interactive command.
 Pure renderers are tested as strings (`test/tui.test.ts`). The app is tested on `VirtualTerminal` with real
 pi-tui rendering and Editor input (`test/app.test.ts`). For a live check, run under tmux with a scripted
 model (see the `tui-components` skill).
+
+### Reproducing the tool panel stress case
+
+```sh
+node --conditions=bedrock-source packages/tui/test/tool-reflow.ts
+```
+
+The driver formats 300 synthetic Bash cards with 40 output lines each at 74 columns.
+One card is still running. It measures eight frames per block, with reuse off, on, on
+and off. Replacing card objects outside the timed region prevents row reuse. Each
+frame's SHA-256 must match the corresponding frame in every other block.
+
+On one macOS arm64 run with Node 26.15.0, the median of the 14 subsequent frames
+per condition was 403.70 ms without reuse and 1.37 ms with reuse. The four first
+frames took 402 to 444 ms. Opening a long history still takes work. This stress
+case measures only formatting. It excludes model calls and terminal drawing.
+Timing varies with machine load and is not a pass criterion.

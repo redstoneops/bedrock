@@ -140,3 +140,26 @@ it.each(["mission", "chat"] as const)("opens and filters /tools in %s, including
 		app.stop();
 	}
 });
+
+it("keeps the running duration current during a silent command without rebuilding finished previews", () => {
+	const view = new MissionView();
+	const stamp = Date.parse(startedAt);
+	const previous = { ...bash, toolCallId: "previous", status: "ok" as const, durationMs: 45 };
+	let reads = 0;
+	Object.defineProperty(previous, "preview", {
+		get() {
+			reads += 1;
+			return ["Older output"];
+		},
+	});
+	view.apply({ type: "tool_call", missionId, card: previous, at: startedAt });
+	view.apply({ type: "tool_call", missionId, card: bash, at: startedAt });
+	view.panel = { title: "TOOL CALLS", lines: [], offset: 0, toolsQuery: "" };
+	const render = (elapsed: number) => strip(renderMission(view, 80, 22, { now: stamp + elapsed }).join("\n"));
+	expect(render(0)).toContain("Older output");
+	const count = reads;
+	expect(render(2350)).toContain("2.4s");
+	expect(reads).toBe(count);
+	expect(render(3500)).toContain("3.5s");
+	expect(reads).toBe(count);
+});

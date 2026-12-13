@@ -680,9 +680,13 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number, no
 		if (view.panel.live) Object.assign(view.panel, livePanel(view, view.panel.live));
 		const { title, offset, progress, toolsQuery } = view.panel;
 		if (progress) view.panel.lines = progressPanel(view, width);
-		if (toolsQuery !== undefined && view.panel.toolsWidth !== width) {
-			view.panel.lines = toolDetails(view, toolsQuery, width, now);
-			view.panel.toolsWidth = width;
+		if (toolsQuery !== undefined) {
+			const second = view.activity() ? Math.floor((now ?? Date.now()) / 1000) : undefined;
+			if (view.panel.toolsWidth !== width || view.panel.toolsSecond !== second) {
+				view.panel.lines = toolDetails(view, toolsQuery, width, now);
+				view.panel.toolsWidth = width;
+				view.panel.toolsSecond = second;
+			}
 		}
 		const lines = progress || toolsQuery !== undefined ? view.panel.lines : reflowPanel(view.panel.lines, width);
 		const pageSize = bodyHeight - 2;

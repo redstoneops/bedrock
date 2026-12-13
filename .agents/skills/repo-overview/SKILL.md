@@ -22,6 +22,10 @@ cli ── tui ── daemon ── lab
 `@bedrock/protocol` has no runtime deps. Nothing imports "upward": `tools` never imports `core`.
 If you need shared vocabulary, add it to `protocol` (types only, no I/O).
 
+For embedding in another Node project, `sdk/src/client.ts` exposes `createBedrock`.
+`sdk/src/verifier.ts` checks an external agent's workspace with `createVerifier`.
+Run `npm run test:consumer -w @bedrock/sdk` after changing the public contract.
+
 ## Data flow of one mission
 
 1. `cli/src/main.ts` resolves config (`cli/src/config.ts`) and builds a runtime (`cli/src/runtime.ts`).

@@ -1,0 +1,42 @@
+{
+	"name": "@bedrock/sdk",
+	"version": "0.1.0",
+	"description": "Run verified coding missions and build custom harnesses with Bedrock.",
+	"type": "module",
+	"license": "MIT",
+	"exports": {
+		".": {
+			"bedrock-source": "./src/index.ts",
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"examples"
+	],
+	"scripts": {
+		"build": "node ../../scripts/build.mjs sdk",
+		"test": "vitest run --root ../.. packages/sdk",
+		"test:consumer": "npm run build && node test/consumer.mjs",
+		"demo": "node --conditions=bedrock-source examples/offline.mjs"
+	},
+	"dependencies": {
+		"@bedrock/protocol": "0.1.0",
+		"@bedrock/ai": "0.1.0",
+		"@bedrock/context": "0.1.0",
+		"@bedrock/ledger": "0.1.0",
+		"@bedrock/memory": "0.1.0",
+		"@bedrock/sandbox": "0.1.0",
+		"@bedrock/isolation": "0.1.0",
+		"@bedrock/gate": "0.1.0",
+		"@bedrock/verify": "0.1.0",
+		"@bedrock/core": "0.1.0",
+		"@earendil-works/pi-ai": "1.5.2"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}

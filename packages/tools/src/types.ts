@@ -66,6 +66,24 @@ export function resolveInside(
 	return { ok: true, absolute, relative: rel.split(sep).join("/") };
 }
 
+/** Never use a lossy UTF-8 decoding to produce a tag or replace source text. */
+export function decodeSource(buffer: Buffer, path: string) {
+	if (buffer.includes(0)) return { ok: false as const, error: `${path} looks binary. Use an appropriate viewer.` };
+	try {
+		const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
+		return { ok: true as const, content };
+	} catch {
+		return { ok: false as const, error: `${path} is not valid UTF-8. Check its encoding before editing.` };
+	}
+}
+
+/** Keep a pair of UTF-16 code units together at a display boundary. */
+export function textPrefix(value: string, limit: number): string {
+	const prefix = value.slice(0, limit);
+	const last = prefix.charCodeAt(prefix.length - 1);
+	return last >= 0xd800 && last <= 0xdbff ? prefix.slice(0, -1) : prefix;
+}
+
 /** Reads at most `maxBytes` of a file, refusing binary files with a clear message. */
 export function readTextFile(
 	workspace: string,
@@ -88,21 +106,15 @@ export function readTextFile(
 			ok: false,
 			error: `${resolved.relative} is ${stats.size} bytes; read a window with offset/limit or grep it`,
 		};
-	const buffer = readFileSync(resolved.absolute);
-	const sniff = buffer.subarray(0, 4096);
-	if (sniff.includes(0))
-		return {
-			ok: false,
-			error: `${resolved.relative} looks binary; use bash with an appropriate viewer`,
-			absolute: resolved.absolute,
-		};
-	const content = buffer.toString("utf8");
+	const source = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+	if (!source.ok) return { ...source, absolute: resolved.absolute };
+	const { content } = source;
 	const lines = content.split("\n").length;
 	return {
 		ok: true,
 		absolute: resolved.absolute,
 		relative: resolved.relative,
-		content: content.slice(0, maxBytes),
+		content: textPrefix(content, maxBytes),
 		bytes: stats.size,
 		lines,
 	};

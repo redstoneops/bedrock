@@ -49,3 +49,6 @@ To replace an existing file, `write.content` must begin with the current
 A header alone fails without changing the file. A header followed by one
 newline and nothing else clears the file. Two newlines produce one blank row.
 New files can use plain content without a header.
+
+Use UTF-8 text. `read` rejects malformed bytes before generating a tag, and
+`code`, `edit` and `write` reject incomplete Unicode characters before saving.

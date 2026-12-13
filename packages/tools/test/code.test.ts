@@ -42,6 +42,55 @@ beforeEach(() => {
 afterEach(() => rmSync(ctx.workspace, { recursive: true, force: true }));
 
 describe("code", () => {
+	it("rejects malformed Unicode in all three editors before saving bytes", async () => {
+		const invalid = "bad\ud800";
+		const code = createCodeTool(ctx);
+		const write = createWriteTool(ctx);
+		const line = createEditTool(ctx);
+		const tag = contentTag(original);
+		for (const run of [
+			() => code.execute("bad", { ...edit, edits: [{ old: "alpha", new: invalid }] }),
+			() => write.execute("bad", { path: base.path, content: `¶${base.path}#${tag}\n${invalid}` }),
+			() => line.execute("bad", { patch: `¶${base.path}#${tag}\nPUT 1\n${invalid}` }),
+		]) {
+			const result = await run();
+			expect(result.isError).toBe(true);
+			expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Unicode") });
+			expect(contents()).toBe(original);
+		}
+		const result = await code.execute("emoji", { ...edit, edits: [{ old: "alpha", new: "café 🦊" }] });
+		expect(result.isError).toBeFalsy();
+		expect(contents()).toBe(original.replace("alpha", "café 🦊"));
+	});
+
+	it("does not create a tag from replacement characters in invalid UTF-8 files", async () => {
+		const bytes = Buffer.from([0x61, 0x0a, 0xc3, 0x28, 0x0a]);
+		writeFileSync(file(), bytes);
+		const fake = contentTag(bytes.toString("utf8"));
+		const read = await createReadTool(ctx).execute("read", { path: base.path });
+		expect(read.isError).toBe(true);
+		expect(read.content[0]).toMatchObject({ text: expect.stringContaining("UTF-8") });
+		const fileEdit = await createEditTool(ctx).execute("bad", { patch: `¶${base.path}#${fake}\nPUT 1\nb` });
+		expect(fileEdit.isError).toBe(true);
+		const write = await createWriteTool(ctx).execute("bad", {
+			path: base.path,
+			content: `¶${base.path}#${fake}\nhello`,
+		});
+		expect(write.isError).toBe(true);
+		expect(readFileSync(file())).toEqual(bytes);
+	});
+
+	it("does not split an emoji at the read output limit", async () => {
+		const source = "a📚é\n";
+		writeFileSync(file(), source);
+		const result = await createReadTool({ ...ctx, maxReadChars: 4 }).execute("read", { path: base.path });
+		expect(result.details).toMatchObject({ truncated: true, tag: contentTag(source) });
+		const body = result.content[0];
+		if (body.type !== "text") throw new Error("expected text");
+		expect(body.text.isWellFormed()).toBe(true);
+		expect(body.text).toContain("1:a\n...");
+	});
+
 	it("uses the normalized read view and preserves mixed endings outside and inside each edit", async () => {
 		const source = "\ufeff// ação 📚\r\nexport const a = 0;\n// café\r\nexport const b = 0;\n// end";
 		writeFileSync(file(), source);

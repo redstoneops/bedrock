@@ -224,24 +224,56 @@ guarantee.
 
 ## Offline research replay
 
+Try the walkthrough from a source checkout after `npm ci`.
+
+```sh
+node packages/lab/examples/replay.mjs
+```
+
+The example runs five small CLI missions using scripted responses, then replays
+three plans. It prints the temporary project path. Change into it to inspect
+`.bedrock/lab/runs` or repeat a decision with a built CLI.
+
+```sh
+bedrock lab replay replay.json
+bedrock lab replay rejected.json
+bedrock lab replay invalid.json
+```
+
+A recommendation returns 0. The first plan demonstrates a scripted task that
+needs more than one turn. A valid experiment with no recommendation returns 1.
+The second plan includes a completion that failed its reserved check. Invalid
+evidence or a malformed plan returns 2. The third plan swaps the two promotion
+runs. These controls exercise the evaluator. They cannot measure model quality.
+
+For a new experiment, save the following object as `plan.json`. Replace the four
+example IDs with values from `bedrock lab runs`. Run `bedrock lab replay plan.json`
+in the project holding the recorded runs. The command prints the selected run
+IDs and decision without writing defaults.
+
+```json
+{
+  "holdoutThreshold": 1,
+  "base": { "id": "one", "search": "run_a", "promotion": "run_b" },
+  "rounds": [[{ "id": "four", "search": "run_c", "promotion": "run_d" }]]
+}
+```
+
 A saved set of trials can reproduce a promotion decision without credentials or
 another model call. Import the lab package in a Bedrock workspace. Each variant
 names a run of the search split and, for the baseline and selected challenger,
 a separate run of the promotion split. Give each variant and run a distinct ID.
 
 ```js
+import { readFileSync } from "node:fs";
 import { replayEvolution } from "@bedrock/lab";
 
-const decision = await replayEvolution({
-  holdoutThreshold: 1,
-  base: { id: "one", search: "run_a", promotion: "run_b" },
-  rounds: [[{ id: "four", search: "run_c", promotion: "run_d" }]]
-}, ".bedrock/lab/runs");
+const plan = JSON.parse(readFileSync("plan.json", "utf8"));
+const decision = await replayEvolution(plan, ".bedrock/lab/runs");
 console.log(decision.log.join("\n"));
 ```
 
-Replace the four example IDs with values from `bedrock lab runs`. Supply only
-search trials in `search`. Every task in a `promotion` run must be in the suite's
+Supply only search trials in `search`. Every task in a `promotion` run must be in the suite's
 `holdoutTasks`, with no search IDs. Replay opens only the selected promotion pair.
 It requires the same configured policy, initial worker, runtime, variant label
 and repeat count on both splits for each variant. A task's own dollar limit may

@@ -1,4 +1,5 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "@bedrock/protocol";
@@ -42,8 +43,9 @@ async function record(id: string, held: boolean, candidate: boolean) {
 }
 
 async function fixture(edit?: (a: RunRecord) => void) {
-	const dir = mkdtempSync(join(tmpdir(), "bedrock-lab-replay-"));
-	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	const root = mkdtempSync(join(tmpdir(), "bedrock-lab-replay-"));
+	const dir = join(root, ".bedrock", "lab", "runs");
+	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const plan: ReplayPlan = {
 		base: { id: "base", search: "run_a", promotion: "run_b" },
 		rounds: [
@@ -62,7 +64,7 @@ async function fixture(edit?: (a: RunRecord) => void) {
 		if (run.runId === "run_d") edit?.(run);
 		saveRun(dir, run);
 	}
-	return { dir, plan };
+	return { root, dir, plan };
 }
 
 describe("offline replay", () => {
@@ -177,5 +179,40 @@ describe("offline replay", () => {
 		await expect(replayEvolution({ ...plan, holdoutThreshold: 2 }, dir)).rejects.toThrow("holdoutThreshold");
 		expect(() => loadRunById(dir, "../run_e")).toThrow("run ID");
 		expect(() => loadRunById(dir, "run_not_read")).toThrow("cannot find run");
+	});
+});
+
+describe("lab replay command", () => {
+	it.each([0, 1, 2])("returns exit status %d for a recommendation, rejection or invalid input", async (status) => {
+		const { root, plan } = await fixture((run) => {
+			if (status === 1) {
+				run.attempts[0].holdoutPassed = false;
+				run.attempts[0].evaluation!.passed = false;
+			}
+			if (status === 2) run.plan!.reserved = [];
+		});
+		writeFileSync(join(root, "plan.json"), JSON.stringify(plan));
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--conditions=bedrock-source",
+				join(import.meta.dirname, "../../cli/src/main.ts"),
+				"lab",
+				"replay",
+				"plan.json",
+			],
+			{
+				cwd: root,
+				encoding: "utf8",
+				env: { ...process.env, HOME: root, BEDROCK_HOME: join(root, "home"), BEDROCK_SCRIPT: undefined },
+			},
+		);
+		expect(result.status, result.stderr).toBe(status);
+		if (status === 2) expect(result.stderr).toContain("only reserved tasks");
+		else {
+			expect(result.stdout).toContain("promotion run_d");
+			expect(result.stdout).toContain(status === 0 ? "promoted next for review" : "nothing promoted");
+			if (status === 1) expect(result.stdout).toContain("false completion 100.0%");
+		}
 	});
 });

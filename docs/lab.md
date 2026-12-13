@@ -154,6 +154,12 @@ local files. They do not authenticate the source of either file. Compare the
 [Terminal-Bench result loader](https://github.com/laude-institute/terminal-bench/blob/d28711d0da2675d0bb1d56de45ae5df6082438a3/terminal_bench/harness/harness.py#L1039-L1093),
 which also rebuilds its summary from saved trials.
 
+`bedrock lab runs` lists every readable record and warns on stderr for each
+unreadable one. Exit code 2 signals an incomplete listing. Unpublished directories
+without `run.json` stay invisible. The SDK's `listRuns(dir)` fails on the first
+invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
+diagnostics alongside the valid runs.
+
 ## What a run records
 
 The run plan lists selected and reserved task IDs, requested repeats and the Node

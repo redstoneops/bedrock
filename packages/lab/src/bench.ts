@@ -333,13 +333,27 @@ export function loadRun(dir: string): RunRecord | undefined {
 	return { ...run, metrics: computeMetrics(run.attempts) };
 }
 
-/** Every run under `runsDir`, newest first. */
-export function listRuns(runsDir: string): RunRecord[] {
+/** Newest first. To inspect a partial history, supply a handler for unreadable runs. */
+export function listRuns(runsDir: string, onInvalid?: (id: string, message: string) => void): RunRecord[] {
 	if (!existsSync(runsDir)) return [];
-	return readdirSync(runsDir)
-		.map((name) => loadRun(join(runsDir, name)))
-		.filter((run): run is RunRecord => run !== undefined)
-		.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
+	const runs: RunRecord[] = [];
+	for (const entry of readdirSync(runsDir, { withFileTypes: true })) {
+		if (!entry.isDirectory()) continue;
+		try {
+			const run = loadRun(join(runsDir, entry.name));
+			if (run) runs.push(run);
+		} catch (error) {
+			if (!onInvalid) throw error;
+			const message =
+				error instanceof SyntaxError
+					? "invalid JSON in saved lab data"
+					: error instanceof Error
+						? error.message
+						: String(error);
+			onInvalid(entry.name, message);
+		}
+	}
+	return runs.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
 }
 
 const usd = new Intl.NumberFormat("en-US", {

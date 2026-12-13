@@ -1270,10 +1270,14 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const [sub, target] = cli.positionals;
 	const runsDir = join(config.stateDir, "lab", "runs");
 	if (sub === "runs") {
-		const runs = listRuns(runsDir);
-		if (runs.length === 0) process.stdout.write("no lab runs yet\n");
+		let invalid = 0;
+		const runs = listRuns(runsDir, (id, message) => {
+			invalid++;
+			process.stderr.write(`skipped lab run ${id}: ${message}\n`);
+		});
+		if (!runs.length) process.stdout.write(invalid ? "no readable lab runs\n" : "no lab runs yet\n");
 		for (const run of runs) process.stdout.write(`${run.runId}  ${run.finishedAt}\n${reportRun(run)}\n\n`);
-		return 0;
+		return invalid ? 2 : 0;
 	}
 	if (sub === "compare") {
 		const candidate = cli.positionals[2];

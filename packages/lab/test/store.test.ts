@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "@bedrock/protocol";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { loadRun, reportRun, runSuite, saveRun } from "../src/index.ts";
+import { listRuns, loadRun, reportRun, runSuite, saveRun } from "../src/index.ts";
 
 async function record() {
 	const root = mkdtempSync(join(tmpdir(), "bedrock-lab-store-"));
@@ -27,8 +28,9 @@ async function record() {
 			turns: 1,
 		}),
 	});
-	const dir = saveRun(root, run);
-	return { root, dir, run, path: join(dir, "run.json"), trace: join(dir, "attempts.jsonl") };
+	const runs = join(root, ".bedrock", "lab", "runs");
+	const dir = saveRun(runs, run);
+	return { root, runs, dir, run, path: join(dir, "run.json"), trace: join(dir, "attempts.jsonl") };
 }
 
 describe("reading stored lab evidence", () => {
@@ -77,4 +79,32 @@ describe("reading stored lab evidence", () => {
 		writeFileSync(path, JSON.stringify({ ...run, runId: "another" }));
 		expect(() => loadRun(dir)).toThrow("invalid run metadata");
 	});
+});
+
+it("lists readable neighbors of malformed records and reports each skipped ID", async () => {
+	const { root, runs, run } = await record();
+	for (const id of ["run_bad", "run_cut", "run_pending"]) {
+		mkdirSync(join(runs, id));
+	}
+	writeFileSync(join(runs, "run_bad", "run.json"), "{");
+	writeFileSync(join(runs, "run_cut", "run.json"), JSON.stringify({ ...run, runId: "run_cut" }));
+	expect(() => listRuns(runs)).toThrow();
+	const invalid: string[] = [];
+	expect(listRuns(runs, (id) => invalid.push(id)).map((r) => r.runId)).toEqual([run.runId]);
+	expect(invalid.sort()).toEqual(["run_bad", "run_cut"]);
+	const result = spawnSync(
+		process.execPath,
+		["--conditions=bedrock-source", join(import.meta.dirname, "../../cli/src/main.ts"), "lab", "runs"],
+		{
+			cwd: root,
+			encoding: "utf8",
+			env: { ...process.env, HOME: root, BEDROCK_HOME: join(root, "home"), BEDROCK_SCRIPT: undefined },
+		},
+	);
+	expect(result.status, result.stderr).toBe(2);
+	expect(result.stdout).toContain(run.runId);
+	expect(result.stdout).toContain("0/1 solved");
+	expect(result.stderr).toContain("skipped lab run run_bad");
+	expect(result.stderr).toContain("skipped lab run run_cut");
+	expect(result.stderr).not.toContain("run_pending");
 });

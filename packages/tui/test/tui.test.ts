@@ -3,6 +3,7 @@ import { type BedrockEvent, createId, type GateResult } from "@bedrock/protocol"
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { MissionControl, MissionView, renderMission, renderProof, wrap } from "../src/index.ts";
+import { livePanel } from "../src/live-panel.ts";
 
 const missionId = createId("mission");
 
@@ -454,4 +455,39 @@ it("keeps first-run actions and permission warnings on short screens", () => {
 		expect(screen).toContain("warning: no sandbox");
 		expect(screen).not.toContain("facts 0");
 	}
+});
+
+it("separates a completed report from checks pending on the next candidate", () => {
+	const view = populate(new MissionView());
+	const phase = (phase: "verify" | "execute" | "select") =>
+		view.apply({ type: "mission_phase", missionId, phase, at: "t" });
+	const workerId = createId("worker");
+	const finish = (passed: boolean) =>
+		view.apply({ type: "verification", missionId, workerId, level: 2, result: gateResult(passed), at: "t" });
+	const panel = () => livePanel(view, "checks").lines.join("\n");
+	phase("select");
+	phase("execute");
+	phase("verify");
+	expect(view.gatePassRatio).toBe(0);
+	expect(view.gate.every((row) => row.status === "not_run" && row.durationMs === undefined)).toBe(true);
+	expect(panel()).toContain("[pending] build");
+	expect(panel()).toContain("PREVIOUS REPORT");
+	expect(panel()).toContain("[passed] test_unicode · 40 ms");
+	expect(panel()).not.toContain("holdout-1");
+	const hud = renderMission(view, 60, 18).map(stripVTControlCharacters).join("\n");
+	expect(hud).toContain("GATE 0/3");
+	expect(hud).not.toContain("GATE 3/3");
+	finish(false);
+	expect(panel()).toContain("[failed] test_unicode");
+	expect(panel()).not.toMatch(/PREVIOUS REPORT|pending/);
+	phase("select");
+	phase("verify");
+	expect(panel()).toContain("PREVIOUS REPORT");
+	const skipped = gateResult(false);
+	skipped.holdout[0].status = "not_run";
+	view.apply({ type: "verification", missionId, workerId, level: 2, result: skipped, at: "t" });
+	expect(panel()).toContain("[not_run] holdout");
+	expect(panel()).not.toContain("PREVIOUS REPORT");
+	view.reset();
+	expect(panel()).not.toContain("PREVIOUS REPORT");
 });

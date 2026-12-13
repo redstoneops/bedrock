@@ -181,6 +181,43 @@ describe("parsePatch and applySection", () => {
 });
 
 describe("file tools", () => {
+	it.each([
+		["CUT 373*=377", "CUT 373*=377*"],
+		["PUT 267*=283*", "PUT 267.=283"],
+		["PUT 267.=283.", "PUT 267.=283"],
+		["PUT 3.*=23*", "PUT 3.=23"],
+		["PUT 2.=", "PUT N.=M"],
+		["PUT 0.>", "PUT .>"],
+		["INS.POST 0", "PUT .>"],
+	])("rejects a malformed numeric directive %s anywhere in a batch", async (operation, suggestion) => {
+		const root = workspace({ "a.ts": sample, "b.ts": sample });
+		const valid = `PUT 1\nconst a = 2;`;
+		const patch = `¶a.ts#${contentTag(sample)}\n${valid}\n¶b.ts#${contentTag(sample)}\n${valid}\n${operation}`;
+		const result = await createEditTool(context(root)).execute("broken", { patch });
+		expect(result.isError).toBe(true);
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining(suggestion) });
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("b.ts") });
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(sample);
+		expect(readFileSync(join(root, "b.ts"), "utf8")).toBe(sample);
+	});
+
+	it("rejects text after CUT without swallowing it or deleting the original", async () => {
+		const root = workspace({ "a.ts": sample });
+		const patch = `¶a.ts#${contentTag(sample)}\nCUT 1\nconst a = 2;`;
+		const result = await createEditTool(context(root)).execute("cut", { patch });
+		expect(result.isError).toBe(true);
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("PUT 1") });
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(sample);
+	});
+
+	it("accepts the suggested syntax and keeps unrelated text such as HTTP methods", async () => {
+		const root = workspace({ "a.ts": sample });
+		const patch = `¶a.ts#${contentTag(sample)}\nPUT 1.=2\nPUT /api/orders\n// CUT 2\nCUT 3*=5*`;
+		const result = await createEditTool(context(root)).execute("fixed", { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("PUT /api/orders\n// CUT 2\n");
+	});
+
 	it("accepts an optional edit reason while enforcing the rest of the tool schema and tag", async () => {
 		const root = workspace({ "a.ts": sample });
 		const edit = createEditTool(context(root));

@@ -10,6 +10,11 @@ Part of [Bedrock](../../README.md). See [docs/architecture.md](../../docs/archit
 containing all file sections, each with its own `¶path#TAG` header. A reason
 does not override the tag check.
 
+Use `PUT 12.=14` followed by unnumbered text to replace lines 12 through 14.
+To delete that range use `CUT 12*=14*` with no body. An invalid directive
+rejects the whole batch and identifies the offending patch row. For literal
+text that looks like an edit directive, use `code`.
+
 ## Editing repeated text
 
 Read the file first and pass its tag to `code`. When the same expression appears

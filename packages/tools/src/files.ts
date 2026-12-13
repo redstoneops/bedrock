@@ -23,7 +23,7 @@ const READ_DESCRIPTION = `Read a text file. Lines are numbered and the first lin
 ¶src/app.ts#A3F1
 1:const x = 1;
 
-Use the tag when you edit the file. If the file changes after this read, the edit is rejected and you must read again. Use offset and limit for large files; the header tag always covers the whole file.`;
+The numbers and colons mark positions. Omit them from replacement text. Use the tag when editing. After a change, read again or use the latest saved tag. Use offset and limit for large files. The tag covers the whole file.`;
 
 const readParameters = obj({
 	path: str({ description: "Path relative to the workspace, or absolute inside it." }),
@@ -140,17 +140,17 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 const EDIT_DESCRIPTION = `Edit files with hashline operations. Start with a section header carrying the tag from read or your latest saved change, then operations against the original line numbers:
 
 ¶src/app.ts#A3F1
-PUT 12
+PUT 12.=14
   const renamed = 1;
 CUT 20*=24*
 PUT 30.<
   // inserted before line 30
 
 Operations:
-- PUT N replaces line N, PUT N.=M replaces lines N..M
+- PUT N replaces one line. PUT 12.=14 replaces lines 12 through 14 with the following text
 - PUT N.< and PUT N.> insert before or after line N (also .<M / .>M for a range)
 - PUT .> appends to the end of the file
-- CUT N deletes line N, CUT N*=M* deletes N..M
+- CUT N deletes one line. CUT 20*=24* deletes lines 20 through 24. No text follows CUT
 - INS.PRE N / INS.POST N insert before or after line N
 
 All line numbers refer to the file as you read it; operations do not shift each other. Use one section per file. Keep insertions on the outer edges of any replaced range. If the file changed since the read the whole patch is rejected.`;

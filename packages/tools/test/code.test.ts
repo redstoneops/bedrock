@@ -14,7 +14,15 @@ import { ArtifactStore } from "@bedrock/context";
 import { Sandbox } from "@bedrock/sandbox";
 import { applyPatch } from "diff";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { contentTag, createCodeTool, createReadTool, createTools, type ToolContext } from "../src/index.ts";
+import {
+	contentTag,
+	createCodeTool,
+	createEditTool,
+	createReadTool,
+	createTools,
+	createWriteTool,
+	type ToolContext,
+} from "../src/index.ts";
 
 let ctx: ToolContext;
 const original = "alpha\r\nbeta\r\ngamma\r\n";
@@ -145,5 +153,46 @@ describe("code", () => {
 		});
 		expect(result.details).toMatchObject({ additions: 1, deletions: 1 });
 		expect(contents()).toBe(input.replace("needle", "done"));
+	});
+});
+
+describe("successive edits", () => {
+	it("reuses the returned header from write, code and edit without guessing or rereading", async () => {
+		const path = "answer.ts";
+		const write = createWriteTool(ctx);
+		const code = createCodeTool(ctx);
+		const editor = createEditTool(ctx);
+		const tagOf = (result: Awaited<ReturnType<typeof write.execute>>) => {
+			const first = result.content[0];
+			const tag = first.type === "text" ? first.text.match(/^¶answer\.ts#([0-9A-F]{4})$/m)?.[1] : undefined;
+			expect(tag).toBe(contentTag(readFileSync(join(ctx.workspace, path), "utf8")));
+			expect(result.details).toMatchObject({ tag });
+			return tag;
+		};
+		const start = tagOf(await write.execute("1", { path, content: "¶answer.ts\nexport const n = 4;" }));
+		const update = { reason: "Correct the sum", path, tag: start, edits: [{ old: "4", new: "5" }] };
+		const preview = await code.execute("2", { ...update, dryRun: true });
+		expect(preview.details).toMatchObject({ dryRun: true, tag: start });
+		expect(JSON.stringify(preview.content)).not.toContain("¶answer.ts#");
+		const changed = tagOf(await code.execute("3", update));
+		const last = tagOf(await editor.execute("4", { patch: `¶answer.ts#${changed}\nPUT 1\nexport const n = 42;` }));
+		tagOf(await write.execute("5", { path, content: `¶answer.ts#${last}\nexport const n = 6 * 7;` }));
+		expect((await code.execute("6", update)).isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, path), "utf8")).toBe("export const n = 6 * 7;\n");
+	});
+
+	it("exposes one post-edit header for every file in the batch", async () => {
+		const created = await createCodeTool(ctx).execute("1", {
+			path: "new.ts",
+			reason: "Add an entry",
+			content: "one\n",
+		});
+		expect(JSON.stringify(created.content)).toContain(`¶new.ts#${contentTag("one\n")}`);
+		const patch = `¶new.ts#${contentTag("one\n")}\nPUT 1\ntwo\n¶test.txt#${contentTag(original)}\nPUT 1\nhello`;
+		const changed = await createEditTool(ctx).execute("2", { patch });
+		const tags = { "new.ts": contentTag("two\n"), "test.txt": contentTag(contents()) };
+		expect(changed.details).toMatchObject({ tags });
+		for (const [file, tag] of Object.entries(tags))
+			expect(JSON.stringify(changed.content)).toContain(`¶${file}#${tag}`);
 	});
 });

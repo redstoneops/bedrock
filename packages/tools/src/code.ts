@@ -17,14 +17,18 @@ import type { AgentTool, AgentToolParams } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
-import { contentTag, normalize } from "./hashline.ts";
+import { contentTag, normalize, sectionHeader } from "./hashline.ts";
 import { failure, resolveInside, type ToolContext, text } from "./types.ts";
 
 const codeParameters = obj({
 	reason: str({ description: "Why this change is needed, in one sentence." }),
 	path: str({ description: "One file inside the workspace." }),
 	content: opt(str({ description: "New file only. Exact contents, no header or line numbers." })),
-	tag: opt(str({ description: "Existing file only. Copy the tag after # from read." })),
+	tag: opt(
+		str({
+			description: "Existing file only. Copy the tag after # from read or the last successful write, edit or code.",
+		}),
+	),
 	edits: opt(
 		arr(
 			obj({
@@ -104,7 +108,7 @@ export function createCodeTool(ctx: ToolContext): AgentTool<typeof codeParameter
 		name: "code",
 		label: "Code",
 		description:
-			"Create one new file with content, or read an existing file and send its tag plus edits [{old,new}]. All edits must uniquely match the original. Returns a unified diff. Use dryRun to preview.",
+			"Create one new file with content, or read an existing file and send its tag plus edits [{old,new}]. All edits must uniquely match the original. Returns a unified diff and a fresh tag after saving. Use dryRun to preview.",
 		parameters: codeParameters,
 		execute: async (_id, params, signal) => {
 			if (!params.reason?.trim()) return failure("Supply a reason for this change.");
@@ -169,7 +173,8 @@ export function createCodeTool(ctx: ToolContext): AgentTool<typeof codeParameter
 				if (!dryRun) save(absolute, before, after, file?.mode);
 				const tag = dryRun ? (file ? contentTag(before) : undefined) : contentTag(after);
 				const action = dryRun ? "preview" : creating ? "created" : "edited";
-				return text(`${action} ${relative} (+${additions} -${deletions})\n${excerpt}`, {
+				const header = dryRun ? "" : `${sectionHeader(relative, tag)}\n`;
+				return text(`${header}${action} ${relative} (+${additions} -${deletions})\n${excerpt}`, {
 					path: relative,
 					tag,
 					created: creating && !dryRun,

@@ -48,6 +48,12 @@ It does not implement Git ignore rules or all ripgrep patterns.
 
 ## Editing with `code`
 
+A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.
+Use that header for your next change to the same file. Each single-file result carries
+`details.tag`. For a batch, `edit` includes a `details.tags` map keyed by workspace path.
+A preview leaves the previous tag in effect. If another tool changes the file, read it
+again before applying another edit.
+
 The default registry exposes `code`. Each call names one file and explains the intended change
 in `reason`. For a new file, supply its exact contents, including the final newline if needed.
 An existing path blocks creation.

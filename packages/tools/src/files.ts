@@ -16,6 +16,7 @@ import {
 	renderTaggedFile,
 	sectionHeader,
 } from "./hashline.ts";
+import { type FileEdit, saveEdits } from "./save-edits.ts";
 import {
 	decodeSource,
 	failure,
@@ -184,6 +185,7 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 		execute: async (
 			_toolCallId,
 			params: AgentToolParams<typeof editParameters>,
+			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
 			if (!params.patch.isWellFormed() || params.patch.includes("\0"))
 				return failure("Supply valid Unicode text without NUL.");
@@ -191,12 +193,7 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			if (!parsed.ok) return failure(parsed.error);
 
 			// Validate every section before writing anything, so a bad section leaves all files untouched.
-			const planned: Array<{
-				absolute: string;
-				relative: string;
-				before: string;
-				after: string;
-			}> = [];
+			const planned: FileEdit[] = [];
 			const targets = new Set<string>();
 			for (const section of parsed.sections) {
 				const resolved = resolveInside(ctx.workspace, section.path);
@@ -239,10 +236,15 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			let deletions = 0;
 			for (const plan of planned) {
 				const change = reviewChange(plan.relative, plan.before, plan.after);
-				if (plan.before !== plan.after) writeFileSync(plan.absolute, plan.after, "utf8");
 				additions += change.additions;
 				deletions += change.deletions;
 				report += `${plan.relative}: +${change.additions} -${change.deletions}\n${change.preview}`;
+			}
+			if (signal?.aborted) return failure("Edit cancelled before saving.");
+			try {
+				saveEdits(planned);
+			} catch (error) {
+				return failure(`edit: ${(error as Error).message}`);
 			}
 			return {
 				content: [{ type: "text", text: report.trimEnd() }],

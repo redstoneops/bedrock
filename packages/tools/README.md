@@ -15,6 +15,14 @@ To delete that range use `CUT 12*=14*` with no body. An invalid directive
 rejects the whole batch and identifies the offending patch row. For literal
 text that looks like an edit directive, use `code`.
 
+For a batch, `edit` stages changes in private sibling directories, verifies
+the original bytes again and replaces one file at a time. If a replacement
+fails it restores earlier files in reverse order. A concurrent edit can prevent
+restoration. In that case the error identifies the saved original for recovery.
+Each rename is atomic. A process crash can still leave a partial batch.
+This requires regular writable files with one link and directories that
+support staging and hard links.
+
 `edit` keeps the UTF-8 byte order mark at the start of a nonempty file and
 preserves the original ending on each surviving row. Insertions use the
 ending of their anchor. This follows the per-line approach in

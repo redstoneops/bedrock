@@ -224,6 +224,25 @@ describe("inline edit tag recovery and card labels", () => {
 		expect((res.content[0] as { text: string }).text).toContain("Started service on 8081");
 	});
 
+	it("keeps both assertion values when shell output exceeds the line budget", async () => {
+		const { ctx } = workspace({});
+		const command = `node -e 'for(let i=0;i<800;i++)console.log("before", i);
+console.log("AssertionError: item total");
+console.log("  actual: 31,");
+console.log("  expected: 42,");
+for(let i=0;i<800;i++)console.log("after",i);process.exitCode=1'`;
+		const result = await createBashTool(ctx).execute("1", { command });
+		expect(result.isError).toBe(true);
+		const output = (result.content[0] as { text: string }).text;
+		expect(output).toContain("Key errors:\n  AssertionError: item total\n  actual: 31,\n  expected: 42,");
+		expect(output).toContain("full output: artifact");
+		expect(output).not.toContain("before 799");
+		expect(extractErrorDigest("\x1b[31mAssertionError: mismatch\x1b[0m\nactual: 0,\nexpected: 1,", 2)).toEqual([
+			"AssertionError: mismatch",
+			"actual: 0,",
+		]);
+	});
+
 	it("surfaces key compiler/test errors at the top of truncated failing bash output", async () => {
 		const digest = extractErrorDigest(
 			"ok line\nsrc/math.ts:14:5: error TS2322: Type 'string' is not assignable to type 'number'\nAssertionError: expected 4 to be 5\n",

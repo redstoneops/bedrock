@@ -18,7 +18,8 @@ import {
 	type Terminal,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { SLASH_COMMANDS, SLASH_HELP } from "./commands.ts";
+import { commandHelp, commandsFor, shortcuts } from "./commands.ts";
+import { InterruptConfirmation } from "./interrupt.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { MissionControl, paint } from "./render.ts";
 import { MissionView } from "./view.ts";
@@ -45,7 +46,7 @@ export interface MissionAppOptions {
 	layout?: "mission" | "chat";
 	/** A submission that is not a slash command and not an answer to a question. */
 	onSubmit?: (text: string) => void;
-	/** Esc while busy. */
+	/** Esc or a confirmed Ctrl+C while busy. */
 	onInterrupt?: () => void;
 	/** The user asked to leave. */
 	onQuit?: () => void;
@@ -75,7 +76,10 @@ export class MissionApp {
 	#closePicker?: () => void;
 	#allowAll = false;
 	#permitQueue: Promise<void> = Promise.resolve();
-	#lastCtrlC = 0;
+	#interrupt = new InterruptConfirmation((hint) => {
+		this.view.interruptHint = hint;
+		this.tui.requestRender();
+	});
 	#started = false;
 	#asking = false;
 	#askWaiters: Array<() => void> = [];
@@ -85,20 +89,22 @@ export class MissionApp {
 		this.view = new MissionView();
 		this.view.layout = options.layout ?? "mission";
 		this.view.status =
-			this.view.layout === "chat"
-				? "quick mode: ask for a change · Ctrl+P commands"
-				: "describe a mission to start · /login · Ctrl+P commands";
+			this.view.layout === "chat" ? "quick mode · no verification gate" : "describe a mission to start";
 		this.terminal = options.terminal ?? new ProcessTerminal();
 		this.tui = new TuiMainScreen(this.terminal);
 		this.cockpit = new MissionControl(this.view);
 		this.cockpit.input = false;
 		this.editor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
-		const commands = new CombinedAutocompleteProvider(SLASH_COMMANDS, process.cwd(), null);
+		const commands = new CombinedAutocompleteProvider(
+			commandsFor(this.view.layout).map(({ name, description }) => ({ name, description })),
+			process.cwd(),
+			null,
+		);
 		this.editor.setAutocompleteProvider({
 			triggerCharacters: ["/"],
 			getSuggestions: (lines, row, col, options) =>
-				row === 0 && lines[0]?.slice(0, col).startsWith("/")
-					? commands.getSuggestions(lines, row, col, options)
+				!this.#answer && row === 0 && /^\/\S*$/.test(lines[0]?.slice(0, col))
+					? commands.getSuggestions(lines, row, col, { ...options, force: false })
 					: Promise.resolve(null),
 			applyCompletion: (...args) => commands.applyCompletion(...args),
 		});
@@ -108,7 +114,7 @@ export class MissionApp {
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
 			const editorRows = Math.max(3, this.editor.render(width).length);
-			return Math.max(8, this.terminal.rows - editorRows);
+			return Math.max(6, this.terminal.rows - editorRows);
 		};
 		this.tui.addChild(this.cockpit);
 		this.tui.addChild(this.editor);
@@ -135,6 +141,7 @@ export class MissionApp {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#interrupt.reset();
 		this.#closePicker?.();
 		this.#answer?.(undefined);
 		if (this.#ticker) clearInterval(this.#ticker);
@@ -144,6 +151,7 @@ export class MissionApp {
 	/** Feeds one protocol event into the view and schedules a render. */
 	apply(event: BedrockEvent): void {
 		if (event.type === "mission_start") this.view.reset();
+		if (event.type === "mission_finish") this.#interrupt.reset();
 		this.view.apply(event);
 		this.tui.requestRender();
 	}
@@ -206,7 +214,7 @@ export class MissionApp {
 			);
 			if (choice === "all") {
 				this.#allowAll = true;
-				this.view.access = "allow-all";
+				this.view.access = this.view.access ? `${this.view.access} · allow-all` : "allow-all";
 				this.view.note("permissions: allowing everything for the rest of this session");
 			}
 			this.view.note(`permission ${choice === "deny" || !choice ? "denied" : "granted"}: ${title}`);
@@ -227,20 +235,19 @@ export class MissionApp {
 		if (signal?.aborted || this.#answer || this.#closePicker) return Promise.resolve(undefined);
 		this.view.panel = undefined;
 		return new Promise((resolve) => {
+			this.view.pickerOpen = true;
 			const close = (value?: string) => {
+				this.view.pickerOpen = false;
 				signal?.removeEventListener("abort", cancel);
 				this.#closePicker = undefined;
 				overlay.hide();
 				resolve(value);
 			};
 			const cancel = () => close();
-			const picker = new Picker(
-				title,
-				items,
-				Math.max(1, Math.min(10, this.terminal.rows - 7)),
-				close,
-				pickerOptions,
-			);
+			const picker = new Picker(title, items, Math.max(1, Math.min(10, this.terminal.rows - 7)), close, {
+				...pickerOptions,
+				interruptHint: () => this.view.interruptHint,
+			});
 			const overlay = this.tui.showOverlay(picker, { width: "85%", maxHeight: "95%", anchor: "center" });
 			this.#closePicker = cancel;
 			signal?.addEventListener("abort", cancel, { once: true });
@@ -248,6 +255,7 @@ export class MissionApp {
 	}
 
 	setBusy(busy: boolean, status?: string): void {
+		if (this.view.busy !== busy) this.#interrupt.reset();
 		this.view.busy = busy;
 		if (busy) this.view.startedAt = Date.now();
 		if (status !== undefined) this.view.status = status;
@@ -353,12 +361,15 @@ export class MissionApp {
 			return;
 		}
 		if (trimmed.length === 0) return;
-		this.editor.addToHistory(trimmed);
-		this.#options.onHistory?.(trimmed);
+		// A user may inadvertently paste a credential as a login argument.
+		if (!/^\/login(?:\s|$)/i.test(trimmed)) {
+			this.editor.addToHistory(trimmed);
+			this.#options.onHistory?.(trimmed);
+		}
 		if (trimmed.startsWith("/")) {
 			const boundary = trimmed.search(/\s/);
 			this.#command(
-				trimmed.slice(1, boundary < 0 ? undefined : boundary),
+				trimmed.slice(1, boundary < 0 ? undefined : boundary).toLowerCase(),
 				boundary < 0 ? "" : trimmed.slice(boundary).trim(),
 			);
 			return;
@@ -395,11 +406,26 @@ export class MissionApp {
 		}
 		switch (command) {
 			case "help":
-				this.showPanel("COMMAND PALETTE", SLASH_HELP);
+				this.showPanel("COMMANDS  ·  Ctrl+P to run  ·  /help <topic>", commandHelp(this.view.layout, args));
+				break;
+			case "shortcuts":
+				this.showPanel("KEYBOARD SHORTCUTS", shortcuts(this.view.layout));
+				break;
+			case "checks":
+				this.showPanel(
+					"VERIFICATION CHECKS",
+					this.view.gate.length
+						? this.view.gate.map(
+								(row) =>
+									`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
+							)
+						: ["No checks recorded. Run a mission first."],
+				);
 				break;
 			case "status":
 				this.showPanel("SESSION STATUS", [
 					`Mode: ${this.view.layout === "chat" ? "quick (no gate)" : "mission (verified)"}`,
+					`Access: ${this.view.access ?? "unknown"}`,
 					`State: ${this.view.busy ? "busy" : "idle"} · ${this.view.phase}`,
 					`Goal: ${this.view.goal || "not set"}`,
 					`Workspace: ${this.view.workspace || "not reported"}`,
@@ -482,9 +508,38 @@ export class MissionApp {
 	}
 
 	#globalKey(data: string): { consume?: boolean } | undefined {
+		if (matchesKey(data, "ctrl+c")) {
+			const action =
+				this.view.busy || this.view.sideChat.busy || this.view.accountPending
+					? "interrupt"
+					: this.#closePicker || this.#answer
+						? "cancel"
+						: "quit";
+			if (this.#interrupt.press(action)) {
+				this.#closePicker?.();
+				this.#answer?.(undefined);
+				if (action === "interrupt") {
+					this.note("Interrupt requested. Waiting for the current step to stop.");
+					this.#options.onInterrupt?.();
+				}
+				if (action === "quit") this.#options.onQuit?.();
+			}
+			return { consume: true };
+		}
+		this.#interrupt.reset();
 		if (this.#closePicker) return undefined;
+		// During asynchronous provider transitions, keystrokes must not reach history or a worker.
+		if (this.view.accountPending && !this.#answer) {
+			if (matchesKey(data, "escape")) this.#options.onInterrupt?.();
+			return { consume: true };
+		}
+		if (
+			this.editor.isShowingAutocomplete() &&
+			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
+		)
+			return undefined;
 		if (!this.#answer && matchesKey(data, "ctrl+p")) {
-			const commands = SLASH_COMMANDS.map(({ name, description }) => ({
+			const commands = commandsFor(this.view.layout).map(({ name, description }) => ({
 				value: name,
 				label: `/${name}`,
 				description,
@@ -493,8 +548,9 @@ export class MissionApp {
 				...commands,
 				{ value: "install-skill", label: "/skills add", description: "Install a local Markdown skill" },
 			]).then((command) => {
-				if (command === "goal" || command === "install-skill") {
-					this.editor.setText(command === "goal" ? "/goal " : "/skills add ");
+				if (command === "goal" || command === "cheering-goal" || command === "btw" || command === "install-skill") {
+					const prefix = command === "install-skill" ? "/skills add" : `/${command}`;
+					this.editor.setText(`${prefix} ${this.editor.getText()}`);
 					this.tui.requestRender();
 				} else if (command) this.#command(command, "");
 			});
@@ -538,7 +594,7 @@ export class MissionApp {
 			return { consume: true };
 		}
 		if (this.#secret !== undefined) {
-			if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) this.#answer?.(undefined);
+			if (matchesKey(data, "escape")) this.#answer?.(undefined);
 			else if (matchesKey(data, "enter")) this.#answer?.(this.#secret);
 			else if (matchesKey(data, "backspace")) this.#secret = Array.from(this.#secret).slice(0, -1).join("");
 			else {
@@ -573,22 +629,6 @@ export class MissionApp {
 				this.view.sideChat.focus = this.view.sideChat.focus === "sidechat" ? "main" : "sidechat";
 			}
 			this.tui.requestRender();
-			return { consume: true };
-		}
-		if (matchesKey(data, "ctrl+c")) {
-			if (this.#answer) {
-				this.#answer(undefined);
-				return { consume: true };
-			}
-			const now = Date.now();
-			if (now - this.#lastCtrlC < 1500 || !this.view.busy) {
-				this.#options.onQuit?.();
-			} else {
-				this.#lastCtrlC = now;
-				this.view.note("press Ctrl+C again to quit; Esc interrupts the mission");
-				this.#options.onInterrupt?.();
-				this.tui.requestRender();
-			}
 			return { consume: true };
 		}
 		if (matchesKey(data, "ctrl+k")) {

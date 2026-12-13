@@ -6,12 +6,13 @@ import {
 	type SelectItem,
 	SelectList,
 	type TuiMouseEvent,
+	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { fit, paint } from "./render.ts";
+import { fit, paint, REDSTONE } from "./render.ts";
 
 const theme = {
-	selectedPrefix: (text: string) => paint(text, "\x1b[36m"),
-	selectedText: (text: string) => paint(text, "\x1b[1;36m"),
+	selectedPrefix: (text: string) => paint(text, REDSTONE),
+	selectedText: (text: string) => paint(text, `\x1b[1m${REDSTONE}`),
 	description: (text: string) => paint(text, "\x1b[90m"),
 	scrollInfo: (text: string) => paint(text, "\x1b[90m"),
 	noMatch: () => paint("  No matching options", "\x1b[90m"),
@@ -19,6 +20,7 @@ const theme = {
 
 export interface PickerOptions {
 	allowCustom?: boolean;
+	interruptHint?: () => string | undefined;
 }
 
 export class Picker {
@@ -30,6 +32,8 @@ export class Picker {
 	#onPick: (value?: string) => void;
 	#rows: number;
 	#allowCustom: boolean;
+	#interruptHint?: () => string | undefined;
+	#matches = 0;
 
 	constructor(
 		title: string,
@@ -43,15 +47,29 @@ export class Picker {
 		this.#rows = rows;
 		this.#onPick = onPick;
 		this.#allowCustom = options.allowCustom === true;
+		this.#interruptHint = options.interruptHint;
 		this.#list = this.#filteredList();
 	}
 
 	#filteredList(): SelectList {
 		const rawQuery = this.#query.trim();
 		const query = rawQuery.toLowerCase();
-		const matches = this.#items.filter(({ value, label, description }) =>
-			`${value} ${label} ${description ?? ""}`.toLowerCase().includes(query),
-		);
+		const terms = query.split(/\s+/);
+		const matches = this.#items.filter(({ value, label, description }) => {
+			const haystack = `${value} ${label} ${description ?? ""}`.toLowerCase();
+			return terms.every((term) => haystack.includes(term));
+		});
+		if (query) {
+			const score = (item: SelectItem) => {
+				const id = item.value.toLowerCase();
+				const name = item.label.toLowerCase();
+				if (id === query || name === query) return 0;
+				if (id.startsWith(query) || name.startsWith(query)) return 1;
+				return 2;
+			};
+			matches.sort((a, b) => score(a) - score(b));
+		}
+		this.#matches = matches.length;
 		if (this.#allowCustom && rawQuery.length > 0 && !matches.some((item) => item.value.toLowerCase() === query)) {
 			matches.push({
 				value: rawQuery,
@@ -59,7 +77,7 @@ export class Picker {
 				description: "Submit custom reply",
 			});
 		}
-		const list = new SelectList(matches, this.#rows, theme, { maxPrimaryColumnWidth: 46 });
+		const list = new SelectList(matches, this.#rows, theme, { minPrimaryColumnWidth: 20, maxPrimaryColumnWidth: 46 });
 		list.onSelect = (item) => this.#onPick(item.value);
 		list.onCancel = () => this.#onPick();
 		return list;
@@ -67,13 +85,21 @@ export class Picker {
 
 	render(width: number): string[] {
 		const inner = Math.max(0, width - 2);
-		const filterPrompt = this.#allowCustom ? "type to filter or enter custom reply" : "type to search";
+		const title = `${fit(` ${this.#title}`, Math.max(0, inner - 1)).trimEnd()} `;
+		const filterPrompt = this.#allowCustom ? "Search or type a reply" : "Type to search";
+		const count = this.#query ? `${this.#matches} match${this.#matches === 1 ? "" : "es"}` : "";
+		const extra = inner > 32 && count ? `${count}  ` : "";
+		const prompt = fit(`  ${this.#query || filterPrompt}`, inner - extra.length);
+		const selected = this.#list.getSelectedItem();
+		const interrupt = this.#interruptHint?.();
+		const hint = inner < 38 ? " ↑↓  Enter pick  Esc close" : " ↑↓ move   Enter select   Esc close";
 		return [
-			paint(`╭${fit(` ${this.#title} `, inner).trimEnd().padEnd(inner, "─")}╮`, "\x1b[36m"),
-			`│${fit(` Filter: ${this.#query || filterPrompt}`, inner)}│`,
+			paint(`╭${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}╮`, REDSTONE),
+			`│${this.#query ? prompt : paint(prompt, "\x1b[90m")}${paint(extra, "\x1b[90m")}│`,
 			...this.#list.render(inner).map((line) => `│${fit(line, inner)}│`),
-			`│${fit(" ↑/↓ move · Enter select · Esc close", inner)}│`,
-			paint(`╰${"─".repeat(inner)}╯`, "\x1b[36m"),
+			...(inner <= 40 && selected?.description ? [`│${fit(`  ${selected.description}`, inner)}│`] : []),
+			`│${fit(interrupt ? paint(interrupt, "\x1b[33m") : paint(hint + (this.#query && inner >= 53 ? "   Ctrl+U clear" : ""), "\x1b[90m"), inner)}│`,
+			paint(`╰${"─".repeat(inner)}╯`, REDSTONE),
 		].map((line) => fit(line, width));
 	}
 
@@ -81,8 +107,8 @@ export class Picker {
 
 	handleInput(data: string): void {
 		if (matchesKey(data, "ctrl+c") || matchesKey(data, "escape")) this.#onPick();
-		else if (matchesKey(data, "backspace")) {
-			this.#query = Array.from(this.#query).slice(0, -1).join("");
+		else if (matchesKey(data, "backspace") || matchesKey(data, "ctrl+u")) {
+			this.#query = matchesKey(data, "ctrl+u") ? "" : Array.from(this.#query).slice(0, -1).join("");
 			this.#list = this.#filteredList();
 		} else {
 			const text = decodeKittyPrintable(data) ?? data.replace(/^\x1b\[200~|\x1b\[201~$/g, "");

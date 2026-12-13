@@ -35,6 +35,13 @@ export interface SandboxConfig {
 	audit?: AuditSink;
 }
 
+/** One source of truth for the CLI indicator and the command wrapper. */
+export function sandboxBackend(preset: PermissionPreset, containerImage?: string): SandboxBackend {
+	if (preset === "yolo") return "none";
+	if (containerImage) return "container";
+	return seatbeltAvailable() ? "seatbelt" : "none";
+}
+
 export interface WrappedCommand {
 	backend: SandboxBackend;
 	/** Executable to spawn. */
@@ -79,7 +86,7 @@ export class Sandbox {
 	constructor(config: SandboxConfig) {
 		this.config = config;
 		this.policy = workspacePolicy(config.workspace, {
-			network: config.network ?? "none",
+			network: config.preset === "yolo" ? "all" : (config.network ?? "none"),
 			privatePaths: config.privatePaths?.flatMap((path) => [resolve(path), canonicalPath(resolve(path))]),
 		});
 		this.engine = new SandboxPolicyEngine({
@@ -90,12 +97,7 @@ export class Sandbox {
 			isolated: config.preset !== "yolo",
 		});
 		this.audit = config.audit ?? new MemoryAuditLog();
-		this.backend =
-			config.preset !== "yolo" && config.containerImage
-				? "container"
-				: config.preset !== "yolo" && seatbeltAvailable()
-					? "seatbelt"
-					: "none";
+		this.backend = sandboxBackend(config.preset, config.containerImage);
 	}
 
 	/**

@@ -91,6 +91,45 @@ it("passes web options to quick mode without passing the search key to its shell
 	expect(result.stdout).not.toContain("faux-test-key");
 });
 
+it("loads a JavaScript check and commits only the verified change on a feature branch", () => {
+	const { repo, home } = fixture();
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+	git("branch", "-M", "main");
+	const start = git("rev-parse", "main");
+	const extension = join(home, "quality.mjs");
+	writeFileSync(
+		extension,
+		'export default {name:"quality",checks:[{name:"delta",command:"git diff --check HEAD^ HEAD",visibility:"holdout"}]}',
+	);
+	const steps = [
+		{ tools: [{ name: "read", args: { path: "add.js" } }] },
+		{ tools: [{ name: "edit", args: { patch: "¶add.js\nPUT 1\nmodule.exports = (a, b) => a + b;" } }] },
+		{ tools: [{ name: "finish", args: { summary: "fixed", checks: [], unverified: [] } }] },
+	];
+	const result = run(repo, home, script(home, steps), [
+		"run",
+		"--goal",
+		"Fix addition",
+		"--json",
+		"--extension",
+		extension,
+		"--commit",
+	]);
+	expect(result.status, result.stderr).toBe(0);
+	const events = result.stdout
+		.trim()
+		.split("\n")
+		.filter((line) => line.startsWith("{"))
+		.map((line) => JSON.parse(line));
+	const proof = events.find((event) => event.type === "mission_finish")?.proof;
+	expect(proof?.finalState).toBe("passed");
+	expect(proof.gate.holdout).toMatchObject([{ name: "quality/delta", status: "passed" }]);
+	expect(proof.delivery.commit).toBe(git("rev-parse", "HEAD"));
+	expect(git("branch", "--show-current")).toMatch(/^bedrock\//);
+	expect(git("rev-parse", "main")).toBe(start);
+	expect(git("diff", "--name-only", start, "HEAD")).toBe("add.js");
+});
+
 describe("bedrock run end to end (scripted model)", () => {
 	it("fixes a bug in a worktree, verifies it, applies it and writes a proof", () => {
 		const { repo, home } = fixture();

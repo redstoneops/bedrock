@@ -100,6 +100,7 @@ export class MissionView {
 	steering = "";
 	/** Set when the human pressed Esc. */
 	interrupted = false;
+	interruptHint?: string;
 	/** Which extra pane is open: ledger, agents, sidebar or none. */
 	expanded: "none" | "ledger" | "agents" | "sidebar" = "none";
 	/** `mission` shows the mission HUD and gate panes; `chat` is the quick-mode transcript. */
@@ -121,6 +122,9 @@ export class MissionView {
 	relentless = false;
 	/** True while a mission or quick turn is running. */
 	busy = false;
+	/** Account input is accepted only inside a picker or an explicit prompt. */
+	accountPending = false;
+	pickerOpen = false;
 	/** A pending question from the agent; the next submit answers it. */
 	question?: string;
 	/** Recent ledger entries, newest last, for the ledger pane. */

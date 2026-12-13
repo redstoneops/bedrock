@@ -1,6 +1,6 @@
 // @bedrock/cli: configuration loading and merging.
 //
-// Precedence: built-in defaults < ~/.bedrock/config.yml < .bedrock/config.yml <
+// Precedence: built-in defaults < ~/.bedrock/config.yml < .bedrock/config.yml < /sandbox <
 // command-line flags. Unknown keys are reported, not ignored, so a typo does not
 // silently disable a guard.
 
@@ -18,7 +18,7 @@ import {
 	type RolesConfig,
 } from "@bedrock/protocol";
 import { parse as parseYaml } from "yaml";
-import { savedModel } from "./settings.ts";
+import { sandboxPreferencePath, savedModel, savedSandbox } from "./settings.ts";
 
 export interface LoadedConfig {
 	config: BedrockConfig;
@@ -44,6 +44,7 @@ const KNOWN_KEYS = new Set([
 	"budget",
 	"edits",
 	"permissions",
+	"sandbox",
 	"isolation",
 	"memory",
 	"containerImage",
@@ -61,6 +62,12 @@ export function applyGlobalModel(rolesConfig: RolesConfig, model: ModelRef): Rol
 	return { ...rolesConfig, default: model, roles: nextRoles };
 }
 
+/** Change the shell policy as a unit. Local mode has no network boundary. */
+export function setSandbox(config: BedrockConfig, enabled: boolean): void {
+	config.permissions = enabled ? (config.permissions === "strict" ? "strict" : "standard") : "yolo";
+	config.network = enabled ? "none" : "all";
+}
+
 /** Loads and merges the user and project config. Never throws on a missing file. */
 export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } = {}): LoadedConfig {
 	const config = defaultConfig();
@@ -74,6 +81,7 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 		if (!loaded) continue;
 		if (loaded.error) {
 			warnings.push(loaded.error);
+			setSandbox(config, true);
 			continue;
 		}
 		sources.push(path);
@@ -96,16 +104,49 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 			config.edits = { ...config.edits, ...(value.edits as BedrockConfig["edits"]) };
 		if (value.memory && typeof value.memory === "object")
 			config.memory = { ...config.memory, ...(value.memory as BedrockConfig["memory"]) };
-		if (typeof value.permissions === "string" && ["yolo", "standard", "strict"].includes(value.permissions)) {
-			config.permissions = value.permissions as BedrockConfig["permissions"];
+		const wasProtected = config.permissions !== "yolo";
+		const invalidPermissions =
+			value.permissions !== undefined &&
+			(typeof value.permissions !== "string" || !["yolo", "standard", "strict"].includes(value.permissions));
+		const invalidSandbox = value.sandbox !== undefined && typeof value.sandbox !== "boolean";
+		if (invalidPermissions || invalidSandbox) {
+			warnings.push(`${path}: invalid permissions or sandbox setting, using protected mode`);
+			setSandbox(config, true);
+		} else if (index === 1 && wasProtected && (value.permissions === "yolo" || value.sandbox === false)) {
+			warnings.push(`${path}: use /sandbox off to override a protected user configuration`);
+		} else if (value.sandbox === false || (value.permissions === "yolo" && value.sandbox !== true)) {
+			setSandbox(config, false);
+		} else {
+			if (value.permissions === "standard" || value.permissions === "strict") {
+				if (!wasProtected) config.network = "none";
+				config.permissions = value.permissions;
+			}
+			if (
+				value.sandbox === true ||
+				(!wasProtected && (value.network === "none" || value.isolation === "container"))
+			) {
+				setSandbox(config, true);
+			}
 		}
 		if (typeof value.isolation === "string" && ["worktree", "copy", "container"].includes(value.isolation)) {
 			config.isolation = value.isolation as BedrockConfig["isolation"];
 		}
 		if (typeof value.containerImage === "string") config.containerImage = value.containerImage;
-		if (value.network === "none" || value.network === "all") config.network = value.network;
+		if (config.permissions !== "yolo" && (value.network === "none" || value.network === "all"))
+			config.network = value.network;
 		if (value.web === "off" || value.web === "search" || value.web === "full") config.web = value.web;
 		if (typeof value.stateDir === "string") config.stateDir = value.stateDir;
+	}
+	const accessPath = sandboxPreferencePath(cwd);
+	try {
+		const enabled = savedSandbox(accessPath);
+		if (enabled !== undefined) {
+			setSandbox(config, enabled);
+			sources.push(accessPath);
+		}
+	} catch (error) {
+		warnings.push(`${(error as Error).message}, using protected mode`);
+		setSandbox(config, true);
 	}
 	config.stateDir = resolve(cwd, config.stateDir);
 	return { config, sources, warnings };
@@ -119,6 +160,7 @@ export function applyOverrides(
 		role?: Role;
 		maxUsd?: number;
 		permissions?: string;
+		sandbox?: boolean;
 		isolation?: string;
 		parallel?: number;
 		network?: string;
@@ -140,10 +182,25 @@ export function applyOverrides(
 		next.loop = { ...next.loop, maxParallelWorkers: overrides.parallel };
 		next.budget = { ...next.budget, maxParallelWorkers: overrides.parallel };
 	}
-	if (overrides.permissions && ["yolo", "standard", "strict"].includes(overrides.permissions))
-		next.permissions = overrides.permissions as BedrockConfig["permissions"];
-	if (overrides.network === "none" || overrides.network === "all") next.network = overrides.network;
-	if (overrides.isolation && ["worktree", "copy", "container"].includes(overrides.isolation))
-		next.isolation = overrides.isolation as BedrockConfig["isolation"];
+	const { permissions, sandbox, network } = overrides;
+	if (permissions !== undefined && !["yolo", "standard", "strict"].includes(permissions))
+		throw new Error("--permissions expects yolo, standard or strict");
+	if (network !== undefined && network !== "none" && network !== "all")
+		throw new Error("--network expects none or all");
+	if (overrides.isolation !== undefined && !["worktree", "copy", "container"].includes(overrides.isolation))
+		throw new Error("--isolation expects worktree, copy or container");
+	const local = sandbox === false || permissions === "yolo";
+	const protectedMode =
+		sandbox === true ||
+		permissions === "strict" ||
+		permissions === "standard" ||
+		network === "none" ||
+		overrides.isolation === "container";
+	if (local && protectedMode) throw new Error("Conflicting access options. Choose local access or --sandbox.");
+	if (local) setSandbox(next, false);
+	else if (sandbox === true || (protectedMode && next.permissions === "yolo")) setSandbox(next, true);
+	if (permissions === "strict" || permissions === "standard") next.permissions = permissions;
+	if (network) next.network = network;
+	if (overrides.isolation) next.isolation = overrides.isolation as BedrockConfig["isolation"];
 	return next;
 }

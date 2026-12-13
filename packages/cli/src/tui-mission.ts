@@ -1,20 +1,22 @@
 // Mission-specific commands inspect the same strategy events the cockpit draws.
 
 import { scout } from "@bedrock/core";
-import type { MissionApp } from "@bedrock/tui";
+import { type MissionApp, renderProof, wrap } from "@bedrock/tui";
 
 export function missionCommand(
 	app: MissionApp,
 	command: string,
 	args: string,
-	options: { workspace: string; proof?: string; start?: (goal: string) => void },
+	options: { workspace: string; proof?: string; start?: (goal: string, cheeringGoal: boolean) => void },
 ): boolean {
 	switch (command) {
+		case "cheering-goal":
 		case "goal":
-			if (!options.start) app.note("/goal is available in Mission Control; quick mode has no verification gate");
+			if (!options.start)
+				app.note(`/${command} is available in Mission Control. Quick mode has no verification gate.`);
 			else if (app.view.busy) app.note("A mission or account action is running; send plain text to steer a mission");
-			else if (!args) app.note("Usage: /goal <what should be verified>");
-			else options.start(args);
+			else if (!args) app.note(`Usage: /${command} <what should be verified>`);
+			else options.start(args, command === "cheering-goal");
 			return true;
 		case "plan":
 			if (args) app.showPanel("PLAN PREVIEW · NO MODEL CALLS OR EDITS", preview(options.workspace, args));
@@ -33,9 +35,15 @@ export function missionCommand(
 				]);
 			}
 			return true;
-		case "proof":
-			app.note(options.proof ? `proof of work: ${options.proof}` : "no mission has finished in this session");
+		case "proof": {
+			const width = app.terminal.columns;
+			const lines = options.proof ? wrap(options.proof, width) : [];
+			if (app.view.proof) lines.push(...renderProof(app.view, width));
+			for (const note of app.view.proof?.coaching ?? []) lines.push(...wrap(`Advisor · ${note}`, width));
+			if (lines.length) app.showPanel("PROOF OF WORK", lines);
+			else app.note("No mission has finished in this session.");
 			return true;
+		}
 		default:
 			return false;
 	}

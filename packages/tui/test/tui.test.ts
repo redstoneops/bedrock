@@ -433,3 +433,25 @@ describe("transcript ergonomics", () => {
 		expect(screen).toContain("implement Barrett reduction");
 	});
 });
+
+it("keeps first-run actions and permission warnings on short screens", () => {
+	for (const [width, height] of [
+		[36, 10],
+		[50, 12],
+		[80, 16],
+		[100, 24],
+		[130, 30],
+	]) {
+		const view = new MissionView();
+		view.access = "NO SANDBOX";
+		view.accessWarning = "warning: no sandbox";
+		const rows = renderMission(view, width, height);
+		expect(rows).toHaveLength(height);
+		for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+		const screen = stripVTControlCharacters(rows.join("\n"));
+		expect(screen).toContain("/login");
+		expect(screen).toContain("/model");
+		expect(screen).toContain("warning: no sandbox");
+		expect(screen).not.toContain("facts 0");
+	}
+});

@@ -5,7 +5,7 @@
 // characters never break the layout. Assistant text goes through pi-tui's
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
-import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type ConversationLine, MissionView } from "./view.ts";
 
 const RESET = "\u001b[0m";
@@ -20,6 +20,7 @@ const YELLOW = "\u001b[33m";
 const BLUE = "\u001b[34m";
 const MAGENTA = "\u001b[35m";
 const CYAN = "\u001b[36m";
+export const REDSTONE = "\u001b[38;5;203m";
 const GRAY = "\u001b[90m";
 
 /** Wraps text in an SGR color and resets it. */
@@ -91,14 +92,28 @@ export function renderHeader(view: MissionView, width: number, now = Date.now())
 	const model = shortModel
 		? `${paint("◆", CYAN)} ${paint(shortModel, `${BOLD}${MAGENTA}`)} ${DIM}·${RESET} `
 		: `${paint("◆ auto", DIM)} ${DIM}·${RESET} `;
+	if (view.accountPending || (!view.busy && !view.proof && !view.goal)) {
+		const mode = view.accountPending ? "Account" : view.layout === "chat" ? "quick" : "Mission Control";
+		const title = `${paint("◆", REDSTONE)} ${paint("Bedrock", BOLD)}  ${paint(mode, DIM)}${relentless}`;
+		const room = width - visibleWidth(title) - 2;
+		return room < 8
+			? fit(title, width)
+			: `${title}  ${paint(
+					fit(shortModel ?? "auto", room)
+						.trimEnd()
+						.padStart(room),
+					DIM,
+				)}`;
+	}
 	const left = `${spin} ${paint("Bedrock", `${BOLD}${CYAN}`)} ${DIM}·${RESET} ${paint(phase, BOLD)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "ready", DIM)}`;
-	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.elapsedMs(now)) : "--"}`;
+	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.proof?.cost.wallClockMs ?? view.elapsedMs(now)) : "--"}`;
 	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
 	return `${fit(left, leftWidth)}  ${right}`;
 }
 
 /** The line under the header: live activity while busy, otherwise the status or the pending question. */
 export function renderStatus(view: MissionView, width: number, now = Date.now()): string {
+	if (view.interruptHint) return fit(paint(view.interruptHint, `${BOLD}${YELLOW}`), width);
 	if (view.question) return fit(paint(`? ${view.question}`, `${BOLD}${YELLOW}`), width);
 	if (view.sideChat.open && view.sideChat.focus === "sidechat") {
 		const mainState = view.busy ? `main: ${view.phase}` : "main: idle";
@@ -306,67 +321,53 @@ function renderLine(view: MissionView, line: ConversationLine, width: number): s
 
 const LOGO = ["█▀▄ █▀▀ █▀▄ █▀█ █▀█ █▀▀ █▄▀", "█▀▄ █▀▀ █ █ █▀▄ █ █ █   █▀▄", "▀▀  ▀▀▀ ▀▀  ▀ ▀ ▀▀▀ ▀▀▀ ▀ ▀"];
 
-/** The empty state: what Bedrock is, what it will use, and how to start. */
-export function renderWelcome(view: MissionView, width: number): string[] {
-	const tips =
-		view.layout === "chat"
-			? [
-					"Ask for a change; the agent edits, runs commands and reports what it verified.",
-					"/goal is not available here: quick mode has no gate.",
-				]
-			: [
-					"Describe a task. Bedrock compiles a gate (the checks that define done), works in",
-					"isolated worktrees until the gate passes, and writes a proof of work.",
-				];
-	const narrow = width < 84;
-	const cardWidth = Math.max(24, Math.min(72, width - 6));
-	const innerCard = Math.max(16, cardWidth - 4);
-	const modelValue = view.model
-		? `${paint("◆", GREEN)} ${paint(view.model, `${BOLD}${MAGENTA}`)} ${paint("(all roles)", DIM)}`
-		: paint("auto (pick with /model)", DIM);
-	const accessValue =
-		view.access === "NO SANDBOX" || view.access === "allow-all"
-			? paint(view.access, `${BOLD}${YELLOW}`)
-			: paint(view.access ?? "sandboxed", GREEN);
-	const cardRows = [
-		`${paint("model ", DIM)} ${modelValue}`,
-		`${paint("access", DIM)} ${accessValue}`,
-		`${paint("web   ", DIM)} ${paint(view.web ?? "off", view.web && view.web !== "off" ? CYAN : DIM)}`,
-		...(view.sessionLabel ? [`${paint("sess  ", DIM)} ${paint(view.sessionLabel, CYAN)}`] : []),
-		...(view.relentless
-			? [`${paint("mode  ", DIM)} ${paint("relentless (autonomous · no human prompts)", `${BOLD}${YELLOW}`)}`]
-			: []),
+/** Keep the next action and permission warnings visible even when the editor opens completions. */
+export function renderWelcome(view: MissionView, width: number, height = 24): string[] {
+	const wide = width >= 80;
+	const span = Math.max(1, Math.min(88, width - 4));
+	const indent = " ".repeat(Math.max(0, Math.floor((width - span) / 2)));
+	const chat = view.layout === "chat";
+	const warnings = view.accessWarning ? wrap(view.accessWarning, span).map((line) => paint(line, YELLOW)) : [];
+	const room = height - warnings.length;
+	const label = (name: string) => paint(name, `${BOLD}${REDSTONE}`);
+	const action = (name: string, text: string) => `${label(name.padEnd(12))}${text}`;
+	const model = view.model ?? "automatic";
+	const access = view.access ?? "not reported";
+	const session = [
+		`${paint("Model   ", DIM)}${model}${view.model && !model.startsWith("auto (") ? paint(" (all roles)", DIM) : ""}`,
+		`${paint("Access  ", DIM)}${paint(access, view.accessWarning || access.includes("allow-all") ? YELLOW : GREEN)}`,
+		`${paint("Web     ", DIM)}${view.web ?? "off"}`,
+		...(view.sessionLabel ? [`${paint("Session ", DIM)}${view.sessionLabel}`] : []),
 	];
-	const cardTitle = paint(" SESSION ", `${BOLD}${CYAN}`);
-	const topRule = "─".repeat(Math.max(2, cardWidth - 2 - visibleWidth(" SESSION ")));
-	const card = [
-		`${paint("╭─", GRAY)}${cardTitle}${paint(`${topRule}╮`, GRAY)}`,
-		...cardRows.map((line) => `${paint("┃", GRAY)} ${fit(line, innerCard)} ${paint("┃", GRAY)}`),
-		paint(`╰${"─".repeat(cardWidth - 2)}╯`, GRAY),
+	const actions = [
+		action("/login", "Sign in"),
+		action("/model", "Choose a model"),
+		action("/providers", "Cloud or local"),
+		action(chat ? "/resume" : "/plan", chat ? "Reopen a session" : "Preview a task offline"),
 	];
-	const rows = [
-		...(width < 34 ? [paint("BEDROCK", `${BOLD}${CYAN}`)] : LOGO.map((row) => paint(row, `${BOLD}${CYAN}`))),
-		paint("agents that stand on verified ground", DIM),
-		"",
-		...tips.flatMap((tip) => wrap(tip, Math.max(20, width - 4))),
-		"",
-		...card,
-		...(view.accessWarning
-			? ["", ...wrap(view.accessWarning, Math.max(20, width - 4)).map((row) => paint(row, YELLOW))]
-			: []),
-		"",
-		...(narrow
-			? [
-					paint("/model · /sidechat · /btw · /resume · /fork", DIM),
-					paint("/login · ↑↓ history · PgUp/PgDn scroll · Ctrl+P", DIM),
-				]
-			: [
-					paint("/model     global model (saved)  /login    connect provider   /btw       side question", DIM),
-					paint("/sidechat  parallel split chat   /resume   project sessions   /fork      branch session", DIM),
-					paint("Ctrl+P     all commands          Ctrl+O    toggle side chat   PgUp/PgDn  scroll", DIM),
-				]),
-	];
-	return rows.map((row) => `  ${row}`);
+	const rows: string[] = [];
+	if (room >= (wide ? 12 : 16) && span >= 38) {
+		const cube = [paint(" ▄███▄ ", "\x1b[38;5;210m"), paint("█▀███▀█", REDSTONE), paint(" ▀███▀ ", "\x1b[38;5;160m")];
+		rows.push(...LOGO.map((line, i) => `${cube[i]}  ${paint(line, BOLD)}`));
+		rows.push(paint("agents that stand on verified ground", DIM), "");
+	}
+	if (room >= 6 && wide) {
+		const left = Math.floor(span * 0.46);
+		const pair = (a: string, b: string) => fit(a, left) + b;
+		rows.push(pair(paint("GET STARTED", BOLD), paint("SESSION", BOLD)));
+		for (const [i, line] of actions.entries()) rows.push(pair(line, session[i] ?? ""));
+	} else if (room >= 8) {
+		rows.push(paint("GET STARTED", BOLD), ...actions, "", ...session);
+	} else {
+		rows.push(label("/login   /model   /providers"), session[0], session[1]);
+		if (room >= 4) rows.push(actions[3]);
+	}
+	if (rows.length + 2 <= room && span >= 40) {
+		rows.push("", `${paint("Try  ", DIM)}${chat ? "Explain the last change" : "/plan Fix the failing test"}`);
+	}
+	// Warnings come first when space is scarce, leaving at least one row for actions.
+	const visible = [...rows.slice(0, Math.max(1, room)), ...warnings];
+	return visible.slice(0, height).map((line) => indent + fit(line, span));
 }
 
 /** Compact live checklist bar whenever the agent updates its `todo` tool. */
@@ -439,9 +440,12 @@ export function renderMissionHud(view: MissionView, width: number): string[] {
 /** The conversation and tool cards, newest at the bottom, clipped to `height`, scrolled by `view.scroll`. */
 export function renderConversation(view: MissionView, width: number, height: number): string[] {
 	if (view.conversation.length === 0) {
-		const welcome = renderWelcome(view, width);
+		if (view.accountPending || view.pickerOpen) return [];
+		const welcome = renderWelcome(view, width, height);
 		const pad = Math.max(0, Math.floor((height - welcome.length) / 2));
-		return [...Array(pad).fill(""), ...welcome].slice(0, height).map((line) => fit(line, width));
+		return [...Array(pad).fill(""), ...welcome, ...Array(height - pad - welcome.length).fill("")].map((line) =>
+			fit(line, width),
+		);
 	}
 	const out: string[] = [];
 	const want = height + view.scroll;
@@ -460,6 +464,29 @@ export function renderConversation(view: MissionView, width: number, height: num
 
 /** Footer: ledger counts (is this grounded?) on the left, access mode and key hints on the right. */
 export function renderLedger(view: MissionView, width: number): string {
+	const access = view.access
+		? ` ${paint(view.access, view.accessWarning || view.access.includes("allow-all") ? YELLOW : GREEN)}  `
+		: "";
+	const remaining = width - visibleWidth(access);
+	if (view.accountPending || view.pickerOpen) {
+		const hint = view.question
+			? " Enter submit    Esc cancel"
+			: view.pickerOpen
+				? " Type to search    Ctrl+U clear    Esc cancel"
+				: " Waiting for provider    Esc cancel";
+		return fit(access + paint(hint, DIM), width);
+	}
+	if (!view.busy && !view.sideChat.open && !view.proof && !view.ledger.total && !view.workers.size) {
+		const hint =
+			remaining >= 65
+				? " Enter send    / commands    Ctrl+P search    ↑↓ history    /help"
+				: remaining >= 40
+					? " / commands   Ctrl+P search   ↑↓ history"
+					: remaining >= 24
+						? " / commands    Ctrl+P"
+						: " / commands";
+		return fit(access + paint(hint, DIM), width);
+	}
 	const risks =
 		view.ledger.risks > 0 ? paint(`risks ${view.ledger.risks}`, YELLOW) : paint(`risks ${view.ledger.risks}`, DIM);
 	const parts = [
@@ -476,13 +503,22 @@ export function renderLedger(view: MissionView, width: number): string {
 			: view.busy
 				? `type to steer · Esc interrupt · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat · Ctrl+K"}`
 				: `↑↓ history · Ctrl+P commands · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat"}`;
-	const access = view.access
-		? `${view.access.startsWith("NO") || view.access === "allow-all" ? paint(view.access, RED) : paint(view.access, DIM)} · `
-		: "";
-	const right = `${access}${paint(keys, DIM)}`;
-	const left = `${session}${paint("LEDGER ", DIM)}${parts.join(paint(" · ", DIM))}${next}`;
-	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
-	return `${fit(left, leftWidth)}  ${right}`;
+	const shortKey =
+		view.sideChat.focus === "sidechat" ? "Ctrl+O main" : view.busy ? "Esc interrupt" : "Ctrl+P commands";
+	const right = paint(remaining >= 105 || (view.layout === "chat" && remaining >= 66) ? keys : shortKey, DIM);
+	const leftWidth = remaining - visibleWidth(right) - 2;
+	const ledger = paint("LEDGER ", DIM);
+	const candidates =
+		view.layout === "chat"
+			? [session]
+			: [
+					`${session}${ledger}${parts.join(paint(" · ", DIM))}${next}`,
+					`${session}${ledger}${parts[1]} · ${risks}`,
+					`${ledger}${parts[1]}`,
+					ledger,
+				];
+	const left = candidates.find((item) => visibleWidth(item) <= leftWidth) ?? "";
+	return fit(`${access}${leftWidth > 0 ? `${fit(left, leftWidth)}  ` : ""}${right}`, width);
 }
 
 /** The ledger pane, when expanded. */
@@ -525,9 +561,7 @@ export function renderProof(view: MissionView, width: number): string[] {
 	const lines = [
 		paint(`PROOF OF WORK — ${proof.finalState.toUpperCase()}`, `${BOLD}${stateColor}`),
 		proof.summary,
-		"",
-		`diff: ${proof.diffStat.files} files, ${paint(`+${proof.diffStat.additions}`, GREEN)} ${paint(`-${proof.diffStat.deletions}`, RED)}`,
-		`cost: ${money(proof.cost.usd)} · ${proof.cost.tokens} tokens · ${duration(proof.cost.wallClockMs)}`,
+		`diff: ${proof.diffStat.files} file${proof.diffStat.files === 1 ? "" : "s"}, ${paint(`+${proof.diffStat.additions}`, GREEN)} ${paint(`-${proof.diffStat.deletions}`, RED)}    cost: ${money(proof.cost.usd)} · ${proof.cost.tokens} tokens · ${duration(proof.cost.wallClockMs)}`,
 	];
 	if (proof.gate) {
 		lines.push(
@@ -618,6 +652,7 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 
 function renderMainBody(view: MissionView, width: number, bodyHeight: number): string[] {
 	const body: string[] = [];
+	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
 		const { title, lines, offset } = view.panel;
 		const pageSize = bodyHeight - 2;
@@ -660,10 +695,11 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number): s
 			} else if (view.todos.length > 0) {
 				top.push(...renderTasksStrip(view, width), paint("─".repeat(width), GRAY));
 			}
-			const proofLines =
-				view.proof && view.layout === "mission"
-					? [fit(paint("─".repeat(width), GRAY), width), ...renderProof(view, width)]
-					: [];
+			let proofLines = view.proof && view.layout === "mission" && !view.scroll ? renderProof(view, width) : [];
+			if (view.proof && proofLines.length > bodyHeight - top.length - 5) {
+				const state = view.proof.finalState.toUpperCase();
+				proofLines = [paint(`PROOF OF WORK — ${state} · /proof for details`, state === "PASSED" ? GREEN : YELLOW)];
+			}
 			const convHeight = Math.max(2, bodyHeight - top.length - proofLines.length);
 			const conversation = renderConversation(view, width, convHeight);
 			body.push(...top, ...conversation, ...proofLines);
@@ -705,26 +741,7 @@ export function renderMission(view: MissionView, width: number, height: number, 
 
 /** Wraps text to `width` columns, preserving explicit newlines. */
 export function wrap(text: string, width: number): string[] {
-	const lines: string[] = [];
-	const limit = Math.max(4, width);
-	for (const paragraph of text.split("\n")) {
-		if (paragraph.length === 0) {
-			lines.push("");
-			continue;
-		}
-		let current = "";
-		for (const word of paragraph.split(" ")) {
-			const candidate = current.length === 0 ? word : `${current} ${word}`;
-			if (visibleWidth(candidate) > limit && current.length > 0) {
-				lines.push(current);
-				current = word;
-			} else {
-				current = candidate;
-			}
-		}
-		if (current.length > 0) lines.push(current);
-	}
-	return lines;
+	return wrapTextWithAnsi(text, Math.max(4, width));
 }
 
 /** A pi-tui component that renders the cockpit for a fixed height source. */

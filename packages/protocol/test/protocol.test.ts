@@ -28,7 +28,8 @@ describe("config", () => {
 		const config = defaultConfig();
 		expect(config.loop.gateFirst).toBe(true);
 		expect(config.roles.roles.verifier.requireDifferentFamily).toBe(true);
-		expect(config.permissions).toBe("standard");
+		expect(config.permissions).toBe("yolo");
+		expect(config.network).toBe("all");
 		expect(new Set(ROLES).size).toBe(ROLES.length);
 		for (const role of ROLES) expect(config.roles.roles[role]).toBeDefined();
 	});

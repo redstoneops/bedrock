@@ -13,5 +13,8 @@ const source = join(here, "..", "src", "main.ts");
 const args = existsSync(built)
 	? [built, ...process.argv.slice(2)]
 	: ["--conditions=bedrock-source", "--disable-warning=ExperimentalWarning", source, ...process.argv.slice(2)];
+// The terminal sends SIGINT to the entire foreground process group. The CLI
+// child confirms Ctrl+C and handles cleanup. Keep its launcher alive until then.
+if (process.stdin.isTTY && process.stdout.isTTY) process.on("SIGINT", () => {});
 const result = spawnSync(process.execPath, args, { stdio: "inherit" });
 process.exit(result.status ?? 1);

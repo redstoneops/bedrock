@@ -10,7 +10,9 @@ import {
 	enableModelDiscovery,
 	FileCredentialStore,
 	hasUnknownPricing,
+	isLocalProvider,
 	refreshModelCatalog,
+	registerLocalProviders,
 } from "@bedrock/ai";
 import { ArtifactStore, EventLog } from "@bedrock/context";
 import { Ledger } from "@bedrock/ledger";
@@ -37,7 +39,7 @@ export interface Runtime {
 export interface RuntimeOptions {
 	config: BedrockConfig;
 	workspace: string;
-	/** Autonomous modes get `yolo` unless the config says otherwise. */
+	/** A protected CLI run must still ask for approval or deny if nobody can answer. */
 	autonomous: boolean;
 	models?: ReturnType<typeof builtinModels>;
 }
@@ -45,15 +47,30 @@ export interface RuntimeOptions {
 export function providerModels() {
 	const models = builtinModels({ credentials: new FileCredentialStore() });
 	enableModelDiscovery(models);
+	registerLocalProviders(models);
 	return models;
+}
+
+/** Only explicitly assigned local providers participate in discovery. */
+export async function prepareCatalog(ai: Ai, note?: (text: string) => void): Promise<string[]> {
+	const { roles } = ai.config;
+	const selected = new Set(Object.values(roles.roles).map((role) => (role.model ?? roles.default).split("/")[0]));
+	const needsRemote = [...selected].some((provider) => !isLocalProvider(provider));
+	const providers = ai.models
+		.getProviders()
+		.map(({ id }) => id)
+		.filter((id) => (isLocalProvider(id) ? selected.has(id) : needsRemote));
+	await refreshModelCatalog(ai.models, { providers, note });
+	const available = needsRemote
+		? await configuredProviders(ai.models)
+		: providers.filter((id) => ai.models.getModels(id).length > 0);
+	ai.setAvailableProviders(available);
+	return available;
 }
 
 /** Resolve provider availability before the first model request, not when opening the UI. */
 export async function prepareAi(ai: Ai, scripted?: string, note?: (text: string) => void): Promise<void> {
-	if (!scripted) {
-		await refreshModelCatalog(ai.models, { note });
-		ai.setAvailableProviders(await configuredProviders(ai.models));
-	}
+	if (!scripted) await prepareCatalog(ai, note);
 	const { model } = ai.resolve("worker");
 	if (hasUnknownPricing(model))
 		note?.(
@@ -99,7 +116,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	const sandbox = new Sandbox({
 		workspace: options.workspace,
 		preset: options.config.permissions,
-		autonomous: options.autonomous,
+		autonomous: options.autonomous && options.config.permissions === "yolo",
 		containerImage: options.config.isolation === "container" ? options.config.containerImage : undefined,
 		hostWorkspace: options.workspace,
 		network: options.config.network ?? "none",
@@ -150,16 +167,19 @@ export function isInteractive(): boolean {
 }
 
 /** Reads one line from stdin; resolves undefined on EOF or in non-interactive runs. */
-export async function readLine(prompt: string): Promise<string | undefined> {
-	if (!isInteractive()) return undefined;
+export async function readLine(prompt: string, signal?: AbortSignal): Promise<string | undefined> {
+	if (!isInteractive() || signal?.aborted) return undefined;
 	process.stdout.write(prompt);
 	return new Promise((resolve) => {
+		const cancel = () => onData("");
 		const onData = (chunk: Buffer | string) => {
+			signal?.removeEventListener("abort", cancel);
 			process.stdin.off("data", onData);
 			process.stdin.pause();
 			const value = chunk.toString().trim();
 			resolve(value.length > 0 ? value : undefined);
 		};
+		signal?.addEventListener("abort", cancel, { once: true });
 		process.stdin.resume();
 		process.stdin.once("data", onData);
 	});

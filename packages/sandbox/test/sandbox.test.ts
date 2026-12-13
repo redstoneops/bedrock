@@ -62,7 +62,28 @@ describe("glob matching", () => {
 });
 
 describe("permission presets", () => {
-	it("yolo allows everything", () => {
+	it("allows local commands without approval but keeps the private and evidence rules", () => {
+		const local = new Sandbox({
+			workspace,
+			preset: "yolo",
+			autonomous: false,
+			privatePaths: ["/tmp/bedrock-private/auth.json"],
+		});
+		expect(local.backend).toBe("none");
+		expect(local.policy.network).toBe("all");
+		expect(local.check({ tool: "read", paths: ["/tmp/bedrock-private/auth.json"] })).toMatchObject({
+			ruleId: "private-path",
+			effect: "deny",
+		});
+		expect(local.check({ tool: "write", paths: [".bedrock/gate/checks.json"] })).toMatchObject({
+			ruleId: "protect-gate",
+			effect: "deny",
+		});
+		expect(local.check({ tool: "read", paths: [".env"] })).toMatchObject({
+			ruleId: "protect-secrets",
+			effect: "deny",
+		});
+		expect(local.check({ tool: "unclassified" }).effect).toBe("allow");
 		expect(evaluatePreset("yolo", { tool: "bash", command: "rm -rf /" }, workspace).effect).toBe("allow");
 	});
 

@@ -2,10 +2,11 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
-import { Ai, configuredProviders, hasUnknownPricing, refreshModelCatalog } from "@bedrock/ai";
+import { Ai, hasUnknownPricing, isLocalProvider, refreshModelCatalog } from "@bedrock/ai";
 import {
+	loadExtensions,
 	MissionController,
 	type MissionOptions,
 	QUICK_SYSTEM_PROMPT,
@@ -46,22 +47,25 @@ import type {
 	Role,
 } from "@bedrock/protocol";
 import { createId, shortId } from "@bedrock/protocol";
-import { validateWebHost } from "@bedrock/sandbox";
+import { Sandbox, validateWebHost } from "@bedrock/sandbox";
 import { MissionApp } from "@bedrock/tui";
 import { btwCommand } from "./btw.ts";
 import { applyGlobalModel, applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
+import { watchInterrupt } from "./interrupt.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
 import {
 	assertExternalAuth,
 	createRuntime,
 	isInteractive,
 	prepareAi,
+	prepareCatalog,
 	providerModels,
 	type Runtime,
 	readLine,
 } from "./runtime.ts";
 import { createSideChat } from "./sidechat.ts";
+import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { collectTranscriptExcerpt, formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
@@ -85,7 +89,7 @@ Usage:
   bedrock providers [query]                list providers and authentication methods
   bedrock login [provider] [oauth|api-key]  sign in via OAuth or save an API key
   bedrock logout <provider>                remove saved credentials
-  bedrock skills [list|add [--local] <path>] manage project (.agent/skills) and user skills
+  bedrock skills [list|add [--local] <path>] manage project (.agents/skills) and user skills
   bedrock sessions [--all]                 list sessions saved in ~/.sessions (and interrupted runs)
   bedrock fork [session-id]                fork a saved session for this project into a new branch
   bedrock proof [mission-id]               print the latest (or a given) proof of work
@@ -100,22 +104,27 @@ Options:
   --gate <cmd>         a gate command; repeatable, always included, never weakened
   --model <ref>        global model for all roles (provider/model); --role targets a single role
   --skill <name>       activate an installed skill (run or quick; repeat up to three)
+  --extension <file>   load a trusted local extension for a mission (repeatable)
+  --commit             commit a verified result to a feature branch
+  --pr                 commit, push the branch and open a pull request
+  --auto-merge         request automatic merge for the pull request
   --[no-]web           web_search (arXiv, GitHub, Stack Overflow, Wikipedia, npm; Brave with
                        BRAVE_SEARCH_API_KEY) and web_fetch for any public host (default on)
   --web-host <host>    restrict web_fetch to these exact hostnames; repeatable
-  --no-sandbox         no OS sandbox, shell network on: the agent runs as you
+  --sandbox            enable the protected policy and request approvals for this run
+  --no-sandbox         local access (default). Commands run as you with network and no approval
   --dangerously-skip-permissions
-                       --no-sandbox and never ask: every command, write, network and web call is allowed
+                       alias for --no-sandbox. Use /sandbox on|off in the TUI to save a project preference
   --hours <n>          long-horizon mode: keep trying new rounds for up to n hours (and --max-usd)
   --relentless         never-give-up autonomous mode: no human prompts, cross-model rotation, max persistence
   --resume             list & resume saved sessions from ~/.sessions for this directory (or mission checkpoint)
   --max-usd <n>        budget in dollars
-  --max-attempts <n>   total workers across all rounds (default 3)
+  --max-attempts <n>   total workers across all rounds (default 6)
   --parallel <n>       maximum parallel workers per round (default from config, 4)
   --turns <n>          per-worker turn cap (default 120)
   --permissions <p>    yolo | standard | strict
   --isolation <i>      worktree | copy | container
-  --network <n>        none | all: shell network inside the sandbox (default none; the TUI asks on first need)
+  --network <n>        none | all: shell network inside the sandbox (asks on first need)
   --[no-]advisor       advisor model notes every few turns (default from config)
   --[no-]red-team      adversarial L4 review of passing candidates (default from config)
   --kernel             give workers a persistent Python kernel
@@ -123,10 +132,13 @@ Options:
   --json               JSONL event stream (implies --no-tui)
   --yes                approve the compiled gate without asking
 
+In Mission Control, type /cheering-goal <goal> for a mission with advisor updates.
+Press Ctrl+C twice within 1.5s to interrupt on a terminal. Esc also interrupts in the TUI.
+
 State lives in <workspace>/.bedrock: SQLite ledger, JSONL session logs, artifacts,
 audit log, the Chest (recipe/plan/progress/failures) and proof.md per mission.
-Workers run in git worktrees under ~/.bedrock/worktrees; your checkout changes only
-when a verified candidate is applied.`;
+Workers normally use git worktrees under ~/.bedrock/worktrees. Local commands can
+write outside a worktree. Use --sandbox for the protected policy.`;
 
 interface Cli {
 	command: string;
@@ -146,6 +158,10 @@ function parseCli(): Cli {
 			gate: { type: "string", multiple: true },
 			model: { type: "string" },
 			skill: { type: "string", multiple: true },
+			extension: { type: "string", multiple: true },
+			commit: { type: "boolean" },
+			pr: { type: "boolean" },
+			"auto-merge": { type: "boolean" },
 			web: { type: "boolean" },
 			"web-host": { type: "string", multiple: true },
 			sandbox: { type: "boolean" },
@@ -255,13 +271,15 @@ async function main(): Promise<number> {
 	const hosts = [...new Set((list(cli.values["web-host"]) ?? []).map(validateWebHost))];
 	if (hosts.length > 20) throw new Error("--web-host accepts up to 20 distinct hostnames");
 	const skipPermissions = cli.values["dangerously-skip-permissions"] === true;
-	const noSandbox = cli.values.sandbox === false || skipPermissions;
+	if (skipPermissions && cli.values.sandbox === true)
+		throw new Error("--sandbox conflicts with --dangerously-skip-permissions");
 	const loaded = loadConfig(workspace);
 	const config = applyOverrides(loaded.config, {
 		model: str(cli.values.model),
 		role: str(cli.values.role) as Role | undefined,
 		maxUsd: number(cli.values["max-usd"]),
 		permissions: str(cli.values.permissions),
+		sandbox: skipPermissions ? false : typeof cli.values.sandbox === "boolean" ? cli.values.sandbox : undefined,
 		isolation: str(cli.values.isolation),
 		network: str(cli.values.network),
 		parallel: number(cli.values.parallel),
@@ -269,12 +287,7 @@ async function main(): Promise<number> {
 	if (typeof cli.values.advisor === "boolean") config.loop.advisor = cli.values.advisor;
 	if (typeof cli.values["red-team"] === "boolean") config.loop.redTeam = cli.values["red-team"];
 	if (cli.values.kernel === true) config.loop.kernel = true;
-	if (noSandbox) {
-		// The user asked for full access: no Seatbelt/container, network on, no approval prompts.
-		config.permissions = "yolo";
-		config.network = "all";
-	}
-	const webMode = cli.values.web === false ? "off" : cli.values.web === true || noSandbox ? "full" : config.web;
+	const webMode = cli.values.web === false ? "off" : cli.values.web === true ? "full" : config.web;
 	if (webMode !== "off")
 		cli.web = {
 			search: true,
@@ -385,6 +398,7 @@ function newMission(
 }
 
 interface MissionHooks {
+	cheeringGoal?: boolean;
 	emit: (event: BedrockEvent) => void;
 	controller: MissionController;
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
@@ -487,6 +501,15 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 		let costUsd = 0;
 		try {
 			const outcome = await runMission({
+				cheeringGoal: hooks.cheeringGoal,
+				extensions: await loadExtensions(list(cli.values.extension) ?? [], workspace),
+				delivery: cli.values["auto-merge"]
+					? "auto-merge"
+					: cli.values.pr
+						? "pr"
+						: cli.values.commit
+							? "commit"
+							: undefined,
 				mission: newMission(runtime, config, workspace, goal, list(cli.values.gate)),
 				ai: runtime.ai,
 				sandbox: runtime.sandbox,
@@ -542,24 +565,30 @@ async function missionMode(
 	config: BedrockConfig,
 	workspace: string,
 	goal: string | undefined,
+	initialCheering = false,
 ): Promise<number> {
 	if (!wantsTui(cli)) {
 		if (!goal) return 2;
 		const emit = cli.values.json ? jsonEmitter() : proseEmitter();
 		const controller = new MissionController();
-		process.once("SIGINT", () => controller.cancel());
+		const stopWatching = watchInterrupt(() => controller.cancel());
 		try {
 			const result = await executeMission(cli, config, workspace, goal, {
 				emit,
 				controller,
 				workerGuidance: skillContext(list(cli.values.skill) ?? [], undefined, workspace),
 				approveGate: async (gate) => {
-					if (cli.values.yes || !isInteractive()) return { ...gate, approved: true, approvedBy: "policy" };
+					if (config.permissions === "yolo" || cli.values.yes || !isInteractive())
+						return { ...gate, approved: true, approvedBy: "policy" };
 					process.stdout.write(
 						`\nGate: ${gate.rationale}\n${gate.checks.map((check) => `- ${check.name}: ${check.command}`).join("\n")}\n`,
 					);
-					const answer = await readLine("Run this gate? [Y/n] > ");
-					return { ...gate, approved: !answer?.toLowerCase().startsWith("n"), approvedBy: "user" };
+					const answer = await readLine("Run this gate? [Y/n] > ", controller.signal);
+					return {
+						...gate,
+						approved: !controller.cancelled && !answer?.toLowerCase().startsWith("n"),
+						approvedBy: "user",
+					};
 				},
 			});
 			if (cli.values.json)
@@ -567,10 +596,13 @@ async function missionMode(
 					`${JSON.stringify({ type: "result", finalState: result.finalState, cost: result.proof.cost, proof: result.proofPath })}\n`,
 				);
 			else if (result.proofPath) process.stdout.write(`proof: ${result.proofPath}\n`);
-			return result.finalState === "passed" ? 0 : 1;
+			return controller.cancelled ? 130 : result.finalState === "passed" ? 0 : 1;
 		} catch (error) {
+			if (controller.cancelled) return 130;
 			process.stderr.write(`bedrock: ${(error as Error).message}\n`);
 			return 1;
+		} finally {
+			stopWatching();
 		}
 	}
 
@@ -609,6 +641,7 @@ async function missionMode(
 		onSideChat: (question) => sideChat.ask(question),
 		onInterrupt: () => {
 			account.cancel();
+			sideChat.cancel();
 			controller?.cancel();
 		},
 		onQuit: () => {
@@ -630,12 +663,16 @@ async function missionMode(
 				);
 				return true;
 			}
-			if (networkCommand(app, config, command, args)) return true;
+			if (accessCommand(app, config, workspace, command, args)) return true;
 			if (btwCommand(app, command, args, sideAi)) return true;
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			if (sessions.command(command, args)) return true;
-			return missionCommand(app, command, args, { workspace, proof: lastProof, start: (text) => void start(text) });
+			return missionCommand(app, command, args, {
+				workspace,
+				proof: lastProof,
+				start: (text, cheering) => void start(text, cheering),
+			});
 		},
 	});
 	const account = tuiAccount(app, models, workerSelection(cli, config, workspace));
@@ -678,13 +715,15 @@ async function missionMode(
 			}
 		},
 	});
-	const start = async (missionGoal: string) => {
-		controller = new MissionController();
+	const start = async (missionGoal: string, cheeringGoal = false) => {
+		const current = new MissionController();
+		controller = current;
 		app.setBusy(true, `working on: ${missionGoal}`);
 		app.setCost(0, config.budget.usd);
 		try {
 			const result = await executeMission(cli, config, workspace, missionGoal, {
-				controller,
+				controller: current,
+				cheeringGoal,
 				workerGuidance: skills.context(),
 				sessionId: activeSession?.sessionId as Id<"session"> | undefined,
 				parentSessionId: activeParentId,
@@ -698,24 +737,25 @@ async function missionMode(
 					app.view.model = model;
 				},
 				emit: (event) => app.apply(event),
-				ask: (question, options) => app.ask(question, options),
-				requestNetwork: (command) => askNetwork(app, command),
-				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason),
+				ask: (question, options) => app.ask(question, options, current.signal),
+				requestNetwork: (command) => askNetwork(app, command, current.signal),
+				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason, current.signal),
 			});
-			lastProof = result.proofPath;
+			lastProof = result.proofPath ? relative(workspace, result.proofPath) : undefined;
 			app.setCost(result.proof.cost.usd);
 			exitCode = result.finalState === "passed" ? 0 : 1;
-			if (result.proofPath) app.note(`proof of work written to ${result.proofPath}`);
-			if (goal) app.note("mission finished · type another goal, or /quit");
+			if (lastProof) app.note(`/proof · ${lastProof}`);
 		} catch (error) {
 			app.setBusy(false, `error: ${(error as Error).message}`);
 			app.note(`mission failed to run: ${(error as Error).message}`);
 			exitCode = 1;
+		} finally {
+			if (controller === current) controller = undefined;
 		}
 	};
-	app.start();
 	announceAccess(app, cli, config);
-	if (goal) void start(goal);
+	app.start();
+	if (goal) void start(goal, initialCheering);
 	else if (cli.values.resume === true) void sessions.pickAndResume();
 	const code = await done;
 	app.stop();
@@ -731,6 +771,7 @@ async function quickMode(
 ): Promise<number> {
 	const prompt = [cli.positionals.join(" "), str(cli.values.goal) ?? ""].join(" ").trim();
 	const models = providerModels();
+	let handoff: { goal: string; skills: string[] } | undefined;
 	const runtime = createRuntime({ config, workspace, autonomous: !wantsTui(cli), models });
 	try {
 		if (!wantsTui(cli)) {
@@ -738,45 +779,60 @@ async function quickMode(
 				process.stderr.write('quick mode needs a prompt: bedrock quick "fix the failing test"\n');
 				return 2;
 			}
-			const emit = cli.values.json ? jsonEmitter() : proseEmitter();
-			await prepareAi(runtime.ai, runtime.scripted, (text) => process.stderr.write(`${text}\n`));
-			const startedAt = new Date().toISOString();
-			const resumed =
-				cli.values.resume === true ? listProjectSessions(workspace).find((s) => s.kind === "quick") : undefined;
-			const resumedPayload = resumed ? loadGlobalSession(workspace, resumed.sessionId) : undefined;
-			const session = new QuickSession({
-				ai: runtime.ai,
-				workspace,
-				sandbox: runtime.sandbox,
-				artifacts: runtime.artifacts,
-				edits: [config.edits.default],
-				web: cli.web,
-				sessionId: (resumedPayload?.meta.sessionId as Id<"session"> | undefined) ?? runtime.sessionId,
-				initialMessages: resumedPayload?.messages,
-				onEvent: emit,
-				systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
+			let interrupted = false;
+			let active: QuickSession | undefined;
+			const stopWatching = watchInterrupt(() => {
+				interrupted = true;
+				active?.abort();
 			});
-			await session.send(prompt);
-			const model = runtime.ai.resolve("worker").model;
-			saveGlobalSession({
-				meta: {
-					sessionId: session.sessionId,
-					kind: "quick",
+			try {
+				const emit = cli.values.json ? jsonEmitter() : proseEmitter();
+				await prepareAi(runtime.ai, runtime.scripted, (text) => process.stderr.write(`${text}\n`));
+				const startedAt = new Date().toISOString();
+				const resumed =
+					cli.values.resume === true ? listProjectSessions(workspace).find((s) => s.kind === "quick") : undefined;
+				const resumedPayload = resumed ? loadGlobalSession(workspace, resumed.sessionId) : undefined;
+				const session = new QuickSession({
+					ai: runtime.ai,
 					workspace,
-					title: resumedPayload?.meta.title ?? prompt,
-					createdAt: resumedPayload?.meta.createdAt ?? startedAt,
-					updatedAt: new Date().toISOString(),
-					model: `${model.provider}/${model.id}`,
-					turns: (resumedPayload?.meta.turns ?? 0) + 1,
-					costUsd: runtime.ai.cost.usd,
-					status: "finished",
-					parentSessionId: resumedPayload?.meta.parentSessionId,
-				},
-				messages: session.exportMessages() as unknown as Record<string, unknown>[],
-				transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
-			});
-			process.stdout.write("\n");
-			return 0;
+					sandbox: runtime.sandbox,
+					artifacts: runtime.artifacts,
+					edits: [config.edits.default],
+					web: cli.web,
+					sessionId: (resumedPayload?.meta.sessionId as Id<"session"> | undefined) ?? runtime.sessionId,
+					initialMessages: resumedPayload?.messages,
+					onEvent: emit,
+					systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
+				});
+				active = session;
+				if (interrupted) return 130;
+				await session.send(prompt);
+				const model = runtime.ai.resolve("worker").model;
+				saveGlobalSession({
+					meta: {
+						sessionId: session.sessionId,
+						kind: "quick",
+						workspace,
+						title: resumedPayload?.meta.title ?? prompt,
+						createdAt: resumedPayload?.meta.createdAt ?? startedAt,
+						updatedAt: new Date().toISOString(),
+						model: `${model.provider}/${model.id}`,
+						turns: (resumedPayload?.meta.turns ?? 0) + 1,
+						costUsd: runtime.ai.cost.usd,
+						status: interrupted ? "cancelled" : "finished",
+						parentSessionId: resumedPayload?.meta.parentSessionId,
+					},
+					messages: session.exportMessages() as unknown as Record<string, unknown>[],
+					transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
+				});
+				process.stdout.write("\n");
+				return interrupted ? 130 : 0;
+			} catch (error) {
+				if (interrupted) return 130;
+				throw error;
+			} finally {
+				stopWatching();
+			}
 		}
 		let finished: () => void = () => {};
 		const done = new Promise<void>((resolve) => {
@@ -784,6 +840,8 @@ async function quickMode(
 		});
 		let session: QuickSession | undefined;
 		let lastGuidance = "";
+		let sending = false;
+		let accessChanged = false;
 		let turnGeneration = 0;
 		let activeSessionId: string = initialResumeId ?? runtime.sessionId;
 		let activeTitle = "";
@@ -824,6 +882,7 @@ async function quickMode(
 			onSideChat: (question) => sideChat.ask(question),
 			onInterrupt: () => {
 				account.cancel();
+				sideChat.cancel();
 				turnGeneration += 1;
 				session?.abort();
 			},
@@ -836,7 +895,17 @@ async function quickMode(
 				finished();
 			},
 			onCommand: (command, args) =>
-				networkCommand(app, config, command, args, runtime.sandbox) ||
+				accessCommand(app, config, workspace, command, args, {
+					sandbox: runtime.sandbox,
+					restart() {
+						runtime.sandbox = new Sandbox({
+							...runtime.sandbox.config,
+							preset: config.permissions,
+							network: config.network,
+						});
+						accessChanged = true;
+					},
+				}) ||
 				btwCommand(app, command, args, async () => {
 					await prepareAi(runtime.ai, runtime.scripted);
 					return runtime.ai;
@@ -844,7 +913,18 @@ async function quickMode(
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				sessions.command(command, args) ||
-				missionCommand(app, command, args, { workspace }),
+				missionCommand(app, command, args, {
+					workspace,
+					start:
+						command === "cheering-goal"
+							? (goal) => {
+									persistQuick("finished");
+									sideChat.cancel();
+									handoff = { goal, skills: skills.selected() };
+									finished();
+								}
+							: undefined,
+				}),
 		});
 		const account = tuiAccount(app, providerModels(), workerSelection(cli, config, workspace));
 		const sideChat = createSideChat(app, async () => {
@@ -872,7 +952,14 @@ async function quickMode(
 					app.apply(event);
 				},
 				ask: (question, options) => app.ask(question, options),
-				requestNetwork: (command) => askNetwork(app, command),
+				requestNetwork: async (command) => {
+					const granted = await askNetwork(app, command);
+					if (granted) {
+						config.network = "all";
+						displayAccess(app, config);
+					}
+					return granted;
+				},
 				onPermission: (request, decision) => app.permit(permissionLabel(request), decision.reason),
 			});
 		const sessions = tuiSessions({
@@ -921,10 +1008,12 @@ async function quickMode(
 			},
 		});
 		const send = async (text: string) => {
-			if (app.view.busy) {
+			// The editor marks the view busy before dispatching the first prompt.
+			if (sending) {
 				if (session?.busy) await session.send(text);
 				return;
 			}
+			sending = true;
 			app.setBusy(true, "thinking…");
 			const generation = ++turnGeneration;
 			try {
@@ -943,8 +1032,8 @@ async function quickMode(
 					createdAt = new Date().toISOString();
 					turns = 0;
 					session = undefined;
-				} else if (session && guidance !== lastGuidance) {
-					app.note("Applying updated skill selection to conversation.");
+				} else if (session && (accessChanged || guidance !== lastGuidance)) {
+					if (guidance !== lastGuidance) app.note("Applying updated skill selection to conversation.");
 					carryMessages = session.exportMessages() as unknown as Array<Record<string, unknown> & { role: string }>;
 					session = undefined;
 				} else if (!session && turns > 0) {
@@ -952,31 +1041,37 @@ async function quickMode(
 					carryMessages = stored?.messages;
 				}
 				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages);
+				accessChanged = false;
 				lastGuidance = guidance;
 				if (!activeTitle) activeTitle = text;
 				await session.send(text);
 				turns += 1;
-				persistQuick("active");
+				persistQuick(generation === turnGeneration ? "active" : "cancelled");
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {
+				sending = false;
 				app.setCost(runtime.ai.cost.usd);
-				app.setBusy(false, "ready · /help");
+				app.setBusy(false, generation === turnGeneration ? "ready · /help" : "interrupted · type another prompt");
 			}
 		};
 		app.view.goal = "quick";
 		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId, parentSessionId: activeParentId });
-		app.start();
 		announceAccess(app, cli, config);
+		app.start();
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);
 		if (prompt.length > 0) app.editor.onSubmit?.(prompt);
 		else if (initialResumeId || cli.values.resume === true) void sessions.pickAndResume(initialResumeId);
 		await done;
 		app.stop();
-		return 0;
 	} finally {
 		runtime.close();
 	}
+	if (handoff) {
+		const next = { ...cli, positionals: [], values: { ...cli.values, skill: handoff.skills, resume: false } };
+		return missionMode(next, config, workspace, handoff.goal, true);
+	}
+	return 0;
 }
 
 /** Tells the human what the agent may touch, once, at startup. */
@@ -987,48 +1082,13 @@ function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void 
 	app.view.web = cli.web
 		? `search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
 		: "off";
-	const skip = cli.values["dangerously-skip-permissions"] === true;
-	app.view.access = skip
-		? "allow-all"
-		: config.permissions === "yolo"
-			? "NO SANDBOX"
-			: `sandboxed · net ${config.network === "all" ? "on" : "ask"}`;
-	// Show startup warnings inside the welcome screen so the screen stays cohesive until the user submits.
-	if (skip) {
-		app.setAllowAll(true);
-		app.view.accessWarning =
-			"warning: skipping all permissions — no sandbox, no prompts; the agent can run anything as you";
-	} else if (config.permissions === "yolo")
-		app.view.accessWarning = "warning: no sandbox — commands run as you with full filesystem and network access";
-	app.tui.requestRender();
+	app.setAllowAll(config.permissions === "yolo");
+	displayAccess(app, config);
 }
 
 /** Asks once whether a command that hit the sandboxed network may use it. */
-function askNetwork(app: MissionApp, command: string): Promise<boolean> {
-	return app.permit("network access", `a command needs the internet: ${command.slice(0, 100)}`);
-}
-
-/** `/network [on|off]`: shows or changes shell network access for later commands and missions. */
-function networkCommand(
-	app: MissionApp,
-	config: BedrockConfig,
-	command: string,
-	args: string,
-	sandbox?: { setNetwork(network: "none" | "all"): void },
-): boolean {
-	if (command !== "network") return false;
-	const wanted = args.trim().toLowerCase();
-	if (wanted === "on" || wanted === "all") config.network = "all";
-	else if (wanted === "off" || wanted === "none") config.network = "none";
-	else if (wanted) {
-		app.note("Usage: /network [on|off]");
-		return true;
-	}
-	if (wanted) sandbox?.setNetwork(config.network);
-	app.note(
-		`shell network: ${config.network === "all" ? "on" : "off (Bedrock asks when a command needs it)"}${wanted ? " · applies to the next command and mission" : ""}`,
-	);
-	return true;
+function askNetwork(app: MissionApp, command: string, signal?: AbortSignal): Promise<boolean> {
+	return app.permit("network access", `a command needs the internet: ${command.slice(0, 100)}`, signal);
 }
 
 function quickPrompt(guidance: string): string {
@@ -1063,10 +1123,15 @@ async function gateMode(cli: Cli, config: BedrockConfig, workspace: string): Pro
 
 async function modelsMode(cli: Cli): Promise<number> {
 	const catalog = providerModels();
-	await refreshModelCatalog(catalog, { note: (text) => process.stderr.write(`${text}\n`) });
 	const query = cli.positionals.join(" ").toLowerCase();
+	const provider = query.split("/")[0];
+	const local = isLocalProvider(provider) ? provider : undefined;
+	await refreshModelCatalog(catalog, {
+		providers: local ? [local] : undefined,
+		note: (text) => process.stderr.write(`${text}\n`),
+	});
 	const models = catalog
-		.getModels()
+		.getModels(local)
 		.filter((model) => query.length === 0 || `${model.provider}/${model.id}`.toLowerCase().includes(query))
 		.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 	if (models.length === 0) {
@@ -1074,7 +1139,11 @@ async function modelsMode(cli: Cli): Promise<number> {
 		return 1;
 	}
 	for (const model of models) {
-		const cost = hasUnknownPricing(model) ? "pricing unknown" : `$${model.cost.input}/$${model.cost.output} per Mtok`;
+		const cost = isLocalProvider(model.provider)
+			? "local"
+			: hasUnknownPricing(model)
+				? "pricing unknown"
+				: `$${model.cost.input}/$${model.cost.output} per Mtok`;
 		process.stdout.write(
 			`${model.provider}/${model.id}  ${model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k ctx` : ""} ${cost}\n`,
 		);
@@ -1174,9 +1243,8 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const models = probe.ai.models;
 	const scripted = probe.scripted;
 	probe.close();
-	if (!scripted) await refreshModelCatalog(models, { note: (text) => process.stderr.write(`${text}\n`) });
-	const available = scripted ? undefined : await configuredProviders(models);
-	if (available?.length === 0) throw new Error('no configured provider; run "bedrock login"');
+	const available = scripted ? undefined : await prepareCatalog(probe.ai, (text) => process.stderr.write(`${text}\n`));
+	if (!scripted) probe.ai.resolve("worker");
 	const run = await runSuite({
 		suite,
 		config,

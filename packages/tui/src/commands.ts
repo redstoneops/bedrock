@@ -1,50 +1,84 @@
-// Slash command discovery shared by help and editor completion.
+// One command catalog for inline completion, Ctrl+P and topic-specific help.
+interface Command {
+	name: string;
+	description: string;
+	argumentHint?: string;
+	missionOnly?: boolean;
+}
 
-export const SLASH_COMMANDS = [
-	{ name: "help", description: "Browse commands and shortcuts" },
-	{ name: "goal", description: "Start a verified mission", argumentHint: "<goal>" },
-	{ name: "btw", description: "Ask about the current work without interrupting it", argumentHint: "<question>" },
-	{
-		name: "sidechat",
-		description: "Open a parallel split chat about the active task",
-		argumentHint: "[question|close|clear]",
-	},
-	{ name: "plan", description: "Inspect the current strategy, or preview a goal", argumentHint: "[goal]" },
-	{ name: "tasks", description: "Inspect the agent's live task checklist" },
-	{ name: "status", description: "Show the current session status" },
-	{ name: "resume", description: "Resume a saved session for this project directory", argumentHint: "[session-id]" },
-	{
-		name: "fork",
-		description: "Fork the current or a saved session into a new branch",
-		argumentHint: "[title|session-id]",
-	},
-	{ name: "cost", description: "Show estimated spend and budget" },
-	{ name: "agents", description: "Toggle the agent hub (Ctrl+K)" },
-	{ name: "ledger", description: "Toggle the ledger pane (Ctrl+L)" },
-	{ name: "sidebar", description: "Toggle detailed plan/gate drawer (Ctrl+B)" },
-	{ name: "relentless", description: "Toggle autonomous never-give-up mode" },
-	{ name: "gate", description: "Show gate check status" },
-	{ name: "proof", description: "Show the latest proof path" },
-	{ name: "login", description: "Sign in to a provider", argumentHint: "[provider] [oauth|api-key]" },
-	{ name: "logout", description: "Remove stored credentials", argumentHint: "[provider]" },
-	{ name: "providers", description: "Browse provider authentication", argumentHint: "[query]" },
-	{
-		name: "model",
-		description: "Choose the global model for all roles (saved across sessions)",
-		argumentHint: "[provider/model|auto]",
-	},
-	{ name: "network", description: "Show or toggle shell network access", argumentHint: "[on|off]" },
-	{ name: "skills", description: "Browse or install user skills", argumentHint: "[add <path>]" },
-	{ name: "skill", description: "Select an installed skill for this session", argumentHint: "[name|off]" },
-	{ name: "clear", description: "Clear the visible transcript" },
-	{ name: "quit", description: "Leave Mission Control" },
-];
+const groups: Record<string, Command[]> = {
+	ACCOUNT: [
+		{ name: "login", description: "Sign in to a provider", argumentHint: "[provider] [oauth|api-key]" },
+		{ name: "model", description: "Select a model for all roles", argumentHint: "[provider|provider/model|auto]" },
+		{ name: "providers", description: "Connect a cloud or local provider", argumentHint: "[query]" },
+		{ name: "logout", description: "Remove a saved login", argumentHint: "[provider]" },
+	],
+	WORK: [
+		{ name: "cheering-goal", description: "Start a mission with advisor updates", argumentHint: "<goal>" },
+		{ name: "goal", description: "Start a verified mission", argumentHint: "<goal>", missionOnly: true },
+		{ name: "plan", description: "Inspect the plan or preview a task offline", argumentHint: "[goal]" },
+		{ name: "tasks", description: "Show the live checklist" },
+		{ name: "btw", description: "Ask a question without steering", argumentHint: "<question>" },
+		{ name: "sidechat", description: "Open a parallel chat", argumentHint: "[question|close|clear]" },
+		{ name: "relentless", description: "Toggle autonomous mode", missionOnly: true },
+	],
+	VERIFICATION: [
+		{ name: "checks", description: "Inspect check status and duration", missionOnly: true },
+		{ name: "gate", description: "Show check results", missionOnly: true },
+		{ name: "proof", description: "Show the latest proof path", missionOnly: true },
+		{ name: "agents", description: "Toggle the agent hub (Ctrl+K)", missionOnly: true },
+		{ name: "ledger", description: "Toggle evidence (Ctrl+L)", missionOnly: true },
+		{ name: "sidebar", description: "Toggle plan and gate details (Ctrl+B)", missionOnly: true },
+	],
+	SESSION: [
+		{ name: "resume", description: "Reopen a project session", argumentHint: "[session-id]" },
+		{ name: "fork", description: "Branch from a session", argumentHint: "[title|session-id]" },
+		{ name: "shortcuts", description: "Show keyboard shortcuts" },
+		{ name: "status", description: "Inspect this session" },
+		{ name: "cost", description: "Show spend and budget" },
+		{ name: "sandbox", description: "Protect this project or check access", argumentHint: "[on|off|status]" },
+		{ name: "network", description: "Manage shell network access", argumentHint: "[on|off]" },
+		{ name: "skills", description: "List or install skills", argumentHint: "[add <path>]" },
+		{ name: "skill", description: "Choose a session skill", argumentHint: "[name|off]" },
+		{ name: "clear", description: "Clear the visible transcript" },
+		{ name: "quit", description: "Leave Bedrock" },
+	],
+};
 
-export const SLASH_HELP = [
-	...SLASH_COMMANDS.map(
-		({ name, description, argumentHint }) => `/${name}${argumentHint ? ` ${argumentHint}` : ""} — ${description}`,
-	),
-	"Ctrl+P opens the command picker. Tab completes a slash command.",
-	"Esc cancels a question or interrupts a run.",
-	"Typing during a run steers the workers. Ctrl+C twice exits a running session.",
-];
+const help: Command = { name: "help", description: "Find a command or shortcut", argumentHint: "[topic]" };
+const SLASH_COMMANDS = [help, ...Object.values(groups).flat()];
+
+export function commandsFor(layout: "mission" | "chat"): Command[] {
+	return SLASH_COMMANDS.filter((command) => !command.missionOnly || layout === "mission");
+}
+
+export function shortcuts(layout: "mission" | "chat"): string[] {
+	return [
+		"Ctrl+P  Search commands     Tab  Complete     Esc  Close",
+		"Ctrl+O  Focus side chat    PgUp / PgDn  Scroll",
+		"↑ / ↓   Recall prompts     Ctrl+U  Clear search in a picker",
+		"Esc     Interrupt when working or back out of a menu",
+		"Ctrl+C  Press twice within 1.5s to interrupt, or quit when idle",
+		...(layout === "mission" ? ["Ctrl+K  Agents   Ctrl+L  Evidence   Ctrl+B  Strategy and gate"] : []),
+	];
+}
+
+export function commandHelp(layout: "mission" | "chat", query: string): string[] {
+	const terms = query.trim().toLowerCase().replace(/^\//, "").split(/\s+/);
+	const lines: string[] = [];
+	for (const [group, commands] of Object.entries({ ...groups, SHORTCUTS: [help] })) {
+		const rows = commands
+			.filter((command) => !command.missionOnly || layout === "mission")
+			.map(
+				({ name, description, argumentHint }) =>
+					`/${name}${argumentHint ? ` ${argumentHint}` : ""}  ·  ${description}`,
+			)
+			.filter((line) => terms.every((term) => `${group} ${line}`.toLowerCase().includes(term)));
+		if (rows.length) lines.push(group, ...rows, "");
+	}
+	if (!lines.length) return ["No commands match. Try /help or use Ctrl+P to search."];
+	if (!query || query === "shortcuts") lines.push(...shortcuts(layout));
+	return lines;
+}
+
+export const SLASH_HELP = commandHelp("mission", "");

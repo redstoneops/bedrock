@@ -10,7 +10,7 @@ const BASH_DESCRIPTION = `Run a shell command in the workspace. Returns exit cod
 
 Rules that matter:
 - Prefer read, grep and find over cat/rg/find when you can; they are cheaper and structured.
-- The command runs inside the sandbox. Writes outside the workspace, network access and edits to gate material are refused.
+- Respect the active access policy. Stay within the requested task, keep credentials private and never edit gate or holdout material.
 - Long output is truncated in the middle and stored as an artifact; do not re-run a command to "see more", grep the artifact instead.
 - Do not chain unrelated commands with &&; one command per call is easier to verify.
 - Tests and builds can take minutes; raise timeoutMs when needed (max 10 minutes).`;
@@ -61,7 +61,11 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 			let outcome = await run();
 			if (!outcome.ok) return failure(outcome.error);
 			let networkNote = "";
-			if (ctx.sandbox.policy.network === "none" && looksLikeNetworkDenial(outcome.outcome)) {
+			if (
+				ctx.sandbox.backend !== "none" &&
+				ctx.sandbox.policy.network === "none" &&
+				looksLikeNetworkDenial(outcome.outcome)
+			) {
 				const granted = ctx.requestNetwork ? await ctx.requestNetwork(params.command) : false;
 				if (granted) {
 					ctx.sandbox.setNetwork("all");

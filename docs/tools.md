@@ -46,6 +46,15 @@ result budget is full. The built-in fallback uses JavaScript regular expressions
 skips hidden paths when walking directories and reports skipped files over 10 MiB.
 It does not implement Git ignore rules or all ripgrep patterns.
 
+## Reading command results
+
+The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.
+If a test fails in `node --test | tail -20`, the tool returns a failure. Run checks directly
+for the clearest output and to enable [automatic retest feedback](loop.md#following-a-failed-check).
+Explicit alternatives such as `/bin/sh` keep their native options.
+A command cancelled before launch returns 130 and the audit records it as unexecuted.
+A process terminated by a signal reports the signal and a nonzero result.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

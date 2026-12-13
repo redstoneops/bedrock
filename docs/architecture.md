@@ -3,13 +3,16 @@
 Bedrock is a monorepo of small packages around one shared contract. This page is the map; each
 subsystem has its own page linked at the bottom.
 
+The [Node SDK](sdk.md) is a second entry point alongside the CLI. It calls the same mission loop
+or verifies an external agent's workspace without starting the TUI.
+
 ## Shape
 
 ```
                       ┌─────────────────────────────────────────┐
                       │                @bedrock/cli              │
-                      │  interactive · run · quick · -p/--json   │
-                      │  rpc · lab                               │
+                      │  interactive · run · quick · --json      │
+                      │  proof · lab                             │
                       └───────────┬───────────────┬─────────────┘
                                   │               │
                         ┌─────────▼───────┐ ┌─────▼──────┐
@@ -55,7 +58,7 @@ Bedrock separates **producing** from **judging**:
 
 1. **Workers** (`core/worker.ts`) change the world: they read, edit, run commands, and write claims
    to the ledger. They cannot mark anything done.
-2. **The harness** decides the final state (`verify/final-state.ts`) from gate results bound to a
+2. **The harness** decides the final state (`verify/src/selection.ts`) from gate results bound to a
    tree hash. A model's sentence "done" is just another event.
 
 Between them sits the **Gate** (`gate/`), compiled before solving. It contains visible checks,
@@ -64,7 +67,7 @@ verifier runs the rest.
 
 ## State
 
-Three stores, one owner (the daemon process for a mission):
+The process running the mission maintains three stores.
 
 | Store | Form | Purpose |
 | --- | --- | --- |
@@ -80,15 +83,15 @@ writes a summary plus pointers; raw history stays queryable.
 
 The budget controller (`core/budget-policy.ts`) is a pure function over `BudgetSignals` returning one
 of: `continue`, `refine` (distill failures, restart), `branch` (new strategy), `widen` (more workers),
-`escalate` (stronger model/effort), `prune`, `ask_human`, `stop`. It is pluggable precisely so
-`bedrock lab evolve` can propose better policies and prove them on held-out tasks.
+`escalate` (stronger model/effort), `prune`, `ask_human`, `stop`. The [lab](lab.md) can compare policies on held-out tasks.
 
-## Durable by default
+## Recovery
 
-Every mission runs in a recoverable process owned by `bedrockd`. The TUI and CLI attach and detach
-freely. After a crash, the daemon replays the event log, reloads the ledger, restores the last
-verified checkpoint, and continues. Hard limits (turns, tokens, cost, wall clock) are enforced by the
-harness, not requested from the model.
+The CLI or the embedding SDK process runs the mission. The daemon package provides a session
+registry and log recovery. It does not keep a CLI worker running after the CLI exits.
+When the last unsuccessful round has a compatible checkpoint, `--resume` restores the archive,
+attempt counters, milestones and refinement brief. It cannot replay an unfinished tool call.
+See [the mission loop](loop.md) and [session storage](context.md).
 
 ## Subsystem docs
 

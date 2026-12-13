@@ -29,6 +29,11 @@ terms. Try `/help provider` for a shorter list, or `/shortcuts` for keyboard con
   From Quick, this saves the chat and opens a new mission with the active skills and model.
   The mission receives the goal separately from the chat transcript.
 
+The [coaching loop](loop.md#coaching-a-retry) uses an additional advisor request per attempt.
+Use `/proof` to review the notes. This scripted example shows a working fix with no holdout coverage.
+
+![A mission after one verified fix and a Portuguese advisor note](assets/cheering-goal.png)
+
 ## Layout
 
 Mission Control keeps one unified full-width layout from the welcome screen through active execution and

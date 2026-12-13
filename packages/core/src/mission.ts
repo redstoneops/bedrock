@@ -79,6 +79,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { advise } from "./advisor.ts";
 import { CandidateArchive } from "./archive.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
+import { cheer } from "./cheering.ts";
 import type { MissionController } from "./controller.ts";
 import { type BedrockExtension, extensionHooks } from "./extensions.ts";
 import { draftAcceptanceChecks, filterVacuousDraftedChecks, withDraftedChecks } from "./gate-draft.ts";
@@ -99,6 +100,8 @@ export type MissionLedger = LedgerSink & {
 };
 
 export interface MissionOptions {
+	/** Request evidence-based feedback from the advisor after each attempt. */
+	cheeringGoal?: boolean;
 	extensions?: BedrockExtension[];
 	delivery?: "commit" | "pr" | "auto-merge";
 	mission: Mission;
@@ -452,6 +455,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const results: GateResult[] = [];
 	const candidates: CandidateView[] = [];
 	const briefs: RefineBrief[] = [];
+	const coaching: string[] = [];
 	const summaries: string[] = [];
 	const unverifiedByWorker = new Map<string, string[]>();
 	const allWorktrees: Array<{ worktree: Worktree; candidate?: CandidateView }> = [];
@@ -655,6 +659,9 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					ledger,
 					briefExtra: [
 						refine ? refineBriefText(refine) : "",
+						coaching.length
+							? `## Advisor suggestion from the previous round (not evidence)\n${coaching.at(-1)}`
+							: "",
 						projectSkillsSection,
 						contextFiles ? `## Repository instructions\n${contextFiles}` : "",
 						options.workerGuidance ?? "",
@@ -853,6 +860,19 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				result: stack.result,
 				at: now(),
 			});
+			if (options.cheeringGoal && !controller?.cancelled) {
+				const text = await cheer(ai, stack.result, passed, controller?.signal);
+				if (!controller?.cancelled) {
+					coaching.push(text);
+					const at = now();
+					emit({
+						type: "advisor_note",
+						missionId: mission.id,
+						note: { id: createId("entry"), workerId: worker.workerId, tag: "aside", text, createdAt: at },
+						at,
+					});
+				}
+			}
 			for (const suspicion of stack.result.integrity.suspicious)
 				emit({ type: "suspicion", missionId: mission.id, workerId: worker.workerId, suspicion, at: now() });
 			emit({
@@ -1182,6 +1202,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			undefined,
 		);
 	const proof: ProofOfWork = {
+		...(coaching.length ? { coaching } : {}),
 		missionId: mission.id,
 		finalState,
 		summary: appliedRisk ?? explainFinalState(finalState, winner ? [winner.gate] : results),

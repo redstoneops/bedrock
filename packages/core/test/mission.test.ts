@@ -297,6 +297,59 @@ describe("completion guarantees", () => {
 	const finish = (summary: string) =>
 		fauxAssistantMessage([fauxToolCall("finish", { summary, checks: [], unverified: [] })]);
 
+	it("coaches from measured results, sends the next worker feedback and records the final note", async () => {
+		const prompts: string[] = [];
+		const notes: string[] = [];
+		const advice = (strength: string) =>
+			fauxAssistantMessage(JSON.stringify({ strength, improvement: "Confira o caso limite." }));
+		const { ai } = aiWith([
+			finish("untrusted success claim"),
+			(ctx) => {
+				prompts.push(JSON.stringify(ctx));
+				return advice("Você isolou a falha.");
+			},
+			(ctx) => {
+				prompts.push(JSON.stringify(ctx));
+				return writeFix;
+			},
+			finish("fixed"),
+			advice("Você corrigiu a regressão."),
+		]);
+		const result = await run(brokenRepo(), ai, {
+			cheeringGoal: true,
+			minEffortTurns: 0,
+			maxAttempts: 2,
+			maxParallel: 1,
+			guardFinish: false,
+			stateDir: worktreeRoot(),
+			extensions: [
+				{ name: "quality", checks: [{ name: "secret-name", command: "test -f answer.js", visibility: "holdout" }] },
+			],
+			onEvent(event) {
+				if (event.type === "advisor_note") notes.push(event.note.text);
+			},
+		});
+		expect(prompts[0]).toContain("visiblePassed");
+		expect(prompts[0]).not.toMatch(/untrusted success claim|secret-name|test -f answer/);
+		expect(prompts[1]).toContain("Você isolou a falha.");
+		expect(result.finalState).toBe("passed");
+		expect(result.results.map((r) => r.passed)).toEqual([false, true]);
+		expect(notes).toEqual([
+			"Você isolou a falha. Confira o caso limite. Vai lá, você consegue!",
+			"Você corrigiu a regressão. Confira o caso limite. Vai lá, você consegue!",
+		]);
+		expect(result.proof.coaching).toEqual(notes);
+		expect(readFileSync(result.proofPath!, "utf8")).toContain(notes[1]);
+	});
+
+	it("falls back to local feedback without approving a failed candidate on malformed advice", async () => {
+		const { ai } = aiWith([finish("done"), fauxAssistantMessage('{"passed":true}')]);
+		const result = await run(brokenRepo(), ai, { cheeringGoal: true, guardFinish: false, minEffortTurns: 0 });
+		expect(result.finalState).not.toBe("passed");
+		expect(result.proof.coaching?.[0]).toContain("Vai lá, você consegue!");
+		expect(result.proof.coaching?.[0]).not.toContain("true");
+	});
+
 	it("rejects a premature finish with the failing output and keeps the worker going", async () => {
 		const root = brokenRepo();
 		const seen: string[] = [];
@@ -311,6 +364,7 @@ describe("completion guarantees", () => {
 		]);
 		const result = await run(root, ai);
 		expect(seen[0]).toContain("finish rejected");
+		expect(result.proof.coaching).toBeUndefined();
 		expect(result.finalState).toBe("passed");
 	});
 

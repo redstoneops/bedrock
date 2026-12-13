@@ -39,6 +39,7 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 		for (const finding of proof.gate.integrity.suspicious)
 			lines.push(`- INTEGRITY ${finding.severity}: ${finding.detail}`);
 	}
+	if (proof.coaching?.length) lines.push("", "## Advisor feedback", ...proof.coaching.map((note) => `- ${note}`));
 	if (proof.unverified.length > 0) lines.push("", "## Not verified", ...proof.unverified.map((item) => `- ${item}`));
 	if (proof.risks.length > 0) lines.push("", "## Risks", ...proof.risks.map((item) => `- ${item}`));
 	if (proof.checkpoints.length > 0)

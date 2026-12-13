@@ -56,6 +56,8 @@ export interface Mission {
 
 /** Everything a reviewer needs to trust or reject the result. */
 export interface ProofOfWork {
+	/** Optional advisor commentary. Never used as verification evidence. */
+	coaching?: string[];
 	missionId: Id<"mission">;
 	finalState: FinalState;
 	summary: string;

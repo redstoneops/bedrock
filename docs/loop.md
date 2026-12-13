@@ -55,6 +55,19 @@ mission_start
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
+## Coaching a retry
+
+Use `/cheering-goal <task>` to request one extra advisor response per verified attempt, including
+a winning attempt. The advisor receives visible check names and counts, statuses, the integrity
+flag and the candidate verdict. The prompt omits worker claims, command output and holdout details.
+It asks for a strength and a concrete improvement in Brazilian Portuguese. Bedrock adds
+“Vai lá, você consegue!” and sends the latest note to the next round. Malformed or unavailable
+responses fall back to a local message based on check counts. The model request has a 15-second
+timeout and uses the configured advisor role. Its usage counts toward mission cost.
+
+The TUI and the proof preserve this feedback separately from evidence. A suggestion cannot
+approve a candidate, raise the budget or restart a completed mission.
+
 ## Milestones, evolutionary archive and long horizons
 
 With model planning on, `core/milestones.ts` splits the goal into 2–8 ordered milestones, each with an

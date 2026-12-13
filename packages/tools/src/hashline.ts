@@ -130,6 +130,20 @@ const PUT_RE = /^PUT\s+(?:(\d+)(?:\.([=*<>])(\d*))?|\.([<>]))$/;
 const CUT_RE = /^CUT\s+(\d+)(?:\*=(\d+)\*)?$/;
 const INS_RE = /^INS\.(PRE|POST)\s+(\d+)$/;
 
+function invalidOperation(path: string, row: number, command: string): ParseResult {
+	const values = command.match(/\d+/g) ?? [];
+	const [first, last] = values;
+	let hint = "Replace with PUT N.=M or delete with CUT N*=M*. Use positive, inclusive line numbers.";
+	if (Number(first) === 0) {
+		hint = "Line numbers start at 1. Use PUT .< to prepend or PUT .> to append.";
+	} else if (values.length === 2 && Number(first) <= Number(last)) {
+		hint = command.startsWith("CUT")
+			? `To delete those rows use CUT ${first}*=${last}*`
+			: `To replace those rows use PUT ${first}.=${last}`;
+	}
+	return { ok: false, error: `${path}, patch row ${row}: invalid operation "${command.slice(0, 60)}". ${hint}` };
+}
+
 // Inside an operation, bracketed lines are usually array syntax. Keep legacy
 // bare path sections when a file-like header is followed by a new operation.
 export function patchHeader(lines: string[], index: number, inSection: boolean): SectionSpec | null {
@@ -183,6 +197,9 @@ export function parsePatch(patch: string): ParseResult {
 		if (put) {
 			flush();
 			const [, startText, mark, endText, edge] = put;
+			if (!edge && (Number(startText) === 0 || ((mark === "=" || mark === "*") && !endText))) {
+				return invalidOperation(section.path, index + 1, trimmed);
+			}
 			if (edge) {
 				op = { kind: "insert", start: 0, end: 0, position: edge === "<" ? "before" : "after", lines: [] };
 			} else if (mark === "*") {
@@ -225,6 +242,7 @@ export function parsePatch(patch: string): ParseResult {
 		}
 		const ins = INS_RE.exec(trimmed);
 		if (ins) {
+			if (Number(ins[2]) === 0) return invalidOperation(section.path, index + 1, trimmed);
 			flush();
 			op = {
 				kind: "insert",
@@ -235,10 +253,21 @@ export function parsePatch(patch: string): ParseResult {
 			};
 			continue;
 		}
+		// A broken numeric directive inside a body must not become source code.
+		if (/^(?:PUT|CUT|INS\.(?:PRE|POST))\s+[+.-]?\d/.test(trimmed)) {
+			return invalidOperation(section.path, index + 1, trimmed);
+		}
 		if (!op) {
 			return {
 				ok: false,
 				error: `expected an operation (PUT, CUT, INS.PRE, INS.POST) before "${raw.slice(0, 60)}"`,
+			};
+		}
+		if (op.kind === "delete") {
+			const target = op.start === op.end ? String(op.start) : `${op.start}.=${op.end}`;
+			return {
+				ok: false,
+				error: `${section.path}, patch row ${index + 1}: CUT cannot have a body. Use PUT ${target} to replace text.`,
 			};
 		}
 		op.lines.push(raw);

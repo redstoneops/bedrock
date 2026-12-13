@@ -50,8 +50,9 @@ For large files, `outline` scans the full text up to the same 10 MiB input limit
 Both tools return the same tag. Filter declarations by a case-insensitive `query`, then
 pass the suggested `offset` to continue. The offset is a zero-based source line, so
 `read` can open the same location. A page contains up to 200 declarations by default
-and stays within 300 lines and 24 KB. Detection uses single-line patterns and can miss
-multiline declarations. Confirm the surrounding code with `read` before changing it.
+and stays within 300 lines and 24 KB. Detection uses simple line patterns. For method signatures it follows
+up to ten lines of parameters, including typed callbacks. It can miss long signatures,
+comments or complex literals. Confirm the surrounding code with `read` before changing it.
 
 ## Editing with `code`
 

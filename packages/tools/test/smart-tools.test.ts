@@ -14,6 +14,7 @@ import {
 	createSaveSkillTool,
 	describeToolCall,
 	extractErrorDigest,
+	extractSymbols,
 	type ToolContext,
 } from "../src/index.ts";
 
@@ -61,6 +62,53 @@ describe("compute tool", () => {
 });
 
 describe("outline tool", () => {
+	it("finds modified methods, constructors and typed arrows without counting control flow or type imports", () => {
+		const code = [
+			"import {",
+			"  type Page,",
+			"} from 'app';",
+			"export class Service {",
+			"  constructor(options: Options = {}) {}",
+			"  static get id(): string { return 'svc'; }",
+			"  private async run<T>(value: T): Promise<T> {",
+			"    for (const item of values) {",
+			"      if (item.ready) {",
+			"        while (active) {",
+			"          switch (item.state) {",
+			"          }",
+			"        }",
+			"      }",
+			"    }",
+			"    return value;",
+			"  }",
+			"  async *#stream() { yield 1; }",
+			"  fetch(",
+			"    onRead: (path: string) => void,",
+			"  ): boolean { return true; }",
+			"}",
+			"let close: () => void = () => {};",
+			"const call = service.fetch(",
+			"  path,",
+			");",
+		].join("\n");
+		expect(extractSymbols(code).map((symbol) => symbol.line)).toEqual([4, 5, 6, 7, 18, 19, 23]);
+	});
+
+	it("still identifies type aliases, Rust, Go, Markdown and Lean declarations", () => {
+		const source = [
+			"type State = 'live' | 'done';",
+			"pub type Word = u16;",
+			"type Count int64",
+			"type Client struct {",
+			"type Item: Send;",
+			"type Keys[T any] []T",
+			"func (s *Service) Save() {}",
+			"## Status",
+			"lemma ready : True := trivial",
+		];
+		expect(extractSymbols(source.join("\n")).map((item) => item.text)).toEqual(source);
+	});
+
 	it("uses the same whole-file tag as a late read window", async () => {
 		const { ctx } = workspace({
 			"src/large.ts": `${"//".padEnd(100, "z").concat("\r\n").repeat(6500)}export function last() {}\r\n`,

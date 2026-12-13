@@ -85,7 +85,7 @@ describe("outline tool", () => {
 });
 
 describe("save_skill tool", () => {
-	it("writes validated SKILL.md into .agent/skills/<name>/SKILL.md and refuses bad names", async () => {
+	it("writes validated SKILL.md into .agents/skills/<name>/SKILL.md and refuses bad names", async () => {
 		const { dir, ctx } = workspace();
 		const saveSkill = createSaveSkillTool(ctx);
 
@@ -102,11 +102,16 @@ describe("save_skill tool", () => {
 			body: "Run `lake env lean File.lean` before finishing.",
 		});
 		expect(ok.isError).toBeUndefined();
-		const savedPath = join(dir, ".agent", "skills", "lean-tactics", "SKILL.md");
+		const savedPath = join(dir, ".agents", "skills", "lean-tactics", "SKILL.md");
 		expect(existsSync(savedPath)).toBe(true);
 		const content = readFileSync(savedPath, "utf8");
 		expect(content).toContain("name: lean-tactics");
 		expect(content).toContain("Verify Lean proofs");
+		const replacement = { name: "lean-tactics", description: "New description", body: "New steps." };
+		expect((await saveSkill.execute("3", replacement)).isError).toBe(true);
+		expect(readFileSync(savedPath, "utf8")).toBe(content);
+		expect((await saveSkill.execute("4", { ...replacement, overwrite: true })).isError).toBeUndefined();
+		expect(readFileSync(savedPath, "utf8")).toContain("New steps.");
 	});
 });
 

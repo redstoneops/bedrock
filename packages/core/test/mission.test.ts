@@ -521,9 +521,9 @@ describe("persistence and delegation", () => {
 		expect(readFileSync(join(root, "step2.txt"), "utf8")).toBe("two\n");
 	});
 
-	it("discovers .agent/skills for workers and distills a project skill on completion when enabled", async () => {
+	it("discovers .agents/skills for workers and distills a project skill on completion when enabled", async () => {
 		const root = repo({
-			".agent/skills/fast-mod/SKILL.md":
+			".agents/skills/fast-mod/SKILL.md":
 				"---\nname: fast-mod\ndescription: Modular arithmetic tips\n---\nUse BigInt.\n",
 		});
 		const seenPrompts: string[] = [];
@@ -561,8 +561,8 @@ describe("persistence and delegation", () => {
 		});
 		expect(result.finalState).toBe("passed");
 		expect(seenPrompts[0]).toContain("fast-mod");
-		expect(seenPrompts[0]).toContain(".agent/skills/fast-mod/SKILL.md");
-		expect(readFileSync(join(root, ".agent/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
+		expect(seenPrompts[0]).toContain(".agents/skills/fast-mod/SKILL.md");
+		expect(readFileSync(join(root, ".agents/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
 			"barrett-reduction",
 		);
 	});

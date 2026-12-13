@@ -141,7 +141,7 @@ export interface MissionOptions {
 	redTeam?: boolean;
 	/** Propose playbook lessons at the end. Needs `playbook`. */
 	reflect?: boolean;
-	/** Distill a reusable project skill into `.agent/skills/` at the end even if `.agent/` does not yet exist. */
+	/** Distill a reusable project skill into `.agents/skills/` at the end even if `.agents/` does not yet exist. */
 	saveSkills?: boolean;
 	playbook?: Playbook;
 	/** Give workers the persistent Python kernel as a tool (auto-enabled in `--hours`/`--relentless` when python3 exists). */
@@ -366,7 +366,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const projectSkills = discoverProjectSkills(primary);
 	const projectSkillsSection =
 		projectSkills.length > 0
-			? `## Project skills (.agent/skills/)\nRead any relevant skill before inventing a workflow; use \`save_skill\` to record new reusable workflows/tactics:\n${projectSkills.map((skill) => `- ${skill.name} (\`${skill.path}\`): ${skill.description || "project skill"}`).join("\n")}`
+			? `## Project skills (.agents/skills/)\nRead any relevant skill before inventing a workflow; use \`save_skill\` to record new reusable workflows/tactics:\n${projectSkills.map((skill) => `- ${skill.name} (\`${skill.path}\`): ${skill.description || "project skill"}`).join("\n")}`
 			: "";
 	const policy =
 		options.policy ??

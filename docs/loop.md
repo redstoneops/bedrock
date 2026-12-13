@@ -19,7 +19,7 @@ mission_start
  │                   BudgetPolicy.decide → stop | ask_human | widen | escalate | refine | branch
  ├─ apply            the winner's diff onto the user's tree (3-way fallback, conflicts reported)
  ├─ cleanup          worktrees removed; the best failed candidate's branch is kept for inspection
- ├─ reflect          optional playbook lessons + project skills distilled into `.agent/skills/`
+ ├─ reflect          optional playbook lessons + project skills distilled into `.agents/skills/`
  └─ proof            proof.md + proof.json, mission_finish
 ```
 

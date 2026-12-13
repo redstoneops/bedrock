@@ -4,7 +4,7 @@
 // is attributed to the mission it came from. The reflector cannot touch the gate,
 // the verifier or the integrity rules; those are immutable to refinement.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
 import type { PlaybookDelta } from "@bedrock/memory";
@@ -66,13 +66,13 @@ export async function reflect(input: ReflectInput): Promise<PlaybookDelta[]> {
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-const REFLECT_SKILL_PROMPT = `You extract at most ONE reusable project skill from a solved hard software/math task, to save in .agent/skills/<name>/SKILL.md.
+const REFLECT_SKILL_PROMPT = `You extract at most ONE reusable project skill from a solved hard software/math task, to save in .agents/skills/<name>/SKILL.md.
 Only propose one when a non-obvious workflow, build/test command, proof tactic, or domain trap was uncovered. If trivial, return {"skill":null}.
 Answer with JSON only: {"skill":{"name":"kebab-case","description":"<=120 chars","body":"concrete Markdown instructions"}} or {"skill":null}.`;
 
 /**
- * Optionally distills a solved mission into a project-local `.agent/skills/<name>/SKILL.md`
- * when the project already maintains `.agent/` (or `force` is set). Returns the relative path if saved.
+ * Optionally distills a solved mission into a project-local `.agents/skills/<name>/SKILL.md`
+ * when the project already maintains `.agents/` (or `force` is set). Returns the relative path if saved.
  */
 export async function reflectSkill(input: {
 	ai: Ai;
@@ -84,8 +84,7 @@ export async function reflectSkill(input: {
 	force?: boolean;
 }): Promise<string | undefined> {
 	if (input.finalState !== "passed") return undefined;
-	const hasLocalRepo =
-		existsSync(join(input.workspace, ".agent", "skills")) || existsSync(join(input.workspace, ".agent"));
+	const hasLocalRepo = existsSync(join(input.workspace, ".agents"));
 	if (!hasLocalRepo && !input.force) return undefined;
 	const context = [
 		`Task: ${input.goal}`,
@@ -119,12 +118,19 @@ export async function reflectSkill(input: {
 			.slice(0, 160);
 		const body = s.body.trim();
 		if (!description || body.length < 20) return undefined;
-		const rel = join(".agent", "skills", name, "SKILL.md");
+		const rel = join(".agents", "skills", name, "SKILL.md");
 		const dest = join(input.workspace, rel);
 		const markdown = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}\n`;
 		if (Buffer.byteLength(markdown, "utf8") > 24 * 1024) return undefined;
-		mkdirSync(dirname(dest), { recursive: true });
-		writeFileSync(dest, markdown, "utf8");
+		// Do not displace a local guide or follow a linked directory when writing a new one.
+		if (existsSync(join(input.workspace, ".bedrock", "skills", name, "SKILL.md"))) return undefined;
+		const directory = dirname(dest);
+		for (const path of [dirname(dirname(directory)), dirname(directory), directory]) {
+			const stat = lstatSync(path, { throwIfNoEntry: false });
+			if (stat && !stat.isDirectory()) return undefined;
+		}
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(dest, markdown, { encoding: "utf8", flag: "wx" });
 		return rel;
 	} catch {
 		return undefined;

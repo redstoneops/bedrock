@@ -1,12 +1,5 @@
 import type { MissionApp } from "@bedrock/tui";
-import {
-	addSkill,
-	listAllSkills,
-	localSkillsDirectory,
-	resolveInstallDirectory,
-	skillContext,
-	skillsDirectory,
-} from "./user-skills.ts";
+import { addSkill, listAllSkills, resolveInstallDirectory, skillContext, skillsDirectory } from "./user-skills.ts";
 
 export function tuiSkills(app: MissionApp, workspace: string, initial: string[]) {
 	let active = initial;
@@ -18,6 +11,7 @@ export function tuiSkills(app: MissionApp, workspace: string, initial: string[])
 	};
 	return {
 		context: () => skillContext(active, undefined, workspace),
+		selected: () => [...active],
 		command(command: string, args: string): boolean {
 			if (command !== "skills" && command !== "skill") return false;
 			if (app.view.busy) {
@@ -52,8 +46,8 @@ export function tuiSkills(app: MissionApp, workspace: string, initial: string[])
 					app.note(`Installed ${skill.name} at ${skill.path}. Use /skill ${skill.name} to activate it.`);
 				} else if (!args) {
 					const installed = listAllSkills(workspace);
-					app.showPanel("SKILLS (.agent/skills + global)", [
-						`Project repo: ${localSkillsDirectory(workspace)}`,
+					app.showPanel("SKILLS (project, user, built-in)", [
+						`Project: .agents/skills, .bedrock/skills`,
 						`User store:   ${skillsDirectory()}`,
 						`Active: ${active.join(", ") || "none"}`,
 						"Install: /skills add [--local] <path> · activate: /skill <name> · disable: /skill off",
@@ -61,7 +55,7 @@ export function tuiSkills(app: MissionApp, workspace: string, initial: string[])
 						...(installed.length
 							? installed.map(
 									({ name, description, source }) =>
-										`[${source}] ${name}${description ? ` — ${description}` : ""}`,
+										`[${source}] ${name}${description ? ` · ${description}` : ""}`,
 								)
 							: ["No skills installed."]),
 					]);

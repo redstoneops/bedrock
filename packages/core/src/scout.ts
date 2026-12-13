@@ -1,8 +1,18 @@
 // @bedrock/core: the scout. A cheap, fast pass that maps the repo before anything else runs.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+} from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { Mission, ScoutReport } from "@bedrock/protocol";
 
 /** Directories that say nothing about the language mix. */
@@ -50,14 +60,15 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
 	".sql": "SQL",
 };
 
+export const PROJECT_CONTEXT_FILES = ["AGENTS.md", ".agents/CONTEXT.md", ".bedrock/CONTEXT.md"] as const;
+
 const CONTEXT_FILES = [
-	"AGENTS.md",
+	...PROJECT_CONTEXT_FILES,
 	"CLAUDE.md",
 	"README.md",
 	"CONTRIBUTING.md",
 	".cursorrules",
 	".github/copilot-instructions.md",
-	".agents",
 ];
 
 export interface ScoutOptions {
@@ -229,7 +240,7 @@ export function scout(options: ScoutOptions): ScoutReport {
 	const branch = git(workspace, ["rev-parse", "--abbrev-ref", "HEAD"]);
 	const commit = git(workspace, ["rev-parse", "HEAD"]);
 	const status = git(workspace, ["status", "--porcelain"]);
-	const contextFiles = CONTEXT_FILES.filter((file) => existsSync(join(workspace, file)));
+	const contextFiles = CONTEXT_FILES.filter((file) => projectPath(workspace, file, "file"));
 	const commands = detectCommands(workspace);
 	const notes: string[] = [];
 	if (total > 20_000) notes.push(`large repository: ${total} source files; reads should be scoped`);
@@ -258,13 +269,54 @@ export function scout(options: ScoutOptions): ScoutReport {
 	};
 }
 
-/** Discovers project-local SKILL.md files under `.agent/skills/` and `.agents/skills/`. */
+/** Only load instructions from real directories and regular files inside this checkout. */
+function projectPath(workspace: string, relative: string, kind: "file" | "directory"): string | undefined {
+	if (isAbsolute(relative)) return undefined;
+	const pieces = relative.split(/[\\/]/);
+	let path = workspace;
+	try {
+		for (const [index, piece] of pieces.entries()) {
+			if (!piece || piece === "..") return undefined;
+			path = join(path, piece);
+			const stat = lstatSync(path);
+			if (index === pieces.length - 1 && kind === "file" ? !stat.isFile() : !stat.isDirectory()) return undefined;
+		}
+		return path;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Bound both disk reads and prompt size, keeping partial UTF-8 characters out of the prompt. */
+function projectText(workspace: string, file: string, maxBytes: number): string | undefined {
+	const path = projectPath(workspace, file, "file");
+	if (!path || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) return undefined;
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		const stat = fstatSync(fd);
+		if (!stat.isFile()) return undefined;
+		const buffer = Buffer.alloc(Math.min(stat.size, maxBytes));
+		const length = readSync(fd, buffer);
+		const bytes = buffer.subarray(0, length);
+		if (bytes.includes(0)) return undefined;
+		const truncated = length < stat.size;
+		const content = new TextDecoder().decode(bytes, { stream: truncated });
+		return truncated ? `${content}\n(truncated)` : content;
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/** Project-specific workflows take precedence over Bedrock-specific workflows. */
 export function discoverProjectSkills(workspace: string): Array<{ name: string; description: string; path: string }> {
 	const found: Array<{ name: string; description: string; path: string }> = [];
 	const seen = new Set<string>();
-	for (const relRoot of [".agent/skills", ".agents/skills"]) {
-		const root = join(workspace, relRoot);
-		if (!existsSync(root)) continue;
+	for (const relRoot of [".agents/skills", ".bedrock/skills"]) {
+		const root = projectPath(workspace, relRoot, "directory");
+		if (!root) continue;
 		let entries: Array<{ name: string; isDirectory: () => boolean }>;
 		try {
 			entries = readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -272,43 +324,31 @@ export function discoverProjectSkills(workspace: string): Array<{ name: string; 
 			continue;
 		}
 		for (const entry of entries) {
-			if (!entry.isDirectory() || seen.has(entry.name)) continue;
-			const skillFile = join(root, entry.name, "SKILL.md");
-			if (!existsSync(skillFile)) continue;
-			try {
-				const raw = readFileSync(skillFile, "utf8").slice(0, 2048);
-				const match = /^description:\s*(.+)$/m.exec(raw);
-				const desc = match
-					? match[1]
-							.trim()
-							.replace(/^["']|["']$/g, "")
-							.slice(0, 140)
-					: "";
-				seen.add(entry.name);
-				found.push({ name: entry.name, description: desc, path: `${relRoot}/${entry.name}/SKILL.md` });
-			} catch {
-				// Unreadable skill file is skipped cleanly.
-			}
+			const name = entry.name;
+			if (!entry.isDirectory() || seen.has(name) || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))
+				continue;
+			const path = `${relRoot}/${name}/SKILL.md`;
+			const raw = projectText(workspace, path, 2048);
+			if (!raw?.trim()) continue;
+			const description =
+				/^description:[ \t]*(.+)$/m
+					.exec(raw)?.[1]
+					.trim()
+					.replace(/^["']|["']$/g, "")
+					.slice(0, 140) ?? "";
+			seen.add(name);
+			found.push({ name, description, path });
 		}
 	}
 	return found;
 }
 
-/** Reads the context files (AGENTS.md and friends) so the system prompt can include them. */
-export function readContextFiles(workspace: string, files: string[], maxBytes = 12_000): string {
+/** Reads a bounded prefix per file and keeps equally named contexts distinguishable. */
+export function readContextFiles(workspace: string, files: readonly string[], maxBytes = 12_000): string {
 	const parts: string[] = [];
 	for (const file of files) {
-		const path = join(workspace, file);
-		if (!existsSync(path)) continue;
-		let content: string;
-		try {
-			content = readFileSync(path, "utf8");
-		} catch {
-			continue;
-		}
-		parts.push(
-			`### ${basename(file)}\n${content.slice(0, maxBytes)}${content.length > maxBytes ? "\n(truncated)" : ""}`,
-		);
+		const content = projectText(workspace, file, maxBytes);
+		if (content?.trim()) parts.push(`### ${file}\n${content}`);
 	}
 	return parts.join("\n\n");
 }

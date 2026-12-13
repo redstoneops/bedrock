@@ -11,6 +11,7 @@ import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { forwardWorkerEvent } from "./mission.ts";
+import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { createSubagentTool } from "./subagent.ts";
 import { toWorkerEvent } from "./worker.ts";
 
@@ -20,7 +21,8 @@ export const QUICK_SYSTEM_PROMPT = [
 	"Verify non-trivial arithmetic, combinatorics, recurrences, bigints, and edge cases with `compute` instead of mental math, and adversarially check boundary cases before claiming completion.",
 	"After changing code, run the command that proves it (tests, build, or the reproduction) and report its exit code. Never claim a command passed unless you ran it.",
 	"Need the user to perform a manual action or pick an option before you continue? Call `ask(question, options)` — execution waits cleanly for their selected choice or custom text reply and continues right after.",
-	"Check `.agent/skills/` when present for project workflows, and use `save_skill` if you discover a reusable non-obvious technique.",
+	"Use a feature branch for commits. Never commit to main, master or the default branch.",
+	"Check `.agents/skills/` and `.bedrock/skills/` when present for project workflows, and use `save_skill` if you discover a reusable non-obvious technique.",
 	"Research when knowledge is the bottleneck: web_search (arxiv, github, stackoverflow, wikipedia, npm) and web_fetch when they are available. Environment problems are yours to solve; a network failure in the shell makes the harness ask the human for access.",
 	"Keep answers short. When you are done, say what changed, what you ran, and anything you could not verify.",
 ].join("\n");
@@ -67,9 +69,15 @@ export class QuickSession {
 			...createTools(context, { edits: options.edits, web: options.web }),
 			createSubagentTool({ ai: options.ai, context, edits: options.edits, web: options.web }) as AgentTool,
 		];
+		const contextFiles = readContextFiles(options.workspace, PROJECT_CONTEXT_FILES);
 		this.agent = new Agent({
 			initialState: {
-				systemPrompt: options.systemPrompt ?? QUICK_SYSTEM_PROMPT,
+				systemPrompt: [
+					options.systemPrompt ?? QUICK_SYSTEM_PROMPT,
+					contextFiles ? `## Repository instructions\n${contextFiles}` : "",
+				]
+					.filter(Boolean)
+					.join("\n\n"),
 				model: resolved.model,
 				thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
 				tools,

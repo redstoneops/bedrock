@@ -222,6 +222,37 @@ keep a fresh confirmation split. See [Dwork et al. on adaptive holdout
 reuse](https://arxiv.org/abs/1506.02629). This loop offers no formal statistical
 guarantee.
 
+## Offline research replay
+
+A saved set of trials can reproduce a promotion decision without credentials or
+another model call. Import the lab package in a Bedrock workspace. Each variant
+names a run of the search split and, for the baseline and selected challenger,
+a separate run of the promotion split. Give each variant and run a distinct ID.
+
+```js
+import { replayEvolution } from "@bedrock/lab";
+
+const decision = await replayEvolution({
+  holdoutThreshold: 1,
+  base: { id: "one", search: "run_a", promotion: "run_b" },
+  rounds: [[{ id: "four", search: "run_c", promotion: "run_d" }]]
+}, ".bedrock/lab/runs");
+console.log(decision.log.join("\n"));
+```
+
+Replace the four example IDs with values from `bedrock lab runs`. Supply only
+search trials in `search`. Every task in a `promotion` run must be in the suite's
+`holdoutTasks`, with no search IDs. Replay opens only the selected promotion pair.
+It requires the same configured policy, initial worker, runtime, variant label
+and repeat count on both splits for each variant. A task's own dollar limit may
+vary. Runs that switched workers are ineligible. The promotion pair must match
+on task and grader digests. Scores are recomputed from trials.
+
+Keep the original checkout revision and inputs alongside the experiment. Replay
+assumes trusted local records. It validates consistency and cannot authenticate
+edited files, establish that differently named tasks are independent, or prove
+the same harness code was used outside the recorded settings.
+
 ## Status
 
 The bundled coding tasks are smoke tests. Measuring agent performance still requires a separate

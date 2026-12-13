@@ -591,7 +591,8 @@ export class MissionApp {
 			]).then((command) => {
 				if (command === "goal" || command === "cheering-goal" || command === "btw" || command === "install-skill") {
 					const prefix = command === "install-skill" ? "/skills add" : `/${command}`;
-					this.editor.setText(`${prefix} ${this.editor.getText()}`);
+					// setText clears pi's paste registry, so expand markers before replacing the draft.
+					this.editor.setText(`${prefix} ${this.editor.getExpandedText()}`);
 					this.tui.requestRender();
 				} else if (command) this.#command(command, "");
 			});

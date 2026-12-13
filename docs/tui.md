@@ -20,7 +20,9 @@ to enable protection for this project. See [Integrity and security](security.md)
 
 Type `/` to see suggestions, or press Ctrl+P and search by name or description. Arrow keys
 move, Enter selects, Ctrl+U clears a search and Esc closes it. Search accepts multiple
-terms. Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
+terms. When you select a command such as `/goal` or `/btw`, the picker keeps the full
+text of any large paste in your draft. Press Enter again to send it.
+Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
 
 - **Cloud account**. Open `/login`, choose a provider and follow the browser or hidden API key
   prompt. Pick a model after login. Esc leaves the account connected without changing the model.

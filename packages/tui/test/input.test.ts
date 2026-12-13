@@ -50,3 +50,23 @@ describe("drafts interrupted by questions", () => {
 		expect(history).toEqual([]);
 	});
 });
+
+describe("commands applied to pasted drafts", () => {
+	it.for(["goal", "cheering-goal", "btw", "skills add"])(
+		"keeps a multi-line paste when Ctrl+P adds /%s",
+		async (command, { onTestFinished }) => {
+			const { app, terminal, history } = setup();
+			onTestFinished(() => app.stop());
+			const pasted = Array.from({ length: 25 }, (_, i) => `event ${i}`).join("\n");
+			terminal.type(`\x1b[200~${pasted}\x1b[201~`);
+			expect(app.editor.getText()).toContain("[paste #");
+			terminal.type("\x10");
+			for (const key of `${command}\r`) terminal.type(key);
+			await Promise.resolve();
+			expect(app.editor.getExpandedText()).toBe(`/${command} ${pasted}`);
+			expect(history).toEqual([]);
+			terminal.type("\r");
+			expect(history).toEqual([`/${command} ${pasted}`]);
+		},
+	);
+});

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
@@ -180,6 +180,51 @@ describe("parsePatch and applySection", () => {
 });
 
 describe("file tools", () => {
+	it("reports zero changes and leaves the file untouched for a redundant PUT", async () => {
+		const root = workspace({ "a.ts": sample });
+		const path = join(root, "a.ts");
+		utimesSync(path, 1_600_000_000, 1_600_000_000);
+		const mtime = statSync(path).mtimeMs;
+		const result = await createEditTool(context(root)).execute("same", {
+			patch: `¶a.ts#${contentTag(sample)}\nPUT 1\nconst a = 1;`,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ additions: 0, deletions: 0 });
+		expect(statSync(path).mtimeMs).toBe(mtime);
+		expect(readFileSync(path, "utf8")).toBe(sample);
+	});
+
+	it("labels a full replacement when a rewrite exceeds the diff search limit", async () => {
+		const before = "old\n".repeat(1600);
+		const after = "new\n".repeat(1600);
+		const root = workspace({ "a.txt": before });
+		const result = await createWriteTool(context(root)).execute("rewrite", {
+			path: "a.txt",
+			content: `¶a.txt#${contentTag(before)}\n${after}`,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Full replacement") });
+		expect(result.details).toMatchObject({ additions: 1600, deletions: 1600 });
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe(after);
+	});
+
+	it.each([
+		["a\r\nb\r\nc\r\n", "PUT 2\nupdated\n", "a\r\nupdated\r\nc\r\n"],
+		["a\nb\n", "PUT 2\nc\n", "a\nc\n"],
+		["a\nb\n", "PUT 2\nc\n\n", "a\nc\n\n"],
+		["a\nb", "PUT .>\nc", "a\nb\nc"],
+		["a\n", "CUT 1", ""],
+		["a\r\n", "CUT 1\r\n", ""],
+	])("preserves line endings for %j with %j", async (source, operation, expected) => {
+		const root = workspace({ "text.txt": source });
+		const result = await createEditTool(context(root)).execute("newline", {
+			patch: `¶text.txt#${contentTag(source)}\n${operation}`,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ tag: contentTag(expected) });
+		expect(readFileSync(join(root, "text.txt"), "utf8")).toBe(expected);
+	});
+
 	it("keeps arrays and destructuring in the body while recognizing tagged bracket sections", async () => {
 		const initial = "placeholder\n";
 		const root = workspace({ "a.ts": initial, "b.json": initial });

@@ -146,7 +146,8 @@ export function patchHeader(lines: string[], index: number, inSection: boolean):
  * operations are content for the preceding operation.
  */
 export function parsePatch(patch: string): ParseResult {
-	const lines = normalize(patch).split("\n");
+	// Drop one transport terminator. A second newline still inserts a blank row.
+	const lines = splitLines(patch);
 	const sections: ParsedSection[] = [];
 	let section: ParsedSection | undefined;
 	let op: EditOp | undefined;
@@ -367,7 +368,8 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 		added += endInsert.length;
 	}
 
-	const content2 = output.join("\n") + (hadFinalNewline || output.length !== lines.length ? "\n" : "");
+	const terminate = output.length > 0 && (hadFinalNewline || !lines.length || output.at(-1) === "");
+	const content2 = output.join("\n") + (terminate ? "\n" : "");
 	return { ok: true, content: content2, preview: preview.join("\n"), added, removed };
 }
 

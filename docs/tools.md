@@ -66,6 +66,18 @@ Use `¶path#TAG` for every section to avoid ambiguity with arrays in code. Legac
 remains source text unless it looks like a left-aligned path followed by another
 operation.
 
+Hashline edits follow the first newline convention of the file. A patch ending in a
+single newline terminates its last row. A second newline adds an explicit blank row.
+Deleting all rows leaves an empty file.
+
+## Reviewing changes
+
+`write`, `edit`, `str_replace` and `apply_patch` count additions and deletions directly
+from the displayed patch. A redundant `edit` reports zero changes and leaves the file
+untouched. When both versions have content and the diff search would exceed 3,000
+line additions plus deletions, these tools show a labeled full replacement. The counts
+then include every line of both versions, including any unchanged rows.
+
 ## Reading command results
 
 The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.

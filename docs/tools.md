@@ -66,6 +66,10 @@ Use `¶path#TAG` for every section to avoid ambiguity with arrays in code. Legac
 remains source text unless it looks like a left-aligned path followed by another
 operation.
 
+Hashline edits follow the first newline convention of the file. A patch ending in a
+single newline terminates its last row. A second newline adds an explicit blank row.
+Deleting all rows leaves an empty file.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

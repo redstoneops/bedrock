@@ -180,6 +180,23 @@ describe("parsePatch and applySection", () => {
 });
 
 describe("file tools", () => {
+	it.each([
+		["a\r\nb\r\nc\r\n", "PUT 2\nupdated\n", "a\r\nupdated\r\nc\r\n"],
+		["a\nb\n", "PUT 2\nc\n", "a\nc\n"],
+		["a\nb\n", "PUT 2\nc\n\n", "a\nc\n\n"],
+		["a\nb", "PUT .>\nc", "a\nb\nc"],
+		["a\n", "CUT 1", ""],
+		["a\r\n", "CUT 1\r\n", ""],
+	])("preserves line endings for %j with %j", async (source, operation, expected) => {
+		const root = workspace({ "text.txt": source });
+		const result = await createEditTool(context(root)).execute("newline", {
+			patch: `¶text.txt#${contentTag(source)}\n${operation}`,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ tag: contentTag(expected) });
+		expect(readFileSync(join(root, "text.txt"), "utf8")).toBe(expected);
+	});
+
 	it("keeps arrays and destructuring in the body while recognizing tagged bracket sections", async () => {
 		const initial = "placeholder\n";
 		const root = workspace({ "a.ts": initial, "b.json": initial });

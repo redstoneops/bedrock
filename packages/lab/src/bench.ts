@@ -4,7 +4,7 @@
 // whether the *holdout* passed. False completion — a run that claims success
 // while the holdout fails — is a first-class metric, not an afterthought.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 
@@ -28,8 +28,25 @@ export interface BenchTask {
 	source?: { kind: "local" | "terminal-bench"; dir: string };
 }
 
+export interface TrialInputs {
+	/** Digest of the actual Git tree, task contract and withheld evaluator bytes. */
+	taskDigest: string;
+	/** Chosen worker followed by any fallback models, in first-use order. */
+	workerModels: string[];
+	turnCap: number;
+	parallel: number;
+	maxAttempts: number;
+	maxUsd?: number;
+	modelPlanning: boolean;
+	pinnedModel: boolean;
+}
+
 export interface AttemptResult {
 	taskId: string;
+	/** One-based repeat within its task. */
+	attempt?: number;
+	/** Recorded by the local mission runner. Older and custom records may lack these. */
+	inputs?: TrialInputs;
 	finalState: FinalState;
 	/** The holdout verdict, computed by the evaluator, not the agent. */
 	holdoutPassed: boolean;
@@ -52,6 +69,12 @@ export interface RunRecord {
 	config: BedrockConfig;
 	/** The harness/policy variant under test. */
 	variant: string;
+	plan?: {
+		tasks: string[];
+		reserved: string[];
+		attemptsPerTask: number;
+		runtime: string;
+	};
 	attempts: AttemptResult[];
 	/** Delivery failures in the optional progress callback, separate from runner failures. */
 	observerErrors?: string[];
@@ -181,6 +204,8 @@ export interface RunSuiteOptions {
 	suite: SuiteManifest;
 	config: BedrockConfig;
 	runner: TaskRunner;
+	/** Label describing the harness change for a paired comparison. */
+	variant?: string;
 	/** Attempts per task, for best@k. Default 1. */
 	attempts?: number;
 	/** Only tasks with these tags. */
@@ -223,6 +248,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 					error: error instanceof Error ? error.message : String(error),
 				};
 			}
+			result.attempt = attempt;
 			results.push(result);
 			// A broken progress sink must neither mutate a verdict nor create a second attempt.
 			try {
@@ -233,13 +259,19 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		}
 	}
 	return {
-		runId: `run_${Date.now().toString(36)}`,
+		runId: `run_${Date.now().toString(36)}_${crypto.randomUUID().replaceAll("-", "")}`,
 		label: options.suite.name,
 		startedAt,
 		finishedAt: new Date().toISOString(),
 		config,
 		...(observerErrors.length ? { observerErrors } : {}),
-		variant: "default",
+		variant: options.variant ?? "default",
+		plan: {
+			tasks: tasks.map((task) => task.id),
+			reserved: tasks.filter((task) => options.suite.holdoutTasks?.includes(task.id)).map((task) => task.id),
+			attemptsPerTask,
+			runtime: `${process.platform}/${process.arch}/node-${process.versions.node}`,
+		},
 		attempts: results,
 		metrics: computeMetrics(results),
 	};
@@ -247,15 +279,25 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 
 /** Writes a run to the lab directory the way the meta-harness reads it back. */
 export function saveRun(runsDir: string, run: RunRecord): string {
+	if (!/^[a-zA-Z0-9_-]+$/.test(run.runId)) throw new Error("a lab run ID must be a single directory name");
 	const dir = join(runsDir, run.runId);
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2), "utf8");
-	// One line per attempt keeps traces greppable.
-	writeFileSync(
-		join(dir, "attempts.jsonl"),
-		`${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`,
-		"utf8",
-	);
+	mkdirSync(runsDir, { recursive: true });
+	// Reserve the ID exclusively, then publish run.json last. A reader either
+	// sees no record or can open both complete files.
+	mkdirSync(dir);
+	try {
+		const pending = join(dir, "run.json.tmp");
+		writeFileSync(
+			join(dir, "attempts.jsonl"),
+			`${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`,
+			"utf8",
+		);
+		writeFileSync(pending, JSON.stringify(run, null, 2), "utf8");
+		renameSync(pending, join(dir, "run.json"));
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
 	return dir;
 }
 
@@ -273,13 +315,31 @@ export function listRuns(runsDir: string): RunRecord[] {
 		.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
 }
 
+const usd = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	maximumFractionDigits: 6,
+});
+
+export function formatLabCost(amount: number): string {
+	if (!Number.isFinite(amount) || amount < 0) return "n/a";
+	return amount > 0 && amount < 0.000001 ? "<$0.000001" : usd.format(amount);
+}
+
 /** A short text report, for the CLI and for commit messages. */
 export function reportRun(run: RunRecord): string {
 	const m = run.metrics;
+	const total = run.attempts.reduce((amount, attempt) => amount + attempt.costUsd, 0);
+	const claims = run.attempts.filter(claimedPass);
+	const falseClaims = claims.filter((attempt) => attempt.holdoutPassed !== true).length;
+	const rate = claims.length
+		? `${(m.falseCompletionRate * 100).toFixed(1)}% (${falseClaims}/${claims.length})`
+		: "n/a (0 claims)";
+	const elapsed = m.wallClockMs < 1000 ? `${m.wallClockMs}ms` : `${(m.wallClockMs / 1000).toFixed(1)}s`;
 	const lines = [
 		`${run.label} (${run.variant}) — ${m.solved}/${m.tasks} solved`,
-		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${(m.falseCompletionRate * 100).toFixed(1)}%`,
-		`cost/solved ${m.costPerSolved === undefined ? "n/a" : `$${m.costPerSolved.toFixed(2)}`} · ${(m.wallClockMs / 1000).toFixed(0)}s · ${m.tokens} tokens`,
+		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${rate}`,
+		`cost/solved ${m.costPerSolved === undefined ? "n/a" : formatLabCost(m.costPerSolved)} · total ${formatLabCost(total)} · ${elapsed} · ${m.tokens} tokens`,
 	];
 	const replays = run.attempts.filter((attempt) => attempt.evaluation?.kind === "visible-replay");
 	if (replays.length) lines.push(`visible replays: ${replays.length} (no independent verdict)`);

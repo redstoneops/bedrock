@@ -8,7 +8,7 @@ import { checkInvariants, failedInspection, monitorIntegrity } from "./integrity
 import { treeHash } from "./tree.ts";
 
 export { checkInvariants, monitorIntegrity } from "./integrity.ts";
-export { changedFiles, hashTree, treeHash } from "./tree.ts";
+export { changedFiles, type FileSnapshot, hashTree, treeHash } from "./tree.ts";
 export type { Id };
 
 export interface RunGateOptions {

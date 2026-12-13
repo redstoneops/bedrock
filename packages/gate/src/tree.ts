@@ -62,39 +62,66 @@ export function changedFiles(workspace: string, baseCommit?: string): string[] {
 	return inspectChanges(workspace, baseCommit).files;
 }
 
+/** In-place missions retain fingerprints, never a second copy of project files. */
+export type FileSnapshot = Map<string, { digest: string; lines?: string[] }>;
+
+function lineKeys(data: Buffer, budget: number): string[] | undefined {
+	if (!data.length) return [];
+	if (data.includes(0) || !budget) return;
+	const text = data.toString("latin1");
+	const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+	if (lines.length > Math.min(budget, 1500)) return;
+	return lines.map((line) => createHash("sha256").update(line, "latin1").digest("hex"));
+}
+
 // Framed metadata and bounded reads avoid concatenation ambiguity and loading
 // the entire workspace into memory. Links identify their targets, never follow them.
-function fingerprint(root: string, base: string, files: string[]): string {
+function fingerprint(root: string, base: string, files: string[], snapshot?: FileSnapshot): string {
 	const hash = createHash("sha256").update(JSON.stringify(["bedrock-tree-v2", base]));
 	const chunk = Buffer.allocUnsafe(64 * 1024);
+	let lineBudget = 100_000;
 	for (const file of files) {
 		const path = join(root, file);
 		const stat = lstatSync(path, { throwIfNoEntry: false });
+		const digest = snapshot ? createHash("sha256") : undefined;
+		let lines: string[] | undefined;
+		const feed = (bytes: string | Buffer) => {
+			hash.update(bytes);
+			digest?.update(bytes);
+		};
 		if (!stat) {
-			hash.update(JSON.stringify([file, "deleted"]));
+			feed(JSON.stringify([file, "deleted"]));
 		} else if (stat.isSymbolicLink()) {
-			hash.update(JSON.stringify([file, "link", readlinkSync(path, { encoding: "buffer" }).toString("hex")]));
+			feed(JSON.stringify([file, "link", readlinkSync(path, { encoding: "buffer" }).toString("hex")]));
 		} else if (stat.isFile()) {
-			hash.update(JSON.stringify([file, "file", stat.mode & 0o777, stat.size]));
+			feed(JSON.stringify([file, "file", stat.mode & 0o777, stat.size]));
+			const small = snapshot && lineBudget > 0 && stat.size <= chunk.length ? Buffer.alloc(stat.size) : undefined;
 			const fd = openSync(path, "r");
 			try {
 				let total = 0;
 				for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk)) {
+					const bytes = chunk.subarray(0, read);
+					feed(bytes);
+					if (small) bytes.copy(small, total);
 					total += read;
-					hash.update(chunk.subarray(0, read));
 				}
 				if (total !== stat.size) throw new Error("file changed while computing its digest");
+				if (small) {
+					lines = lineKeys(small, lineBudget);
+					lineBudget -= lines?.length ?? 0;
+				}
 			} finally {
 				closeSync(fd);
 			}
 		} else throw new Error("unsupported entry in candidate tree");
+		if (digest) snapshot?.set(file, { digest: digest.digest("hex"), lines });
 	}
 	// Preserve the 40-hex-character tree identifier used by existing proof readers.
 	return hash.digest("hex").slice(0, 40);
 }
 
 /** Content identity without Git, independent of the absolute workspace path. */
-export function hashTree(root: string): string {
+export function hashTree(root: string, snapshot?: FileSnapshot): string {
 	const files: string[] = [];
 	const walk = (directory: string) => {
 		for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
@@ -105,15 +132,17 @@ export function hashTree(root: string): string {
 		}
 	};
 	walk("");
-	return fingerprint(root, "nogit", files.sort());
+	return fingerprint(root, "nogit", files.sort(), snapshot);
 }
 
 /** An empty identity is an I/O failure and can never support a passing result. */
-export function treeHash(workspace: string): string {
+export function treeHash(workspace: string, snapshot?: FileSnapshot): string {
+	snapshot?.clear();
 	try {
 		const { base, files } = inspectChanges(workspace);
-		return base === undefined ? `nogit_${hashTree(workspace)}` : fingerprint(workspace, base, files);
+		return base === undefined ? `nogit_${hashTree(workspace, snapshot)}` : fingerprint(workspace, base, files);
 	} catch {
+		snapshot?.clear();
 		return "";
 	}
 }

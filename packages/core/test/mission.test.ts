@@ -381,6 +381,12 @@ describe("completion guarantees", () => {
 		expect(result.winner).toBeUndefined();
 	});
 
+	it("rejects unknown delivery modes at the JavaScript boundary", async () => {
+		await expect(run(brokenRepo(), aiWith([]).ai, { delivery: "unknown" as "pr" })).rejects.toThrow(
+			"Unknown delivery mode",
+		);
+	});
+
 	it("delivers a verified commit on a new feature branch, leaving main unchanged", async () => {
 		const root = brokenRepo();
 		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -711,5 +717,86 @@ describe("persistence and delegation", () => {
 		release();
 		expect(JSON.stringify((await first).content)).toContain("report one");
 		expect((await second).isError).toBeUndefined();
+	});
+});
+
+describe("missions without Git", () => {
+	it("records the same file, hash and passing status for visible checks and the proof", async () => {
+		const root = worktreeRoot();
+		const before = "module.exports = (a, b) => a - b;\n";
+		writeFileSync(join(root, "add.js"), before);
+		writeFileSync(join(root, "check.js"), "require('node:assert').strictEqual(require('./add.js')(2, 2), 4);");
+		const { ai } = aiWith([
+			fauxAssistantMessage([
+				fauxToolCall("write", {
+					path: "add.js",
+					content: `¶add.js#${contentTag(before)}\nmodule.exports = (a, b) => a + b;\n`,
+				}),
+			]),
+			fauxAssistantMessage([fauxToolCall("checks", {})]),
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "fixed", checks: [], unverified: [] })]),
+		]);
+		const ledger = new Ledger({ path: ":memory:" });
+		const task = mission(root, ["node check.js"]);
+		try {
+			const result = await runMission({
+				mission: task,
+				ai,
+				sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true }),
+				artifacts: new ArtifactStore({ kind: "memory" }),
+				ledger,
+				stateDir: join(root, ".bedrock"),
+				maxAttempts: 1,
+			});
+			const checks = ledger
+				.query({ missionId: task.id })
+				.find((entry) => entry.kind === "evidence" && entry.command === "checks (visible gate)");
+			expect(result.finalState).toBe("passed");
+			expect(result.proof.gate?.treeHash).toMatch(/^nogit_[a-f0-9]{40}$/);
+			expect(checks).toMatchObject({ exitCode: 0, treeHash: result.proof.gate?.treeHash });
+			expect(result.proof.gate?.integrity.changedPaths).toEqual(["add.js"]);
+			expect(result.proof.diffStat).toEqual({ files: 1, additions: 1, deletions: 1 });
+		} finally {
+			ledger.close();
+		}
+	});
+
+	it("counts new, removed, empty and large files without counting runtime state or duplicated edits", async () => {
+		const root = worktreeRoot();
+		writeFileSync(join(root, "removed.txt"), "one\ntwo\n");
+		writeFileSync(join(root, "empty.txt"), "");
+		const { ai } = aiWith([
+			() => {
+				rmSync(join(root, "removed.txt"));
+				writeFileSync(join(root, "empty.txt"), "new");
+				writeFileSync(join(root, "added.txt"), "first version\n");
+				writeFileSync(join(root, "added.txt"), "a\nb");
+				writeFileSync(join(root, "large.txt"), "many lines\n".repeat(20000));
+				return fauxAssistantMessage([fauxToolCall("finish", { summary: "updated", checks: [], unverified: [] })]);
+			},
+		]);
+		const ledger = new Ledger({ path: ":memory:" });
+		try {
+			const result = await runMission({
+				mission: mission(root, ["test -f added.txt"]),
+				ai,
+				sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true }),
+				artifacts: new ArtifactStore({ kind: "memory" }),
+				ledger,
+				stateDir: join(root, ".bedrock"),
+				maxAttempts: 1,
+			});
+			expect(result.finalState).toBe("passed");
+			expect(result.proof.diffStat).toEqual({ files: 4, additions: 3, deletions: 2 });
+			expect(result.proof.unverified.join(" ")).toContain("line counts omitted for 1 changed file");
+			expect(result.proof.gate?.integrity.changedPaths).toEqual([
+				"added.txt",
+				"empty.txt",
+				"large.txt",
+				"removed.txt",
+			]);
+		} finally {
+			ledger.close();
+		}
 	});
 });

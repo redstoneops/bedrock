@@ -35,3 +35,10 @@ The mission rechecks the candidate and the starting checkout before applying cha
 Git index compares the whole resulting workspace to the verified commit. Concurrent edits, an unchanged
 candidate or a failed delivery leave the mission `unverified`. When application fails, inspect the retained
 branch in the proof. See [branch delivery](git.md) and [ADR 0015](adr/0015-complete-evidence.md).
+
+## Workspaces without Git
+
+Workers edit files in place. Both the visible checks and final verifier fingerprint the same project
+tree. The proof counts changed files, including deleted and binary files. Line counts are limited to
+small text files (64 KiB and 1,500 lines per file, up to 100,000 lines in each snapshot). A failed
+mission in this mode can leave edits in the workspace. Automatic Git delivery requires worktrees.

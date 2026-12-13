@@ -13,7 +13,14 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore, EventLog } from "@bedrock/context";
-import { changedFiles, compileGate, runGateAsync, treeHash, validateAcceptanceChecks } from "@bedrock/gate";
+import {
+	changedFiles,
+	compileGate,
+	type FileSnapshot,
+	runGateAsync,
+	treeHash,
+	validateAcceptanceChecks,
+} from "@bedrock/gate";
 import {
 	applyCandidate,
 	commitAll,
@@ -60,7 +67,7 @@ import {
 	type WorkerSpec,
 } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
-import { describeToolCall, type EditTool, type LedgerSink, type WebToolsOptions } from "@bedrock/tools";
+import { describeToolCall, diffStat, type EditTool, type LedgerSink, type WebToolsOptions } from "@bedrock/tools";
 import {
 	computeFinalState,
 	defaultVerifiers,
@@ -239,10 +246,13 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const git = isGitRepo(primary);
 	const useWorktrees =
 		(options.isolation ?? (mission.spec.isolation === "worktree" ? "worktree" : "inplace")) === "worktree" && git;
+	if (options.delivery !== undefined && !["commit", "pr", "auto-merge"].includes(options.delivery))
+		throw new Error("Unknown delivery mode");
 	if (options.delivery && !useWorktrees)
 		throw new Error("Git delivery requires worktree isolation in a Git repository");
-	const initialTree = treeHash(primary);
-	let base = mission.baseCommit ?? (git ? headCommit(primary) : undefined) ?? "";
+	const initialFiles: FileSnapshot | undefined = git ? undefined : new Map();
+	const initialTree = treeHash(primary, initialFiles);
+	let base = git ? (mission.baseCommit ?? headCommit(primary) ?? "") : "";
 	if (useWorktrees) {
 		try {
 			base = snapshotCommit(primary);
@@ -618,7 +628,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						missionId: mission.id,
 						ledger,
 						artifacts,
-						baseCommit: base,
+						baseCommit: base || undefined,
 						onEvidence: (entry) => {
 							evidenceIds.push(entry.id);
 							emit({ type: "ledger_entry", missionId: mission.id, entry, at: now() });
@@ -776,6 +786,12 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				? commitAll(worker.worktree.path, `bedrock candidate ${worker.workerId}: ${worker.approach.title}`)
 				: (headCommit(primary) ?? "");
 			const diff = worker.worktree ? diffBetween(primary, base, commit) : workingTreeDiff(primary, base);
+			const currentFiles: FileSnapshot | undefined = initialFiles ? new Map() : undefined;
+			const candidateHash = treeHash(worker.workspace, currentFiles);
+			const local =
+				initialFiles && currentFiles && candidateHash && initialTree
+					? fileChanges(initialFiles, currentFiles)
+					: undefined;
 			const candidate: CandidateView = {
 				id: createId("entry"),
 				missionId: mission.id,
@@ -785,8 +801,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				workerId: worker.workerId,
 				branch: worker.worktree?.branch ?? "workspace",
 				commit,
-				treeHash: treeHash(worker.workspace),
-				diffStat: worker.worktree ? diffStatBetween(primary, base, commit) : diffStatOf(diff),
+				treeHash: candidateHash,
+				diffStat: local?.stat ?? (worker.worktree ? diffStatBetween(primary, base, commit) : diffStatOf(diff)),
 				summary: worker.outcome?.report.summary ?? "",
 				diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n... [diff truncated] ...` : diff,
 				gate: placeholderResult(gate),
@@ -799,6 +815,19 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				signal: controller?.signal,
 			});
 			if (worker.worktree) stack.result.commit = commit;
+			if (local && candidateHash === stack.result.treeHash) {
+				stack.result.integrity.changedPaths = local.paths;
+				if (local.fileOnly) {
+					unverifiedByWorker.set(worker.workerId, [
+						...(unverifiedByWorker.get(worker.workerId) ?? []),
+						`line counts omitted for ${local.fileOnly} changed file(s) outside the bounded text comparison`,
+					]);
+				}
+				if (!candidateHash.startsWith("nogit_")) {
+					stack.result.passed = false;
+					stack.result.unverifiedReason = "Workspace changed version control during verification.";
+				}
+			}
 			if (
 				stack.result.passed &&
 				(worker.worktree ? candidate.diffStat.files === 0 : !initialTree || initialTree === candidate.treeHash)
@@ -1063,7 +1092,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 							branch,
 							baseCommit: base,
 							winnerCommit: winner.commit,
-							pullRequest: options.delivery !== "commit",
+							pullRequest: options.delivery === "pr" || options.delivery === "auto-merge",
 							autoMerge: options.delivery === "auto-merge",
 						});
 						delivery = { branch: branch.branch, ...outcome };
@@ -1296,6 +1325,35 @@ function matchesCandidate(workspace: string, commit: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+// Compare the same bytes that were hashed. Binary and large files contribute to
+// the file count only. Per-file line limits bound the quadratic diffStat table.
+function fileChanges(before: FileSnapshot, after: FileSnapshot) {
+	const paths: string[] = [];
+	let fileOnly = 0;
+	const stat = { files: 0, additions: 0, deletions: 0 };
+	for (const path of new Set([...before.keys(), ...after.keys()])) {
+		const oldFile = before.get(path);
+		const newFile = after.get(path);
+		if (oldFile?.digest === newFile?.digest) continue;
+		paths.push(path);
+		stat.files++;
+		if ((oldFile && !oldFile.lines) || (newFile && !newFile.lines)) {
+			fileOnly++;
+			continue;
+		}
+		const oldLines = oldFile?.lines ?? [];
+		const newLines = newFile?.lines ?? [];
+		if (!oldLines.length) stat.additions += newLines.length;
+		else if (!newLines.length) stat.deletions += oldLines.length;
+		else {
+			const counts = diffStat(oldLines.join("\n"), newLines.join("\n"));
+			stat.additions += counts.additions;
+			stat.deletions += counts.deletions;
+		}
+	}
+	return { stat, paths: paths.sort(), fileOnly };
 }
 
 function workingTreeDiff(workspace: string, base: string): string {

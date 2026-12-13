@@ -4,7 +4,7 @@
 // whether the *holdout* passed. False completion — a run that claims success
 // while the holdout fails — is a first-class metric, not an afterthought.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 
@@ -233,7 +233,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		}
 	}
 	return {
-		runId: `run_${Date.now().toString(36)}`,
+		runId: `run_${Date.now().toString(36)}_${crypto.randomUUID().replaceAll("-", "")}`,
 		label: options.suite.name,
 		startedAt,
 		finishedAt: new Date().toISOString(),
@@ -247,15 +247,25 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 
 /** Writes a run to the lab directory the way the meta-harness reads it back. */
 export function saveRun(runsDir: string, run: RunRecord): string {
+	if (!/^[a-zA-Z0-9_-]+$/.test(run.runId)) throw new Error("a lab run ID must be a single directory name");
 	const dir = join(runsDir, run.runId);
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2), "utf8");
-	// One line per attempt keeps traces greppable.
-	writeFileSync(
-		join(dir, "attempts.jsonl"),
-		`${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`,
-		"utf8",
-	);
+	mkdirSync(runsDir, { recursive: true });
+	// Reserve the ID exclusively, then publish run.json last. A reader either
+	// sees no record or can open both complete files.
+	mkdirSync(dir);
+	try {
+		const pending = join(dir, "run.json.tmp");
+		writeFileSync(
+			join(dir, "attempts.jsonl"),
+			`${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`,
+			"utf8",
+		);
+		writeFileSync(pending, JSON.stringify(run, null, 2), "utf8");
+		renameSync(pending, join(dir, "run.json"));
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
 	return dir;
 }
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "@bedrock/protocol";
@@ -179,6 +179,39 @@ describe("runSuite", () => {
 			runner: async (task) => attempt(task.id, "passed", true),
 		});
 		expect(run.attempts.map((result) => result.taskId)).toEqual(["a"]);
+	});
+
+	it("keeps simultaneous runs distinct and refuses to overwrite an existing run", async () => {
+		const dir = temp();
+		const options = {
+			suite,
+			config: defaultConfig(),
+			runner: async (task: BenchTask) => attempt(task.id, "passed", true),
+		};
+		const runs = await Promise.all(Array.from({ length: 16 }, () => runSuite(options)));
+		for (const run of runs) saveRun(dir, run);
+		expect(listRuns(dir)).toHaveLength(16);
+		expect(() => saveRun(dir, { ...runs[0], label: "replacement" })).toThrow();
+		expect(listRuns(dir).every((run) => run.label === suite.name)).toBe(true);
+	});
+
+	it("does not publish partial reports or reserve a failed ID forever", async () => {
+		const dir = temp();
+		const run = await runSuite({
+			suite,
+			config: defaultConfig(),
+			runner: async (task) => attempt(task.id, "passed", true),
+		});
+		const broken = {
+			...run,
+			toJSON: () => {
+				throw new Error("not serializable");
+			},
+		};
+		expect(() => saveRun(dir, broken)).toThrow("not serializable");
+		expect(readdirSync(dir)).toEqual([]);
+		saveRun(dir, run);
+		expect(listRuns(dir)).toHaveLength(1);
 	});
 
 	it("saves and lists runs from disk", async () => {

@@ -140,6 +140,11 @@ when both are provided. A suite cannot raise the caller's per-attempt cap.
 Repeats each get that cap, so plan for the number of tasks multiplied by the
 number of attempts.
 
+The run directory is reserved exclusively. Each new run ID includes a random
+suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
+`run.json` only after writing the attempt log and rejects existing IDs. A process
+killed during a write can leave an incomplete directory. `listRuns` ignores it.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

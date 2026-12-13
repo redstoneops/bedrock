@@ -232,3 +232,11 @@ per condition was 403.70 ms without reuse and 1.37 ms with reuse. The four first
 frames took 402 to 444 ms. Opening a long history still takes work. This stress
 case measures only formatting. It excludes model calls and terminal drawing.
 Timing varies with machine load and is not a pass criterion.
+
+### Reading failed checks
+
+Failed shell cards use up to three lines to show the first recognizable
+diagnostic, compared values or the source location. Unknown formats retain
+the last three lines. The plain CLI uses the same selection. Open `/tools bash`
+for more context. The exit code comes directly from execution. These display
+hints cannot change it.

@@ -1,6 +1,6 @@
 // Compact transcript cards and /tools share the same public, bounded tool metadata.
 import { stripVTControlCharacters } from "node:util";
-import type { ToolCallCard } from "@bedrock/protocol";
+import { failureRows, type ToolCallCard } from "@bedrock/protocol";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { BOLD, CYAN, DIM, GRAY, GREEN, paint, RED, YELLOW } from "./style.ts";
 import type { MissionView } from "./view.ts";
@@ -66,7 +66,12 @@ function compact(rows: string[], edit: boolean, card: ToolCallCard): string[] {
 		}
 	}
 	if (card.status === "running") return content.slice(-4);
-	const count = card.status === "error" ? 3 : 2;
+	const failed = card.status === "error" || (card.exitCode !== undefined && card.exitCode !== 0);
+	if (card.name === "bash" && failed) {
+		const positions = failureRows(content);
+		if (positions.length) return positions.map((index) => content[index]);
+	}
+	const count = failed ? 3 : 2;
 	// Test runners typically print their overall result at the end.
 	return card.name === "bash" ? content.slice(-count) : content.slice(0, count);
 }

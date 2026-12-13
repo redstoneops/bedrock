@@ -232,3 +232,12 @@ per condition was 403.70 ms without reuse and 1.37 ms with reuse. The four first
 frames took 402 to 444 ms. Opening a long history still takes work. This stress
 case measures only formatting. It excludes model calls and terminal drawing.
 Timing varies with machine load and is not a pass criterion.
+
+### Prompt retention
+
+A partial last line in the JSONL file is skipped. The next submission starts on
+its own line. After 2,000 physical records, the next append replaces the file
+with at most 1,000 recent prompts, including the new one. Replacement uses a
+private file in the same folder. The format stays compatible with previous
+versions. The separate append and retention limits were informed by
+[Codex message history](https://github.com/openai/codex/blob/9596d6e/codex-rs/message-history/src/lib.rs).

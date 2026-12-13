@@ -1,54 +1,78 @@
-// Prompt history shared by every Bedrock session, so ↑ recalls what you typed yesterday.
-//
-// One JSON string per line in ~/.bedrock/history.jsonl (owner-only). Answers to
-// questions and secrets never reach it: the TUI only reports submitted prompts and commands.
-
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// Shared JSONL prompt history. The editor receives the most recent 1,000 distinct
+// consecutive entries. A torn final row never consumes the next submission.
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultAuthPath } from "@bedrock/ai";
 
 const LIMIT = 1000;
+const MAX_PROMPT = 20_000;
 
 export function historyPath(): string {
 	return join(dirname(defaultAuthPath()), "history.jsonl");
 }
 
-/** Oldest first, consecutive duplicates collapsed, at most the last 1000 entries. */
-export function loadHistory(path = historyPath()): string[] {
-	if (!existsSync(path)) return [];
-	const entries: string[] = [];
-	for (const line of readFileSync(path, "utf8").split("\n")) {
-		if (!line) continue;
+function readJournal(path: string) {
+	let raw = "";
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const lines = raw.split("\n");
+	const missingBreak = raw.length > 0 && !raw.endsWith("\n");
+	const rows = lines.length - (missingBreak ? 0 : 1);
+	const recent: string[] = [];
+	for (let i = lines.length - 1; i >= 0 && recent.length < LIMIT; i--) {
+		if (!lines[i]) continue;
 		try {
-			const value = JSON.parse(line) as unknown;
-			if (typeof value === "string" && value.trim() && entries.at(-1) !== value) entries.push(value);
+			const value: unknown = JSON.parse(lines[i]);
+			if (typeof value === "string" && value.trim() && recent.at(-1) !== value) recent.push(value);
 		} catch {
-			// A torn last line from a crash is skipped, not fatal.
+			// Leave earlier valid rows available after a partial write.
 		}
 	}
-	return entries.slice(-LIMIT);
+	return { entries: recent.reverse(), rows, missingBreak };
 }
 
-/** Appends one entry; compacts the file when it grows well past the limit. */
+/** Oldest first, consecutive duplicates collapsed. A broken history must not prevent startup. */
+export function loadHistory(path = historyPath()): string[] {
+	try {
+		return readJournal(path).entries;
+	} catch {
+		return [];
+	}
+}
+
+function replaceJournal(path: string, entries: string[]) {
+	const temp = `${path}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(temp, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, { mode: 0o600, flag: "wx" });
+		renameSync(temp, path);
+	} finally {
+		try {
+			unlinkSync(temp);
+		} catch {
+			/* Renamed, or the file could not be created. */
+		}
+	}
+}
+
+/** Append one complete record. Compact by rows on disk, independently of the display window. */
 export function appendHistory(text: string, path = historyPath()): void {
 	const value = text.trim();
-	if (!value || value.length > 20_000) return;
+	if (!value || value.length > MAX_PROMPT) return;
 	try {
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		const existing = loadHistory(path);
-		if (existing.at(-1) === value) return;
-		if (existing.length >= LIMIT * 2) {
-			writeFileSync(
-				path,
-				`${[...existing.slice(-LIMIT), value].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-				{
-					mode: 0o600,
-				},
-			);
-			return;
+		const { entries, rows, missingBreak } = readJournal(path);
+		const duplicate = entries.at(-1) === value;
+		if (rows >= LIMIT * 2) {
+			if (!duplicate) entries.push(value);
+			replaceJournal(path, entries.slice(-LIMIT));
+		} else if (!duplicate) {
+			appendFileSync(path, `${missingBreak ? "\n" : ""}${JSON.stringify(value)}\n`, { mode: 0o600 });
 		}
-		appendFileSync(path, `${JSON.stringify(value)}\n`, { mode: 0o600 });
 	} catch {
-		// History is a convenience; a read-only home must not break a session.
+		// History is a convenience. An unwritable home must not break a session.
 	}
 }

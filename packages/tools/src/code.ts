@@ -15,8 +15,9 @@ import {
 import { dirname, join } from "node:path";
 import type { AgentTool, AgentToolParams } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { exactStart } from "./exact.ts";
 import { contentTag, normalize, sectionHeader } from "./hashline.ts";
 import { failure, resolveInside, type ToolContext, text } from "./types.ts";
 
@@ -32,8 +33,11 @@ const codeParameters = obj({
 	edits: opt(
 		arr(
 			obj({
-				old: str({ description: "Exact text occurring once in the original file. Include enough context." }),
+				old: str({ description: "Exact text occurring once in the original file or on the selected line." }),
 				new: str({ description: "Literal replacement. Use an empty string to delete." }),
+				line: opt(
+					int({ minimum: 1, description: "1-based original line where old starts. Use for repeated text." }),
+				),
 			}),
 			{ description: "Existing file only. Non-overlapping changes, all against the same read." },
 		),
@@ -53,10 +57,7 @@ function replaceSpans(source: string, edits: NonNullable<CodeParams["edits"]>): 
 			if (!edit.old || typeof edit.new !== "string")
 				throw new Error(`${label}: supply non-empty old and a literal new string`);
 			const old = adapt(edit.old);
-			const start = source.indexOf(old);
-			if (start < 0) throw new Error(`${label}: old text not found. Re-read the file and copy exact whitespace.`);
-			if (source.indexOf(old, start + 1) >= 0)
-				throw new Error(`${label}: ambiguous old text. Include more surrounding lines.`);
+			const start = exactStart(source, old, label, edit.line);
 			return { start, end: start + old.length, replacement: adapt(edit.new), label };
 		})
 		.sort((a, b) => a.start - b.start);
@@ -108,7 +109,7 @@ export function createCodeTool(ctx: ToolContext): AgentTool<typeof codeParameter
 		name: "code",
 		label: "Code",
 		description:
-			"Create one new file with content, or read an existing file and send its tag plus edits [{old,new}]. All edits must uniquely match the original. Returns a unified diff and a fresh tag after saving. Use dryRun to preview.",
+			"Create one new file with content, or read an existing file and send its tag plus edits [{old,new,line?}]. Each old must match uniquely. Set line for repeated text. Returns a unified diff and a fresh tag after saving. Use dryRun to preview.",
 		parameters: codeParameters,
 		execute: async (_id, params, signal) => {
 			if (!params.reason?.trim()) return failure("Supply a reason for this change.");

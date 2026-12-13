@@ -128,3 +128,28 @@ it("keeps a single open worker inspectable without generic strategy text in the 
 	const screen = stripVTControlCharacters(renderMission(view, 52, 20).join("\n"));
 	expect(screen).not.toMatch(/APPROACHES|round 1|work from the request|worker wrk/);
 });
+
+it("distinguishes an unfinished branch from applied changes and expands every path in the proof", () => {
+	const view = new MissionView();
+	const files = Array.from({ length: 9 }, (_, i) => `src/part-${i}.ts`);
+	const proof: ProofOfWork = {
+		missionId,
+		finalState: "unverified",
+		summary: "Turn limit reached after 20 turns. No final response.",
+		partial: { reason: "turn-limit", turns: 20, files, location: "branch", branch: "bedrock/work" },
+		diffStat: { files: 9, additions: 9, deletions: 0 },
+		evidence: [],
+		risks: [],
+		unverified: [],
+		checkpoints: [{ label: "bedrock/work", commit: "abcdef" }],
+		cost: { usd: 0, tokens: 500, wallClockMs: 500 },
+		createdAt: "t",
+	};
+	view.apply({ type: "mission_finish", missionId, finalState: proof.finalState, proof, at: "t" });
+	const inline = stripVTControlCharacters(renderProof(view, 80, true).join("\n"));
+	expect(inline).toContain("Unfinished on bedrock/work. Not applied.");
+	expect(inline).toContain("6 more in the proof");
+	const panel = stripVTControlCharacters(renderProof(view, 80).join("\n"));
+	for (const path of files) expect(panel).toContain(path);
+	expect(panel).not.toContain("FOR REVIEW");
+});

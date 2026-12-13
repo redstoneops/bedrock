@@ -1,0 +1,13 @@
+diff --git a/packages/core/src/worker.ts b/packages/core/src/worker.ts
+index d116e35..f8e0f93 100644
+--- a/packages/core/src/worker.ts
++++ b/packages/core/src/worker.ts
+@@ -577,0 +578,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
++			// A turn may contain several tools. Reserve room for the answer without adding a turn.
++			const remaining = spec.turnCap - stats.turns;
++			if (openTask && spec.turnCap >= 4 && (remaining === 3 || remaining === 1) && !agent.hasQueuedMessages()) {
++				const message = remaining === 1
++					? "Last model turn. Give the user an accurate final response now. Report partial work, failed or missing checks and remaining risks. Do not claim completion without evidence."
++					: "Three model turns remain, including the final answer. Prioritize missing deliverables and direct checks of the latest changes. Avoid unrelated exploration.";
++				agent.steer({ role: "user", content: `[Bedrock] ${message}`, timestamp: Date.now() });
++			}

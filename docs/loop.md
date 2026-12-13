@@ -147,3 +147,19 @@ before launch uses no delegation slot. The parent receives a cancellation result
 This follows the lifetime relationship of [Codex child invocations](https://github.com/openai/codex/blob/9596d6e/codex-rs/core/src/agent/host/invocation.rs)
 using [Node abort signals](https://nodejs.org/api/globals.html#static-method-abortsignalanysignals)
 and [cancellable timers](https://nodejs.org/api/timers.html#cancelling-timers).
+
+### Unfinished work
+
+An open task that stops before its final answer can still leave useful files.
+Look for `proof.partial` or the **Unfinished work** section of the saved proof.
+In a local folder the list compares the final snapshot to the starting one, including
+changes made outside the worker. For a retained Git candidate, inspect the named
+branch. It has not been applied to your checkout. A cancellation before Git inspection
+can instead leave a checkpoint with a path to the unfinished checkout.
+
+The limit reason and turn count follow the distinction in
+[Prime Agent's autonomous limits](https://github.com/PrimeIntellect-ai/prime-agent/blob/35ca7fa/crates/pa-core/src/autonomous/mod.rs).
+A partial observation never authorizes publication, a review response or a passing verdict.
+
+The CLI prints the first six unfinished paths and exits unsuccessfully. Use
+`--json` for the full `partial.files` list. In a terminal, open `/proof` for all paths.

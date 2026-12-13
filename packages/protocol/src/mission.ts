@@ -62,12 +62,20 @@ export interface ProofOfWork {
 		files: string[];
 		commands?: { command: string; exitCode: number; attempts?: number }[];
 	};
+	/** Unfinished work observed by the harness. Never a review or delivery. */
+	partial?: {
+		reason: "turn-limit" | "cancelled" | "provider" | "blocked" | "interrupted";
+		turns: number;
+		files: string[];
+		location: "workspace" | "branch";
+		branch?: string;
+	};
 	/** Optional advisor commentary. Never used as verification evidence. */
 	coaching?: string[];
 	missionId: Id<"mission">;
 	finalState: FinalState;
 	summary: string;
-	/** Files changed across the delivered candidate(s). */
+	/** Files changed in the delivered result, or at partial.location for unfinished work. */
 	diffStat: { files: number; additions: number; deletions: number };
 	gate?: GateResult;
 	delivery?: { branch: string; commit?: string; prUrl?: string; autoMerge?: boolean; ok: boolean; detail: string };

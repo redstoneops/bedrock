@@ -189,9 +189,101 @@ its holdout. Execution requires the task's Docker image. The runner refuses to r
 
 ## Evolve
 
-`evolve.ts` runs proposer rounds over harness variants (config plus an opaque patch), keeps a Pareto archive
-on success versus cost, and promotes a variant only when it meets the threshold on held-out tasks. The
-proposer can be a person, a script or a model.
+`evolve` in `@bedrock/lab` records every harness variant (configuration plus
+optional patch). `paretoFront(archive)` reports trade-offs in search success
+and cost per solve. A human, script or model can propose variants. The archive records the proposed
+variant ID even when the runner labels all trials `default`. The evaluator gets a
+copy of each variant. The proposer gets a snapshot of the archive. Return new
+variants with distinct IDs and structured-cloneable patches. Editing a snapshot
+cannot revise an earlier score or policy. Each entry keeps its original run ID.
+
+`search()` declares the ordered task IDs once, before evaluating the baseline.
+Return a `runSuite` record for each variant. The loop recomputes scores from
+trials and refuses runner errors, repeated run IDs, missing tasks, uneven
+repetitions and any task reserved for promotion. Local runs must also match
+the baseline's task and grader digests. External callbacks that supply only
+aggregate metrics (empty attempts, no plan) remain a trusted interface.
+The log marks these explicitly. Keep them separate from recorded trials.
+
+Select one finalist using search data alone. Maximize best@k, then minimize
+cost per solved task. A variant with more false completions than the baseline is
+ineligible. A tie leaves the baseline in place and skips the held-out evaluation.
+Otherwise evaluate the baseline and the finalist once on the reserved tasks.
+The finalist must reach the threshold, solve at least one task, and improve
+success or cost per solve without regressing on the other measure. A baseline
+with zero solves has no comparable cost per solve. Report false completion rates
+for both or neither. An increase rules out promotion. The `holdout.passed` flag
+tracks only the threshold. Only `result.promoted` identifies a recommendation.
+The loop never edits project defaults.
+
+This limits adaptive use of reserved data within a run. Repeating the experiment
+can still overfit a small suite. Retire tasks exposed during development and
+keep a fresh confirmation split. See [Dwork et al. on adaptive holdout
+reuse](https://arxiv.org/abs/1506.02629). This loop offers no formal statistical
+guarantee.
+
+## Offline research replay
+
+Try the walkthrough from a source checkout after `npm ci`.
+
+```sh
+node packages/lab/examples/replay.mjs
+```
+
+The example runs five small CLI missions using scripted responses, then replays
+three plans. It prints the temporary project path. Change into it to inspect
+`.bedrock/lab/runs` or repeat a decision with a built CLI.
+
+```sh
+bedrock lab replay replay.json
+bedrock lab replay rejected.json
+bedrock lab replay invalid.json
+```
+
+A recommendation returns 0. The first plan demonstrates a scripted task that
+needs more than one turn. A valid experiment with no recommendation returns 1.
+The second plan includes a completion that failed its reserved check. Invalid
+evidence or a malformed plan returns 2. The third plan swaps the two promotion
+runs. These controls exercise the evaluator. They cannot measure model quality.
+
+For a new experiment, save the following object as `plan.json`. Replace the four
+example IDs with values from `bedrock lab runs`. Run `bedrock lab replay plan.json`
+in the project holding the recorded runs. The command prints the selected run
+IDs and decision without writing defaults.
+
+```json
+{
+  "holdoutThreshold": 1,
+  "base": { "id": "one", "search": "run_a", "promotion": "run_b" },
+  "rounds": [[{ "id": "four", "search": "run_c", "promotion": "run_d" }]]
+}
+```
+
+A saved set of trials can reproduce a promotion decision without credentials or
+another model call. Import the lab package in a Bedrock workspace. Each variant
+names a run of the search split and, for the baseline and selected challenger,
+a separate run of the promotion split. Give each variant and run a distinct ID.
+
+```js
+import { readFileSync } from "node:fs";
+import { replayEvolution } from "@bedrock/lab";
+
+const plan = JSON.parse(readFileSync("plan.json", "utf8"));
+const decision = await replayEvolution(plan, ".bedrock/lab/runs");
+console.log(decision.log.join("\n"));
+```
+
+Supply only search trials in `search`. Every task in a `promotion` run must be in the suite's
+`holdoutTasks`, with no search IDs. Replay opens only the selected promotion pair.
+It requires the same configured policy, initial worker, runtime, variant label
+and repeat count on both splits for each variant. A task's own dollar limit may
+vary. Runs that switched workers are ineligible. The promotion pair must match
+on task and grader digests. Scores are recomputed from trials.
+
+Keep the original checkout revision and inputs alongside the experiment. Replay
+assumes trusted local records. It validates consistency and cannot authenticate
+edited files, establish that differently named tasks are independent, or prove
+the same harness code was used outside the recorded settings.
 
 ## Status
 

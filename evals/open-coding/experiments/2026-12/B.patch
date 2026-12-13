@@ -1,0 +1,9 @@
+diff --git a/packages/core/src/worker.ts b/packages/core/src/worker.ts
+index d116e35..c5002cb 100644
+--- a/packages/core/src/worker.ts
++++ b/packages/core/src/worker.ts
+@@ -185,2 +185,2 @@ export function workerSystemPrompt(options: {
+-		"- Check `.agents/skills/` and `.bedrock/skills/` when present before inventing workflows, and use `save_skill` if you uncover a reusable non-obvious build/proof/debugging workflow worth keeping in `.agents/skills/`.",
+-		"- Record durable facts, hypotheses, decisions and risks with the ledger tool. Refute hypotheses explicitly when an experiment disproves them.",
++		"- Bedrock has already discovered project skills and instructions. Read only the relevant skills listed in the brief. The hidden .bedrock state is run metadata. Skip it unless explicitly needed for this request.",
++		"- Use the ledger for decisions worth carrying into future attempts. Skip routine setup notes. Keep focused changes small, follow local conventions and add only tests that exercise the contract.",

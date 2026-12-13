@@ -42,6 +42,66 @@ beforeEach(() => {
 afterEach(() => rmSync(ctx.workspace, { recursive: true, force: true }));
 
 describe("code", () => {
+	it("lists duplicate lines and accepts a unique start on the chosen original line", async () => {
+		const source = "first()\r\n  return 0\r\nsecond()\r\n  return 0\r\n";
+		writeFileSync(file(), source);
+		const code = createCodeTool(ctx);
+		const replace = { old: "return 0", new: "return 1" };
+		const params = { ...base, tag: contentTag(source), edits: [replace] };
+		const retry = await code.execute("ambiguous", params);
+		expect(retry.isError).toBe(true);
+		expect(retry.content[0]).toMatchObject({ text: expect.stringContaining("lines 2, 4") });
+		expect(contents()).toBe(source);
+		const result = await code.execute("retry", {
+			...params,
+			edits: [
+				{ old: "first()", new: "// before\nfirst()", line: 1 },
+				{ ...replace, line: 4 },
+			],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(contents()).toBe("// before\r\nfirst()\r\n  return 0\r\nsecond()\r\n  return 1\r\n");
+	});
+
+	it("still requires exact, unambiguous text when given an original line", async () => {
+		const source = "alpha\naaaa\n📚 café\ntail\n";
+		writeFileSync(file(), source);
+		const code = createCodeTool(ctx);
+		const params = { ...base, tag: contentTag(source) };
+		for (const entry of [
+			{ old: "alpha", line: 3 },
+			{ old: "alpha", line: 0 },
+			{ old: "alpha", line: 1.5 },
+			{ old: "aa", line: 2 },
+			{ old: "absent", line: 3 },
+			{ old: "tail", line: 9000 },
+		]) {
+			const result = await code.execute("bad", { ...params, edits: [{ ...entry, new: "changed" }] });
+			expect(result.isError).toBe(true);
+			expect(contents()).toBe(source);
+		}
+		const result = await code.execute("good", {
+			...params,
+			edits: [{ old: "café\ntail", new: "coffee\nend", line: 3 }],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(contents()).toBe("alpha\naaaa\n📚 coffee\nend\n");
+	});
+
+	it("bounds the retry hint when a small literal repeats many times", async () => {
+		const source = "value\n".repeat(100000);
+		writeFileSync(file(), source);
+		const result = await createCodeTool(ctx).execute("many", {
+			...base,
+			tag: contentTag(source),
+			edits: [{ old: "value", new: "other" }],
+		});
+		expect(result.isError).toBe(true);
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("lines 1, 2, 3") });
+		expect(JSON.stringify(result.content).length).toBeLessThan(300);
+		expect(contents()).toBe(source);
+	});
+
 	it("previews then creates exactly the bytes given and refuses to overwrite", async () => {
 		const code = createCodeTool(ctx);
 		expect(createTools(ctx, { exclude: ["code"] }).some((t) => t.name === "code")).toBe(false);

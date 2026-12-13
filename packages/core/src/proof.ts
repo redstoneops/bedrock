@@ -16,6 +16,16 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 		"## Change",
 		`${proof.diffStat.files} files, +${proof.diffStat.additions} -${proof.diffStat.deletions}`,
 	];
+	if (proof.partial) {
+		const { branch, files } = proof.partial;
+		lines.push(
+			"",
+			"## Unfinished work",
+			"",
+			branch ? `Saved on \`${branch}\`. No changes applied.` : "Observed in the working directory.",
+		);
+		for (const file of files) lines.push(`- \`${file}\``);
+	}
 	if (proof.review) {
 		lines.push("", "## Worker response", "", proof.review.summary);
 		if (proof.review.files.length)

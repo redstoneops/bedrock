@@ -138,3 +138,12 @@ running commands and checks through one `AbortSignal`, and the final state becom
 `passed` (a candidate passed at least one executed check with a clean integrity report), `unverified`
 (integrity findings, or no check ran at all — an empty gate can never pass and stops after one round),
 `exhausted` (budget), `partial` (some checks passed), `failed`, or `cancelled`.
+
+### Delegation and cancellation
+
+A side task stops on either the mission signal or its individual tool signal.
+Cancellation during provider backoff interrupts the timer. A task cancelled
+before launch uses no delegation slot. The parent receives a cancellation result.
+This follows the lifetime relationship of [Codex child invocations](https://github.com/openai/codex/blob/9596d6e/codex-rs/core/src/agent/host/invocation.rs)
+using [Node abort signals](https://nodejs.org/api/globals.html#static-method-abortsignalanysignals)
+and [cancellable timers](https://nodejs.org/api/timers.html#cancelling-timers).

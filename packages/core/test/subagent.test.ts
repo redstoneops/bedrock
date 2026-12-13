@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,3 +62,57 @@ it.each(["role", "parent", "relentless", "default"] as const)(
 		expect(JSON.stringify(result.content)).toContain(canSwitch ? "recovered" : "model_not_found");
 	},
 );
+
+it.each(["parent", "call"] as const)(
+	"skips cancelled %s work without spending a slot or calling the model",
+	async (mode) => {
+		const { ai, context, faux } = setup();
+		const aborted = AbortSignal.abort();
+		const active = new AbortController();
+		let parent = mode === "parent" ? aborted : active.signal;
+		const tool = createSubagentTool({ ai, context, signal: () => parent, maxTotal: 1 });
+		faux.setResponses([fauxAssistantMessage("the only request")]);
+		const first = await tool.execute("a", { task: "do not start" }, mode === "call" ? aborted : undefined);
+		expect(first.isError).toBe(true);
+		expect(ai.cost.calls).toBe(0);
+		parent = active.signal;
+		const second = await tool.execute("b", { task: "should start" });
+		expect(JSON.stringify(second.content)).toContain("the only request");
+		expect(getEventListeners(parent, "abort")).toHaveLength(0);
+	},
+);
+
+it.each(["parent", "call"] as const)("honors the %s signal through provider recovery", async (mode) => {
+	const { ai, context, faux } = setup();
+	const parent = new AbortController();
+	const call = new AbortController();
+	const controller = mode === "call" ? call : parent;
+	const tool = createSubagentTool({ ai, context, signal: () => parent.signal });
+	faux.setResponses([
+		() => {
+			setImmediate(() => controller.abort());
+			return fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 overloaded" });
+		},
+		fauxAssistantMessage("unwanted retry"),
+	]);
+	const result = await tool.execute("a", { task: "cancel during provider recovery" }, call.signal);
+	expect(result.isError).toBe(true);
+	expect(JSON.stringify(result.content)).toContain("cancelled");
+	expect(ai.cost.calls).toBe(1);
+	for (const signal of [parent.signal, call.signal]) expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});
+
+it("releases a delegation when cancellation occurs inside the start event", async () => {
+	const { ai, context } = setup();
+	const parent = new AbortController();
+	const tool = createSubagentTool({
+		ai,
+		context,
+		signal: () => parent.signal,
+		onEvent(text) {
+			if (text.includes("started")) parent.abort();
+		},
+	});
+	expect((await tool.execute("a", { task: "stop" })).isError).toBe(true);
+	expect(ai.cost.calls).toBe(0);
+});

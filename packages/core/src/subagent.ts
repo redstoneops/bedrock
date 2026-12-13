@@ -6,6 +6,7 @@
 // spawn subagents, and each has a turn cap. The subagent's report is a claim like any
 // other; only the gate decides.
 
+import { setTimeout as delay } from "node:timers/promises";
 import type { Ai } from "@bedrock/ai";
 import { createTools, type EditTool, failure, type ToolContext, toDetails, type WebToolsOptions } from "@bedrock/tools";
 import {
@@ -64,13 +65,13 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 			args: AgentToolParams<typeof params>,
 			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
+			const parent = options.signal?.();
+			const stop = parent && signal ? AbortSignal.any([parent, signal]) : (parent ?? signal);
+			if (stop?.aborted) return failure("subagent cancelled before launch");
 			if (active >= maxConcurrent)
 				return failure(`${maxConcurrent} subagents are already running; wait for one to finish or do it yourself`);
 			if (spawned >= maxTotal)
 				return failure(`the subagent limit for this run (${maxTotal}) is used up; do it yourself`);
-			active += 1;
-			spawned += 1;
-			const id = spawned;
 			const turnCap = Math.min(60, args.maxTurns ?? 30);
 			let turns = 0;
 			const resolved = options.ai.resolve("worker");
@@ -84,6 +85,9 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 				streamFn: options.ai.models.streamSimple.bind(options.ai.models),
 				finishTurn: async () => (turns >= turnCap ? { action: "end" as const } : undefined),
 			});
+			active += 1;
+			const id = ++spawned;
+			const cancelled = () => failure(`subagent ${id} cancelled`);
 			const unsubscribe = agent.subscribe((event) => {
 				if (event.type === "turn_start") turns += 1;
 				if (event.type === "message_end" && event.message.role === "assistant")
@@ -91,17 +95,17 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 				if (event.type === "tool_execution_start") options.onEvent?.(`subagent ${id}: ${event.toolName}`);
 			});
 			const abort = () => agent.abort();
-			signal?.addEventListener("abort", abort, { once: true });
-			options.signal?.()?.addEventListener("abort", abort, { once: true });
-			options.onEvent?.(`subagent ${id} started: ${args.task.slice(0, 100)}`);
+			stop?.addEventListener("abort", abort, { once: true });
 			try {
+				options.onEvent?.(`subagent ${id} started: ${args.task.slice(0, 100)}`);
+				if (stop?.aborted) return cancelled();
 				await agent.prompt(`# Side task\n${args.task}${args.context ? `\n\n## Context\n${args.context}` : ""}`);
 				const tried = new Set([`${agent.state.model.provider}/${agent.state.model.id}`]);
 				for (let retry = 0; retry < 3; retry++) {
 					const err = lastProviderError(agent.state.messages);
-					if (!err || turns >= turnCap || signal?.aborted) break;
+					if (!err || turns >= turnCap || stop?.aborted) break;
 					if (isTransientError(err)) {
-						await new Promise((resolve) => setTimeout(resolve, 1000 * (retry + 1)));
+						await delay(1000 * (retry + 1), undefined, { signal: stop });
 					} else {
 						const pinned = options.pinnedModel || options.ai.config.roles.roles.worker?.pinned;
 						if (pinned && !(options.relentless ?? options.ai.config.loop.relentless)) break;
@@ -110,6 +114,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 						tried.add(`${fallback.provider}/${fallback.id}`);
 						agent.state.model = fallback;
 					}
+					if (stop?.aborted) return cancelled();
 					await agent.prompt("[harness] Previous request failed at the provider; continue the side task.");
 				}
 				const last = [...agent.state.messages]
@@ -127,6 +132,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 					turns >= turnCap
 						? `\n\n[harness] the subagent hit its ${turnCap}-turn cap; the report may be partial.`
 						: "";
+				if (stop?.aborted || last?.stopReason === "aborted") return cancelled();
 				if (last?.stopReason === "error")
 					return failure(`subagent ${id} failed at the provider: ${last.errorMessage ?? "error"}`);
 				return {
@@ -139,10 +145,11 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 					details: toDetails({ subagent: id, turns }),
 				};
 			} catch (error) {
+				if (stop?.aborted) return cancelled();
 				return failure(`subagent ${id} crashed: ${(error as Error).message}`);
 			} finally {
 				unsubscribe();
-				signal?.removeEventListener("abort", abort);
+				stop?.removeEventListener("abort", abort);
 				active -= 1;
 				options.onEvent?.(`subagent ${id} finished after ${turns} turns`);
 			}

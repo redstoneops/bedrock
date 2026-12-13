@@ -107,7 +107,12 @@ function claimedPass(attempt: AttemptResult): boolean {
 /** Computes the suite metrics. Pure, so the dashboard and tests agree. */
 export function computeMetrics(attempts: AttemptResult[]): SuiteMetrics {
 	const byTask = new Map<string, AttemptResult[]>();
-	for (const attempt of attempts) byTask.set(attempt.taskId, [...(byTask.get(attempt.taskId) ?? []), attempt]);
+	// Keep first-attempt order without copying all prior attempts on each retry.
+	for (const attempt of attempts) {
+		const prior = byTask.get(attempt.taskId);
+		if (prior) prior.push(attempt);
+		else byTask.set(attempt.taskId, [attempt]);
+	}
 	const tasks = byTask.size;
 	let passAt1 = 0;
 	let bestAtK = 0;

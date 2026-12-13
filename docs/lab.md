@@ -170,6 +170,21 @@ Ignored files, external services and changes to provider implementations remain
 outside the digest. Keep the harness revision with the run. The `variant` option in
 `runSuite` can label the change under test.
 
+### Timing metric aggregation
+
+`computeMetrics` groups attempts in arrival order. Each attempt is appended once.
+Recomputing a saved report with many retries takes linear work in the number of
+trials. Check this locally with the following synthetic workload, which excludes
+disk reads, model calls and grading. Compare revisions on the same machine.
+
+```sh
+node --conditions=bedrock-source packages/lab/test/metrics.ts
+```
+
+The driver reports median milliseconds per aggregation after four warm-up
+batches. A regression test checks the complete metric vector on 3,000 interleaved
+trials. Wall-clock timings are descriptive and never influence pass or fail.
+
 ## Paired comparison
 
 Run `bedrock lab runs` in the same project as the experiment. Supply two IDs from

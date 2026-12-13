@@ -10,9 +10,11 @@ import {
 	createComputeTool,
 	createEditTool,
 	createOutlineTool,
+	createReadTool,
 	createSaveSkillTool,
 	describeToolCall,
 	extractErrorDigest,
+	extractSymbols,
 	type ToolContext,
 } from "../src/index.ts";
 
@@ -60,6 +62,82 @@ describe("compute tool", () => {
 });
 
 describe("outline tool", () => {
+	it("finds modified methods, constructors and typed arrows without counting control flow or type imports", () => {
+		const code = [
+			"import {",
+			"  type Page,",
+			"} from 'app';",
+			"export class Service {",
+			"  constructor(options: Options = {}) {}",
+			"  static get id(): string { return 'svc'; }",
+			"  private async run<T>(value: T): Promise<T> {",
+			"    for (const item of values) {",
+			"      if (item.ready) {",
+			"        while (active) {",
+			"          switch (item.state) {",
+			"          }",
+			"        }",
+			"      }",
+			"    }",
+			"    return value;",
+			"  }",
+			"  async *#stream() { yield 1; }",
+			"  fetch(",
+			"    onRead: (path: string) => void,",
+			"  ): boolean { return true; }",
+			"}",
+			"let close: () => void = () => {};",
+			"const call = service.fetch(",
+			"  path,",
+			");",
+		].join("\n");
+		expect(extractSymbols(code).map((symbol) => symbol.line)).toEqual([4, 5, 6, 7, 18, 19, 23]);
+	});
+
+	it("still identifies type aliases, Rust, Go, Markdown and Lean declarations", () => {
+		const source = [
+			"type State = 'live' | 'done';",
+			"pub type Word = u16;",
+			"type Count int64",
+			"type Client struct {",
+			"type Item: Send;",
+			"type Keys[T any] []T",
+			"func (s *Service) Save() {}",
+			"## Status",
+			"lemma ready : True := trivial",
+		];
+		expect(extractSymbols(source.join("\n")).map((item) => item.text)).toEqual(source);
+	});
+
+	it("uses the same whole-file tag as a late read window", async () => {
+		const { ctx } = workspace({
+			"src/large.ts": `${"//".padEnd(100, "z").concat("\r\n").repeat(6500)}export function last() {}\r\n`,
+		});
+		const output = await createOutlineTool(ctx).execute("1", { path: "src/large.ts" });
+		const read = await createReadTool(ctx).execute("2", { path: "src/large.ts", offset: 6500, limit: 1 });
+		expect((output.content[0] as { text: string }).text).toContain("6501:export function last()");
+		expect(output.details).toMatchObject({
+			tag: (read.details as { tag: string }).tag,
+			lines: 6501,
+			symbols: 1,
+			truncated: false,
+		});
+	});
+
+	it("paginates symbol rows by source line and can filter late declarations", async () => {
+		const { ctx } = workspace({ "many.ts": "class One {}\n// spacer\nclass Two {}\n// spacer\nclass Three {}\n" });
+		const outline = createOutlineTool(ctx);
+		const first = await outline.execute("1", { path: "many.ts", maxSymbols: 2 });
+		expect(first.details).toMatchObject({ symbols: 2, truncated: true, nextOffset: 4 });
+		expect((first.content[0] as { text: string }).text).toContain("offset 4");
+		const second = await outline.execute("2", { path: "many.ts", offset: 4 });
+		expect(second.details).toMatchObject({ symbols: 1, truncated: false });
+		expect((second.content[0] as { text: string }).text).toContain("5:class Three");
+		const match = await outline.execute("3", { path: "many.ts", query: "THREE", maxSymbols: 1 });
+		expect(match.details).toMatchObject({ symbols: 1, truncated: false });
+		expect((match.content[0] as { text: string }).text).toContain("5:class Three");
+	});
+
 	it("extracts TypeScript, Python, and Lean symbols with line numbers and content tag", async () => {
 		const { ctx } = workspace({
 			"src/math.ts":

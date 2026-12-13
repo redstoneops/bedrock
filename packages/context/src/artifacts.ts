@@ -28,34 +28,60 @@ export interface Truncated {
 	omittedLines: number;
 }
 
-/**
- * Keeps the head and tail of a large output and states plainly what was dropped
- * and how to get it. Deterministic: the same input yields the same note.
- */
-export function truncateOutput(output: string, options: TruncationOptions = {}): Truncated {
-	const maxBytes = options.maxBytes ?? 32 * 1024;
-	const maxLines = options.maxLines ?? 400;
-	const headLines = options.headLines ?? Math.ceil(maxLines / 2);
-	const tailLines = options.tailLines ?? Math.floor(maxLines / 2);
-	const bytes = Buffer.byteLength(output, "utf8");
-	const lines = output.split("\n");
-	const tooBig = bytes > maxBytes || lines.length > maxLines;
-	if (!tooBig) {
-		return {
-			text: output,
-			truncated: false,
-			head: output,
-			tail: output,
-			bytes,
-			lines: lines.length,
-			omittedLines: 0,
-		};
+// Use byte windows so a single very long line never fills both excerpts.
+// Boundary approach inspired by Codex utils/string and oh-my-pi streaming-output.
+function windowText(text: string, bytes: number, side: "head" | "tail"): string {
+	if (bytes <= 0) return "";
+	const data = Buffer.from(side === "head" ? text.slice(0, bytes) : text.slice(-bytes));
+	if (data.length <= bytes) return data.toString();
+	if (side === "head") {
+		let end = bytes;
+		while ((data[end] & 0xc0) === 0x80) end--;
+		return data.toString("utf8", 0, end);
 	}
-	const head = lines.slice(0, headLines).join("\n");
-	const tail = lines.slice(-tailLines).join("\n");
-	const omittedLines = Math.max(0, lines.length - headLines - tailLines);
-	const note = `\n... [${omittedLines} lines / ${bytes} bytes omitted; full output stored as an artifact. Query it with grep or the read tool instead of re-running the command.] ...\n`;
-	return { text: `${head}${note}${tail}`, truncated: true, head, tail, bytes, lines: lines.length, omittedLines };
+	let start = data.length - bytes;
+	while ((data[start] & 0xc0) === 0x80) start++;
+	return data.toString("utf8", start);
+}
+
+function countLines(text: string): number {
+	let count = 1;
+	for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) count++;
+	return count;
+}
+
+function excerpt(text: string, bytes: number, lines: number, side: "head" | "tail"): string {
+	if (lines === 0 || bytes === 0) return "";
+	const window = windowText(text, bytes, side);
+	const split = window.split("\n");
+	return (side === "head" ? split.slice(0, lines) : split.slice(-lines)).join("\n");
+}
+
+/** Includes the marker in the byte budget. The original remains available to the caller. */
+export function truncateOutput(output: string, options: TruncationOptions = {}): Truncated {
+	const maxBytes = Math.max(0, Math.floor(options.maxBytes ?? 32 * 1024));
+	const maxLines = Math.max(0, Math.floor(options.maxLines ?? 400));
+	const bytes = Buffer.byteLength(output);
+	const lines = countLines(output);
+	if (bytes <= maxBytes && lines <= maxLines) {
+		return { text: output, truncated: false, head: output, tail: output, bytes, lines, omittedLines: 0 };
+	}
+	const headLines = Math.max(0, Math.min(maxLines, options.headLines ?? Math.ceil(maxLines / 2)));
+	const tailLines = Math.max(0, Math.min(maxLines - headLines, options.tailLines ?? Math.floor(maxLines / 2)));
+	const note = (omitted: number, dropped = bytes) =>
+		`\n... [${omitted} lines / ${dropped} bytes omitted. Use the artifact handle if available.] ...\n`;
+	const short = note(lines).length > maxBytes;
+	const marker = ".".repeat(Math.min(maxBytes, 3));
+	const room = maxBytes - (short ? marker.length : note(lines).length);
+	const first = !tailLines ? room : Math.ceil(room / 2);
+	let head = excerpt(output, first, headLines, "head");
+	const tail = excerpt(output, room - Buffer.byteLength(head), tailLines, "tail");
+	if (tailLines && Buffer.byteLength(tail) < room - first)
+		head = excerpt(output, room - Buffer.byteLength(tail), headLines, "head");
+	const omittedLines = Math.max(0, lines - (head ? countLines(head) : 0) - (tail ? countLines(tail) : 0));
+	const dropped = bytes - Buffer.byteLength(head) - Buffer.byteLength(tail);
+	const text = head + (short ? marker : note(omittedLines, dropped)) + tail;
+	return { text, truncated: true, head, tail, bytes, lines, omittedLines };
 }
 
 export type ArtifactSink = { kind: "file"; root: string } | { kind: "memory" };

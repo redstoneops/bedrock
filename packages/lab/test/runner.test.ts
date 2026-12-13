@@ -12,6 +12,7 @@ import {
 	loadTerminalBenchTasks,
 	runHoldout,
 	runSuite,
+	taskDigest,
 } from "../src/index.ts";
 
 const suitePath = join(import.meta.dirname, "..", "..", "..", "evals", "bedrock-hard", "suite.json");
@@ -44,6 +45,19 @@ describe("mission runner with an independent holdout", () => {
 	it("loads the bundled suite with absolute fixture paths", () => {
 		expect(suite.tasks.length).toBeGreaterThanOrEqual(3);
 		expect(suite.tasks.every((task) => task.fixture?.startsWith("/"))).toBe(true);
+	});
+
+	it("distinguishes changed task inputs without recording the fixture path", () => {
+		const task = rangeOnly.tasks[0];
+		const held = Buffer.from("private grader");
+		const digest = taskDigest(task, "tree", held);
+		expect(digest).toMatch(/^[a-f0-9]{64}$/);
+		expect(taskDigest({ ...task, fixture: "a different path" }, "tree", held)).toBe(digest);
+		expect(taskDigest(task, "other", held)).not.toBe(digest);
+		expect(taskDigest(task, "tree", Buffer.from("changed grader"))).not.toBe(digest);
+		expect(taskDigest({ ...task, goal: "changed" }, "tree", held)).not.toBe(digest);
+		expect(taskDigest({ ...task, gate: ["true"] }, "tree", held)).not.toBe(digest);
+		expect(taskDigest({ ...task, holdout: ["true"] }, "tree", held)).not.toBe(digest);
 	});
 
 	it("withholds the evaluator file from setup, the worktree and its Git history", async () => {

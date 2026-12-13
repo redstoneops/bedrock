@@ -1,0 +1,51 @@
+// Snapshot a small status panel from current observations whenever the screen changes.
+import type { MissionView } from "./view.ts";
+
+export type LivePanel = "checks" | "status" | "cost" | "tasks";
+
+export function livePanel(view: MissionView, name: LivePanel): { title: string; lines: string[] } {
+	switch (name) {
+		case "checks":
+			return {
+				title: "VERIFICATION CHECKS",
+				lines: view.gate.length
+					? view.gate.map(
+							(row) =>
+								`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
+						)
+					: ["No automated checks recorded."],
+			};
+		case "status":
+			return {
+				title: "SESSION STATUS",
+				lines: [
+					`Mode: ${view.layout === "chat" ? "quick (no gate)" : view.proof?.review ? "mission (for review)" : "mission"}`,
+					`Access: ${view.access ?? "unknown"}`,
+					`State: ${view.busy ? "busy" : "idle"} · ${view.phase}`,
+					`Goal: ${view.goal || "not set"}`,
+					`Workspace: ${view.workspace || "not reported"}`,
+					`Workers observed: ${view.workers.size}`,
+				],
+			};
+		case "cost":
+			return {
+				title: "COST ESTIMATE",
+				lines: [
+					`Estimated spend: $${view.costUsd.toFixed(4)}`,
+					`Mission budget: ${view.budgetUsd === undefined ? "not set" : `$${view.budgetUsd.toFixed(2)}`}`,
+					"Provider billing and subscription limits may differ.",
+				],
+			};
+		case "tasks": {
+			const items = view.todos;
+			const done = items.filter((item) => item.status === "completed").length;
+			const icons = { completed: "✓", in_progress: "▸", cancelled: "×", pending: "○" };
+			return {
+				title: `TASKS CHECKLIST (${done}/${items.length})`,
+				lines: items.length
+					? items.map((item, index) => `${icons[item.status]} ${index + 1}. ${item.text} [${item.status}]`)
+					: ["No task checklist items recorded yet."],
+			};
+		}
+	}
+}

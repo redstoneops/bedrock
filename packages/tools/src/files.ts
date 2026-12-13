@@ -153,7 +153,7 @@ Operations:
 - CUT N deletes line N, CUT N*=M* deletes N..M
 - INS.PRE N / INS.POST N insert before or after line N
 
-All line numbers refer to the file as you read it; operations do not shift each other. A patch may contain several sections. If the file changed since the read the whole patch is rejected.`;
+All line numbers refer to the file as you read it; operations do not shift each other. Use one section per file. Keep insertions on the outer edges of any replaced range. If the file changed since the read the whole patch is rejected.`;
 
 const editParameters = obj({
 	patch: str({ description: "One or more ¶path#TAG sections with PUT/CUT/INS operations." }),
@@ -182,9 +182,15 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 				added: number;
 				removed: number;
 			}> = [];
+			const targets = new Set<string>();
 			for (const section of parsed.sections) {
 				const resolved = resolveInside(ctx.workspace, section.path);
 				if (!resolved.ok) return failure(resolved.error);
+				if (targets.has(resolved.absolute))
+					return failure(
+						`Repeated file ${resolved.relative}. Put all operations for one path in a single section.`,
+					);
+				targets.add(resolved.absolute);
 				const permission = ctx.sandbox.check({ tool: "edit", paths: [resolved.absolute] });
 				if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
 				if (

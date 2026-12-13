@@ -54,7 +54,9 @@ export interface SectionSpec {
 export function parseSectionHeader(line: string): SectionSpec | null {
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("¶") && !trimmed.startsWith("[")) return null;
-	const inner = trimmed.replace(/^[¶[]/, "").replace(/\]$/, "");
+	const wrapped = trimmed.startsWith("[");
+	if (wrapped && !trimmed.endsWith("]")) return null;
+	const inner = wrapped ? trimmed.slice(1, -1) : trimmed.slice(1);
 	const match = /^(.+?)(?:#([0-9A-Fa-f]{4}))?$/.exec(inner);
 	if (!match) return null;
 	const path = match[1].trim();
@@ -128,6 +130,17 @@ const PUT_RE = /^PUT\s+(?:(\d+)(?:\.([=*<>])(\d*))?|\.([<>]))$/;
 const CUT_RE = /^CUT\s+(\d+)(?:\*=(\d+)\*)?$/;
 const INS_RE = /^INS\.(PRE|POST)\s+(\d+)$/;
 
+// Inside an operation, bracketed lines are usually array syntax. Keep legacy
+// bare path sections when a file-like header is followed by a new operation.
+export function patchHeader(lines: string[], index: number, inSection: boolean): SectionSpec | null {
+	const raw = lines[index];
+	const header = parseSectionHeader(raw);
+	if (!header || !inSection || header.tag || raw.trimStart().startsWith("¶")) return header;
+	if (!raw.startsWith("[") || !/^[^,\s]+[./][^,\s]+$/.test(header.path)) return null;
+	const next = lines[index + 1]?.trim() ?? "";
+	return PUT_RE.test(next) || CUT_RE.test(next) || INS_RE.test(next) ? header : null;
+}
+
 /**
  * Parses a hashline patch into sections of ops. Lines that are not headers or
  * operations are content for the preceding operation.
@@ -143,8 +156,8 @@ export function parsePatch(patch: string): ParseResult {
 		op = undefined;
 	};
 
-	for (const raw of lines) {
-		const header = parseSectionHeader(raw);
+	for (const [index, raw] of lines.entries()) {
+		const header = patchHeader(lines, index, section !== undefined);
 		if (header) {
 			flush();
 			section = { path: header.path, tag: header.tag, ops: [] };
@@ -301,6 +314,18 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 		else push(after, op.end, op.lines);
 	}
 
+	// Insertions on an outer edge remain well-defined after replacement.
+	// An interior insertion used to disappear when the loop crossed the range.
+	for (const [start, { end }] of replaces) {
+		for (let line = start; line < end; line++) {
+			if (after.has(line) || before.has(line + 1))
+				return {
+					ok: false,
+					error: `Insertion inside replaced lines ${start}..${end} in ${section.path}. Include it in the replacement text.`,
+				};
+		}
+	}
+
 	const output: string[] = [];
 	const preview: string[] = [];
 	let added = 0;
@@ -330,8 +355,9 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 		} else {
 			output.push(lines[index]);
 		}
-		if (after.has(lineNumber)) {
-			const inserted = after.get(lineNumber) ?? [];
+		const lastLine = index + 1;
+		if (after.has(lastLine)) {
+			const inserted = after.get(lastLine) ?? [];
 			output.push(...inserted);
 			added += inserted.length;
 		}

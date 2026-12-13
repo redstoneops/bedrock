@@ -20,9 +20,10 @@ import {
 } from "@earendil-works/pi-tui";
 import { commandHelp, commandsFor, shortcuts } from "./commands.ts";
 import { InterruptConfirmation } from "./interrupt.ts";
+import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
-import { toolDetails } from "./tool-cards.ts";
+import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
 
 const GRAY = "\u001b[90m";
@@ -57,7 +58,7 @@ export interface MissionAppOptions {
 	onSideChat?: (question: string) => void;
 	/** Prompts from earlier sessions, oldest first; ↑ in the editor recalls them. */
 	history?: string[];
-	/** Called with every submitted prompt or command (never answers to questions or secrets). */
+	/** Called with prompts to persist, excluding answers, secrets, login commands and history queries. */
 	onHistory?: (text: string) => void;
 	/** Ticks the clock and spinner; 0 disables (tests). */
 	tickMs?: number;
@@ -69,7 +70,10 @@ export class MissionApp {
 	readonly terminal: Terminal;
 	readonly tui: TuiMainScreen;
 	readonly cockpit: MissionControl;
-	readonly editor: Editor;
+	readonly #mainEditor: Editor;
+	readonly #sideEditor: Editor;
+	readonly #recent = new Set<string>();
+	#replyEditor?: Editor;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
 	#answer?: (text: string | undefined) => void;
@@ -83,7 +87,7 @@ export class MissionApp {
 	});
 	#started = false;
 	#asking = false;
-	#askWaiters: Array<() => void> = [];
+	#askWaiters: Array<(show: boolean) => void> = [];
 
 	constructor(options: MissionAppOptions = {}) {
 		this.#options = options;
@@ -97,32 +101,48 @@ export class MissionApp {
 		this.tui = new TuiMainScreen(this.terminal);
 		this.cockpit = new MissionControl(this.view);
 		this.cockpit.input = false;
-		this.editor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		this.#mainEditor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		this.#sideEditor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
 		const commands = new CombinedAutocompleteProvider(
 			commandsFor(this.view.layout).map(({ name, description }) => ({ name, description })),
 			process.cwd(),
 			null,
 		);
-		this.editor.setAutocompleteProvider({
-			triggerCharacters: ["/"],
-			getSuggestions: (lines, row, col, options) =>
-				!this.#answer && row === 0 && /^\/\S*$/.test(lines[0]?.slice(0, col))
-					? commands.getSuggestions(lines, row, col, { ...options, force: false })
-					: Promise.resolve(null),
-			applyCompletion: (...args) => commands.applyCompletion(...args),
-		});
-		this.editor.onSubmit = (text) => this.#submit(text);
-		for (const entry of options.history ?? []) this.editor.addToHistory(entry);
+		for (const editor of [this.#mainEditor, this.#sideEditor]) {
+			editor.setAutocompleteProvider({
+				triggerCharacters: ["/"],
+				getSuggestions: (lines, row, col, options) =>
+					!this.#answer && row === 0 && /^\/\S*$/.test(lines[0]?.slice(0, col))
+						? commands.getSuggestions(lines, row, col, { ...options, force: false })
+						: Promise.resolve(null),
+				applyCompletion: (...args) => commands.applyCompletion(...args),
+			});
+			editor.onSubmit = (text) => this.#submit(text);
+		}
+		for (const entry of options.history?.slice(-1000) ?? []) this.#remember(entry);
 		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
-			const editorRows = Math.max(3, this.editor.render(width).length);
+			const editorRows = Math.max(3, (this.#replyEditor ?? this.editor).render(width).length);
 			return Math.max(6, this.terminal.rows - editorRows);
 		};
 		this.tui.addChild(this.cockpit);
 		this.tui.addChild(this.editor);
 		this.tui.setFocus(this.editor);
 		this.tui.addInputListener((data) => this.#globalKey(data));
+	}
+
+	/** The main prompt and Side Chat have independent undo, cursor and paste state. */
+	get editor(): Editor {
+		return this.view.sideChat.focus === "sidechat" ? this.#sideEditor : this.#mainEditor;
+	}
+
+	#focusChat(focus: "sidechat" | "main"): void {
+		if (focus === this.view.sideChat.focus || this.#replyEditor) return;
+		this.tui.removeChild(this.editor);
+		this.view.sideChat.focus = focus;
+		this.tui.addChild(this.editor);
+		this.tui.setFocus(this.editor);
 	}
 
 	/** Takes over the terminal. */
@@ -157,6 +177,7 @@ export class MissionApp {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		for (const finish of this.#askWaiters.splice(0)) finish(false);
 		this.#interrupt.reset();
 		this.#closePicker?.();
 		this.#answer?.(undefined);
@@ -171,7 +192,7 @@ export class MissionApp {
 		this.view.apply(event);
 		const panel = this.view.panel;
 		if (panel?.toolsQuery !== undefined && (event.type === "tool_call" || event.type === "tool_progress"))
-			panel.lines = toolDetails(this.view, panel.toolsQuery, this.terminal.columns);
+			panel.toolsWidth = undefined;
 		if (event.type === "mission_start" || event.type === "mission_finish") this.#syncTicker();
 		this.tui.requestRender();
 	}
@@ -185,6 +206,7 @@ export class MissionApp {
 	setCost(usd: number, budgetUsd?: number): void {
 		this.view.costUsd = usd;
 		if (budgetUsd !== undefined) this.view.budgetUsd = budgetUsd;
+		if (this.view.panel?.live === "cost") this.tui.requestRender();
 	}
 
 	/** Shows longer command output without truncating the transcript. */
@@ -262,11 +284,14 @@ export class MissionApp {
 				this.#closePicker = undefined;
 				overlay.hide();
 				resolve(value);
+				this.#nextQuestion();
 			};
 			const cancel = () => close();
 			const picker = new Picker(title, items, Math.max(1, Math.min(10, this.terminal.rows - 7)), close, {
 				...pickerOptions,
-				interruptHint: () => this.view.interruptHint,
+				interruptHint: () =>
+					this.view.interruptHint ??
+					(!this.#asking && this.#askWaiters.length ? " Question waiting · Esc to answer" : undefined),
 			});
 			const overlay = this.tui.showOverlay(picker, { width: "85%", maxHeight: "95%", anchor: "center" });
 			this.#closePicker = cancel;
@@ -283,28 +308,38 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
+	#nextQuestion(): void {
+		if (!this.#askWaiters.length) return;
+		// Let the selected command open its next picker first.
+		queueMicrotask(() => {
+			if (!this.#asking && !this.#closePicker && !this.#answer) this.#askWaiters.shift()?.(true);
+		});
+	}
+
 	/** Shows a prompt (picking among suggested options or entering custom text; Esc resolves undefined). */
 	ask(question: string, options?: string[], signal?: AbortSignal): Promise<string | undefined> {
 		if (signal?.aborted) return Promise.resolve(undefined);
-		if (this.#asking) {
-			return new Promise<void>((resolve) => {
+		if (this.#asking || this.#closePicker || this.#answer) {
+			return new Promise((resolve) => {
 				const onAbort = () => {
-					const idx = this.#askWaiters.indexOf(wake);
+					const idx = this.#askWaiters.indexOf(finish);
 					if (idx >= 0) this.#askWaiters.splice(idx, 1);
-					resolve();
+					finish(false);
+					this.tui.requestRender();
 				};
-				const wake = () => {
+				const finish = (show: boolean) => {
 					signal?.removeEventListener("abort", onAbort);
-					resolve();
+					resolve(show ? this.ask(question, options, signal) : undefined);
 				};
 				signal?.addEventListener("abort", onAbort, { once: true });
-				this.#askWaiters.push(wake);
-			}).then(() => (signal?.aborted ? undefined : this.ask(question, options, signal)));
+				this.#askWaiters.push(finish);
+				this.tui.requestRender();
+			});
 		}
 		this.#asking = true;
 		return this.#ask(question, options, false, signal).finally(() => {
 			this.#asking = false;
-			this.#askWaiters.shift()?.();
+			this.#nextQuestion();
 		});
 	}
 
@@ -357,6 +392,13 @@ export class MissionApp {
 			return Promise.resolve(undefined);
 		}
 		if (secret) this.#secret = "";
+		// Keep the draft editor intact, including its undo state, paste markers and cursor.
+		const reply = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		if (!secret) reply.onSubmit = (text) => this.#answer?.(text.trim());
+		this.#replyEditor = reply;
+		this.tui.removeChild(this.editor);
+		this.tui.addChild(reply);
+		this.tui.setFocus(reply);
 		this.view.question = questionText;
 		this.tui.requestRender();
 		return new Promise((resolve) => {
@@ -366,27 +408,58 @@ export class MissionApp {
 				this.view.question = undefined;
 				this.#secret = undefined;
 				this.#answer = undefined;
+				this.#replyEditor = undefined;
+				this.tui.removeChild(reply);
+				this.tui.addChild(this.editor);
+				this.tui.setFocus(this.editor);
 				this.tui.requestRender();
 				resolve(text);
+				this.#nextQuestion();
 			};
 			signal?.addEventListener("abort", cancel, { once: true });
 		});
 	}
 
-	#submit(text: string): void {
-		const trimmed = text.trim();
-		this.editor.setText("");
-		if (this.#answer) {
-			if (this.#secret !== undefined) return;
-			this.#answer(trimmed);
+	#remember(text: string): boolean {
+		if (!text.trim() || /^\s*\/(?:login|history)(?:\s|$)/i.test(text)) return false;
+		this.#mainEditor.addToHistory(text);
+		this.#sideEditor.addToHistory(text);
+		// The CLI limits saved entries to 20,000 characters.
+		if (text.length > 20_000) return true;
+		this.#recent.delete(text);
+		this.#recent.add(text);
+		if (this.#recent.size > 1000) {
+			const oldest = this.#recent.values().next().value;
+			if (oldest !== undefined) this.#recent.delete(oldest);
+		}
+		return true;
+	}
+
+	// Search inspiration: Codex chat_composer_history.rs (Apache-2.0). Arrow history stays separate.
+	async #history(query = ""): Promise<void> {
+		const entries = Array.from(this.#recent).reverse();
+		if (!entries.length) {
+			this.note("No saved prompts yet. Send a prompt first.");
 			return;
 		}
-		if (trimmed.length === 0) return;
-		// A user may inadvertently paste a credential as a login argument.
-		if (!/^\/login(?:\s|$)/i.test(trimmed)) {
-			this.editor.addToHistory(trimmed);
-			this.#options.onHistory?.(trimmed);
+		const chosen = await this.choose(
+			"History · Enter to edit",
+			entries.map((value) => ({ value, label: toolText(value).replace(/\s+/gu, " ") })),
+			undefined,
+			{ initialQuery: toolText(query) },
+		);
+		if (chosen !== undefined) {
+			this.editor.setText(chosen);
+			this.tui.requestRender();
 		}
+	}
+
+	#submit(text: string): void {
+		if (this.#answer) return;
+		const trimmed = text.trim();
+		this.editor.setText("");
+		if (trimmed.length === 0) return;
+		if (this.#remember(trimmed)) this.#options.onHistory?.(trimmed);
 		if (trimmed.startsWith("/")) {
 			const boundary = trimmed.search(/\s/);
 			this.#command(
@@ -395,14 +468,15 @@ export class MissionApp {
 			);
 			return;
 		}
-		this.view.scroll = 0;
 		this.view.panel = undefined;
 		if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
+			this.view.sideChat.scroll = 0;
 			this.view.sideChat.messages.push({ role: "user", text: trimmed });
 			this.#options.onSideChat?.(trimmed);
 			this.tui.requestRender();
 			return;
 		}
+		this.view.scroll = 0;
 		if (this.view.busy && this.view.layout === "mission") {
 			this.view.note(`(steering) ${trimmed}`, "user");
 		} else if (!this.view.busy) {
@@ -424,6 +498,9 @@ export class MissionApp {
 			return;
 		}
 		switch (command) {
+			case "history":
+				void this.#history(args);
+				break;
 			case "help":
 				this.showPanel("COMMANDS  ·  Ctrl+P to run  ·  /help <topic>", commandHelp(this.view.layout, args));
 				break;
@@ -439,35 +516,14 @@ export class MissionApp {
 					lines: toolDetails(this.view, args, this.terminal.columns),
 					offset: 0,
 					toolsQuery: args,
+					toolsWidth: this.terminal.columns,
 				};
 				break;
-			case "checks":
-				this.showPanel(
-					"VERIFICATION CHECKS",
-					this.view.gate.length
-						? this.view.gate.map(
-								(row) =>
-									`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
-							)
-						: ["No automated checks recorded."],
-				);
-				break;
-			case "status":
-				this.showPanel("SESSION STATUS", [
-					`Mode: ${this.view.layout === "chat" ? "quick (no gate)" : this.view.proof?.review ? "mission (for review)" : "mission"}`,
-					`Access: ${this.view.access ?? "unknown"}`,
-					`State: ${this.view.busy ? "busy" : "idle"} · ${this.view.phase}`,
-					`Goal: ${this.view.goal || "not set"}`,
-					`Workspace: ${this.view.workspace || "not reported"}`,
-					`Workers observed: ${this.view.workers.size}`,
-				]);
-				break;
+			case "tasks":
 			case "cost":
-				this.showPanel("COST ESTIMATE", [
-					`Estimated spend: $${this.view.costUsd.toFixed(4)}`,
-					`Mission budget: ${this.view.budgetUsd === undefined ? "not set" : `$${this.view.budgetUsd.toFixed(2)}`}`,
-					"Provider billing and subscription limits may differ.",
-				]);
+			case "status":
+			case "checks":
+				this.view.panel = { ...livePanel(this.view, command), live: command, offset: 0 };
 				break;
 			case "agents":
 				this.view.expanded = this.view.expanded === "agents" ? "none" : "agents";
@@ -483,27 +539,6 @@ export class MissionApp {
 				for (const row of this.view.gate)
 					this.view.note(`${row.status === "passed" ? "✓" : "✗"} ${row.name}${row.holdout ? " (holdout)" : ""}`);
 				break;
-			case "tasks": {
-				const items = this.view.todos;
-				const done = items.filter((item) => item.status === "completed").length;
-				this.showPanel(
-					`TASKS CHECKLIST (${done}/${items.length})`,
-					items.length === 0
-						? ["No task checklist items recorded yet."]
-						: items.map((item, idx) => {
-								const icon =
-									item.status === "completed"
-										? "✓"
-										: item.status === "in_progress"
-											? "▸"
-											: item.status === "cancelled"
-												? "×"
-												: "○";
-								return `${icon} ${idx + 1}. ${item.text} [${item.status}]`;
-							}),
-				);
-				break;
-			}
 			case "clear":
 				this.view.conversation = [];
 				break;
@@ -511,19 +546,21 @@ export class MissionApp {
 				const arg = args.trim();
 				if (arg === "close" || arg === "off") {
 					this.view.sideChat.open = false;
-					this.view.sideChat.focus = "main";
+					this.#focusChat("main");
 				} else if (arg === "clear") {
+					this.view.sideChat.scroll = 0;
 					this.view.sideChat.messages = [];
 				} else if (arg === "main") {
-					if (this.view.sideChat.open) this.view.sideChat.focus = "main";
+					if (this.view.sideChat.open) this.#focusChat("main");
 				} else if (arg) {
 					this.view.sideChat.open = true;
-					this.view.sideChat.focus = "sidechat";
+					this.#focusChat("sidechat");
+					this.view.sideChat.scroll = 0;
 					this.view.sideChat.messages.push({ role: "user", text: arg });
 					this.#options.onSideChat?.(arg);
 				} else {
 					this.view.sideChat.open = !this.view.sideChat.open;
-					this.view.sideChat.focus = this.view.sideChat.open ? "sidechat" : "main";
+					this.#focusChat(this.view.sideChat.open ? "sidechat" : "main");
 				}
 				break;
 			}
@@ -566,10 +603,15 @@ export class MissionApp {
 			return { consume: true };
 		}
 		if (
+			!this.#answer &&
 			this.editor.isShowingAutocomplete() &&
 			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
 		)
 			return undefined;
+		if (!this.#answer && matchesKey(data, "ctrl+r")) {
+			void this.#history();
+			return { consume: true };
+		}
 		if (!this.#answer && matchesKey(data, "ctrl+p")) {
 			const commands = commandsFor(this.view.layout).map(({ name, description }) => ({
 				value: name,
@@ -582,7 +624,8 @@ export class MissionApp {
 			]).then((command) => {
 				if (command === "goal" || command === "cheering-goal" || command === "btw" || command === "install-skill") {
 					const prefix = command === "install-skill" ? "/skills add" : `/${command}`;
-					this.editor.setText(`${prefix} ${this.editor.getText()}`);
+					// setText clears pi's paste registry, so expand markers before replacing the draft.
+					this.editor.setText(`${prefix} ${this.editor.getExpandedText()}`);
 					this.tui.requestRender();
 				} else if (command) this.#command(command, "");
 			});
@@ -594,7 +637,15 @@ export class MissionApp {
 				this.tui.requestRender();
 				return { consume: true };
 			}
-			const page = Math.max(1, this.cockpit.rows() - (this.view.busy ? 6 : 5));
+			const { pageSize: page, last } = this.view.panel.viewport ?? {
+				pageSize: 1,
+				last: Math.max(0, this.view.panel.lines.length - 1),
+			};
+			if (matchesKey(data, "home") || matchesKey(data, "end")) {
+				this.view.panel.offset = matchesKey(data, "home") ? 0 : last;
+				this.tui.requestRender();
+				return { consume: true };
+			}
 			const delta = matchesKey(data, "up")
 				? -1
 				: matchesKey(data, "down")
@@ -605,8 +656,7 @@ export class MissionApp {
 							? page
 							: 0;
 			if (delta !== 0) {
-				const max = Math.max(0, this.view.panel.lines.length - page);
-				this.view.panel.offset = Math.max(0, Math.min(max, this.view.panel.offset + delta));
+				this.view.panel.offset = Math.max(0, Math.min(last, this.view.panel.offset + delta));
 				this.tui.requestRender();
 				return { consume: true };
 			}
@@ -614,14 +664,17 @@ export class MissionApp {
 			this.view.panel = undefined;
 			this.tui.requestRender();
 		}
-		// PgUp/PgDn scroll the transcript; End (or any submit) jumps back to the live end.
+		// While following the transcript, End belongs to the editor.
+		const side = this.view.sideChat.focus === "sidechat" ? this.view.sideChat : undefined;
+		const scroll = side ? (side.scroll ?? 0) : this.view.scroll;
 		if (
 			!this.#closePicker &&
-			(matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || matchesKey(data, "end"))
+			(matchesKey(data, "pageUp") || matchesKey(data, "pageDown") || (matchesKey(data, "end") && scroll > 0))
 		) {
-			const page = Math.max(3, this.terminal.rows - 10);
-			if (matchesKey(data, "end")) this.view.scroll = 0;
-			else this.view.scroll = Math.max(0, this.view.scroll + (matchesKey(data, "pageUp") ? page : -page));
+			const page = side ? (side.pageSize ?? 1) : Math.max(3, this.terminal.rows - 10);
+			const next = matchesKey(data, "end") ? 0 : Math.max(0, scroll + (matchesKey(data, "pageUp") ? page : -page));
+			if (side) side.scroll = next;
+			else this.view.scroll = next;
 			this.tui.requestRender();
 			return { consume: true };
 		}
@@ -641,7 +694,7 @@ export class MissionApp {
 				return { consume: true };
 			}
 			if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
-				this.view.sideChat.focus = "main";
+				this.#focusChat("main");
 				this.tui.requestRender();
 				return { consume: true };
 			}
@@ -656,11 +709,12 @@ export class MissionApp {
 			return undefined;
 		}
 		if (matchesKey(data, "ctrl+o")) {
+			if (this.#answer) return { consume: true };
 			if (!this.view.sideChat.open) {
 				this.view.sideChat.open = true;
-				this.view.sideChat.focus = "sidechat";
+				this.#focusChat("sidechat");
 			} else {
-				this.view.sideChat.focus = this.view.sideChat.focus === "sidechat" ? "main" : "sidechat";
+				this.#focusChat(this.view.sideChat.focus === "sidechat" ? "main" : "sidechat");
 			}
 			this.tui.requestRender();
 			return { consume: true };

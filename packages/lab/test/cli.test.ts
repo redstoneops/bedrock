@@ -100,6 +100,17 @@ describe("lab command", () => {
 		const { run, status, stderr } = lab({}, "--turns", "5", "--attempts", "2");
 		expect(status, stderr).toBe(0);
 		expect(run.attempts.map((a) => a.holdoutPassed)).toEqual([true, true]);
+		expect(run.plan).toMatchObject({ tasks: ["add"], reserved: [], attemptsPerTask: 2 });
+		expect(run.attempts[0].inputs).toMatchObject({
+			taskDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+			workerModels: ["script/scripted"],
+			maxAttempts: 1,
+			parallel: 1,
+			turnCap: 5,
+			modelPlanning: false,
+		});
+		expect(run.attempts[0].inputs).toEqual(run.attempts[1].inputs);
+		expect(run.attempts.map((a) => a.attempt)).toEqual([1, 2]);
 		expect(stderr).not.toContain("No more faux responses");
 	});
 });

@@ -171,6 +171,7 @@ export interface ScoutReport {
 	contextFiles: string[];
 	/** Human- and agent-readable notes: conventions, gotchas, CI config. */
 	notes: string[];
+	/** Only services actually probed. Absence does not mean that a tool is missing. */
 	services: { name: string; reachable: boolean; detail?: string }[];
 }
 

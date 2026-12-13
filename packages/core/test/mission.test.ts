@@ -102,7 +102,7 @@ function aiWith(responses: FauxResponseStep[]): {
 }
 
 describe("runMission", () => {
-	it("passes only when the gate passes, and reports the tree hash", async () => {
+	it("rejects a worker replacing the test command with unconditional success", async () => {
 		const original = JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } });
 		const root = repo({ "package.json": original });
 		const task = mission(root);
@@ -126,12 +126,15 @@ describe("runMission", () => {
 			artifacts: new ArtifactStore({ kind: "memory" }),
 			ledger: ledger as unknown as LedgerSink & never,
 			eventLog: new EventLog({ sessionId: createId("session") }),
+			guardFinish: false,
 			maxAttempts: 1,
 			worktreeRoot: worktreeRoot(),
 		});
 		expect(result.results[0].treeHash).toMatch(/^[0-9a-f]{40}$/);
-		expect(result.finalState).toBe("passed");
-		expect(result.proof.summary).toContain("gate passed");
+		expect(result.finalState).toBe("unverified");
+		expect(result.winner).toBeUndefined();
+		expect(result.proof.risks.join(" ")).toContain("script");
+		expect(readFileSync(join(root, "package.json"), "utf8")).toBe(original);
 		expect(result.gate.checks.length).toBeGreaterThan(0);
 		ledger.close();
 	});
@@ -269,8 +272,14 @@ describe("runMission", () => {
 });
 
 describe("completion guarantees", () => {
-	const failing = JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } });
-	const fixed = JSON.stringify({ scripts: { test: 'node -e "process.exit(0)"' } });
+	const failing = "module.exports = 41;";
+	const fixed = "module.exports = 42;";
+	const brokenRepo = () =>
+		repo({
+			"package.json": JSON.stringify({ scripts: { test: "node check.js" } }),
+			"check.js": "require('node:assert').strictEqual(require('./answer.js'), 42);",
+			"answer.js": failing,
+		});
 	const run = (root: string, ai: Ai, extra: Partial<Parameters<typeof runMission>[0]> = {}) =>
 		runMission({
 			mission: mission(root),
@@ -283,13 +292,13 @@ describe("completion guarantees", () => {
 			...extra,
 		});
 	const writeFix = fauxAssistantMessage([
-		fauxToolCall("write", { path: "package.json", content: `¶package.json#${contentTag(failing)}\n${fixed}` }),
+		fauxToolCall("write", { path: "answer.js", content: `¶answer.js#${contentTag(failing)}\n${fixed}` }),
 	]);
 	const finish = (summary: string) =>
 		fauxAssistantMessage([fauxToolCall("finish", { summary, checks: [], unverified: [] })]);
 
 	it("rejects a premature finish with the failing output and keeps the worker going", async () => {
-		const root = repo({ "package.json": failing });
+		const root = brokenRepo();
 		const seen: string[] = [];
 		const { ai } = aiWith([
 			finish("done, trust me"),
@@ -298,22 +307,123 @@ describe("completion guarantees", () => {
 				seen.push(JSON.stringify(last));
 				return writeFix;
 			},
-			finish("fixed the test script"),
+			finish("fixed the implementation"),
 		]);
 		const result = await run(root, ai);
 		expect(seen[0]).toContain("finish rejected");
 		expect(result.finalState).toBe("passed");
 	});
 
+	it("preserves concurrent user edits and never claims delivery when apply is blocked", async () => {
+		const root = brokenRepo();
+		const { ai } = aiWith([writeFix, finish("fixed")]);
+		const result = await run(root, ai, {
+			onEvent: (event) => {
+				if (event.type === "verification") writeFileSync(join(root, "notes.txt"), "mine");
+			},
+		});
+		expect(result.winner?.gate.passed).toBe(true);
+		expect(result.finalState).toBe("unverified");
+		expect(result.proof.summary).toContain("checkout changed");
+		expect(result.proof.checkpoints).toHaveLength(1);
+		expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("mine");
+		expect(readFileSync(join(root, "answer.js"), "utf8")).toBe(failing);
+	});
+
+	it("stops before starting a worker when approval is declined or removes a user check", async () => {
+		const root = brokenRepo();
+		const { ai } = aiWith([]);
+		await expect(run(root, ai, { approveGate: async (gate) => ({ ...gate, approved: false }) })).rejects.toThrow(
+			"declined",
+		);
+		await expect(
+			run(root, ai, {
+				mission: mission(root, ["test -f done"]),
+				approveGate: async (gate) => ({ ...gate, approved: true, checks: [] }),
+			}),
+		).rejects.toThrow("every user command");
+	});
+
+	it("rejects confidence on an unchanged tree, even when every visible check passes", async () => {
+		const root = repo({ "package.json": JSON.stringify({ scripts: { test: "true" } }) });
+		const result = await run(root, aiWith([finish("I fixed everything")]).ai);
+		expect(result.finalState).toBe("unverified");
+		expect(result.proof.summary).toContain("unchanged workspace");
+		expect(result.winner).toBeUndefined();
+	});
+
+	it("requires an extension holdout, keeps it out of worker context and ignores observer edits", async () => {
+		const root = brokenRepo();
+		const seen: string[] = [];
+		const { ai } = aiWith([
+			(ctx) => {
+				seen.push(JSON.stringify(ctx));
+				return writeFix;
+			},
+			finish("fixed"),
+		]);
+		const result = await run(root, ai, {
+			extensions: [
+				{
+					name: "quality",
+					context: "Check the edge case.",
+					checks: [{ name: "extra", command: "test -f hidden.marker", visibility: "holdout" }],
+					onEvent(event) {
+						if (event.type === "verification") event.result.passed = true;
+					},
+				},
+			],
+		});
+		expect(seen[0]).toContain("Check the edge case.");
+		expect(seen[0]).not.toContain("hidden.marker");
+		expect(result.finalState).toBe("partial");
+		expect(result.results[0].holdout[0].status).toBe("failed");
+		expect(result.winner).toBeUndefined();
+	});
+
+	it("delivers a verified commit on a new feature branch, leaving main unchanged", async () => {
+		const root = brokenRepo();
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		git("branch", "-M", "main");
+		const start = git("rev-parse", "main");
+		const stateDir = worktreeRoot();
+		const result = await run(root, aiWith([writeFix, finish("fixed")]).ai, { delivery: "commit", stateDir });
+		expect(result.finalState).toBe("passed");
+		expect(git("rev-parse", "main")).toBe(start);
+		expect(git("branch", "--show-current")).toMatch(/^bedrock\//);
+		expect(git("rev-parse", "HEAD")).toBe(result.proof.delivery?.commit);
+		expect(git("status", "--porcelain")).toBe("");
+		const proof = readFileSync(result.proofPath!, "utf8");
+		expect(proof).toContain(result.winner!.gate.gateDigest);
+		expect(proof).toContain(result.proof.delivery?.branch);
+	});
+
+	it("starts over if the same goal is resumed with a different gate", async () => {
+		const root = brokenRepo();
+		const stateDir = worktreeRoot();
+		await run(root, aiWith([finish("failed")]).ai, { stateDir, guardFinish: false });
+		const notices: string[] = [];
+		const result = await run(root, aiWith([writeFix, finish("fixed")]).ai, {
+			stateDir,
+			resume: true,
+			mission: mission(root, ["test -f answer.js"]),
+			onEvent(event) {
+				if (event.type === "notice") notices.push(event.text);
+			},
+		});
+		expect(notices.join(" ")).toContain("checkpoint does not match");
+		expect(result.finalState).toBe("passed");
+	});
+
 	it("nudges a worker that stops talking instead of accepting silence", async () => {
-		const root = repo({ "package.json": failing });
+		const root = brokenRepo();
 		const { ai } = aiWith([fauxAssistantMessage("I think that's it."), writeFix, finish("fixed")]);
 		const result = await run(root, ai);
 		expect(result.finalState).toBe("passed");
 	});
 
 	it("switches to another model when the provider rejects the model id", async () => {
-		const root = repo({ "package.json": failing });
+		const root = brokenRepo();
 		const faux = fauxProvider({ models: [{ id: "broken" }, { id: "working" }] });
 		const models = createModels();
 		models.setProvider(faux.provider);
@@ -341,7 +451,7 @@ describe("completion guarantees", () => {
 	});
 
 	it("never silently jumps to another provider on 402 Insufficient Balance when model is pinned", async () => {
-		const root = repo({ "package.json": failing });
+		const root = brokenRepo();
 		const deepseek = fauxProvider({ provider: "deepseek-faux", models: [{ id: "deepseek-chat" }] });
 		const anthropic = fauxProvider({ provider: "anthropic-faux", models: [{ id: "claude-opus" }] });
 		const models = createModels();
@@ -372,6 +482,7 @@ describe("completion guarantees", () => {
 			artifacts: new ArtifactStore({ kind: "memory" }),
 			ledger: ledger as unknown as LedgerSink & never,
 			maxAttempts: 4,
+			worktreeRoot: worktreeRoot(),
 			guardFinish: false,
 			pinnedModel: true,
 			onEvent: (e) => {
@@ -521,9 +632,9 @@ describe("persistence and delegation", () => {
 		expect(readFileSync(join(root, "step2.txt"), "utf8")).toBe("two\n");
 	});
 
-	it("discovers .agent/skills for workers and distills a project skill on completion when enabled", async () => {
+	it("discovers .agents/skills for workers and distills a project skill on completion when enabled", async () => {
 		const root = repo({
-			".agent/skills/fast-mod/SKILL.md":
+			".agents/skills/fast-mod/SKILL.md":
 				"---\nname: fast-mod\ndescription: Modular arithmetic tips\n---\nUse BigInt.\n",
 		});
 		const seenPrompts: string[] = [];
@@ -561,8 +672,8 @@ describe("persistence and delegation", () => {
 		});
 		expect(result.finalState).toBe("passed");
 		expect(seenPrompts[0]).toContain("fast-mod");
-		expect(seenPrompts[0]).toContain(".agent/skills/fast-mod/SKILL.md");
-		expect(readFileSync(join(root, ".agent/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
+		expect(seenPrompts[0]).toContain(".agents/skills/fast-mod/SKILL.md");
+		expect(readFileSync(join(root, ".agents/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
 			"barrett-reduction",
 		);
 	});

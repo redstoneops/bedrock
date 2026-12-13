@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
 import { ArtifactStore } from "@bedrock/context";
 import { createId, defaultConfig } from "@bedrock/protocol";
@@ -6,6 +9,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { QuickSession } from "../src/quick.ts";
+import { discoverProjectSkills, readContextFiles } from "../src/scout.ts";
 
 describe("QuickSession", () => {
 	it("continues running without stopping after asking the user for an action/reply", async () => {
@@ -102,5 +106,83 @@ describe("QuickSession", () => {
 		expect(session.sessionId).toBe(forkedId);
 		expect(session.sessionId).not.toBe(originalId);
 		expect(session.agent.sessionId).toBe(forkedId);
+	});
+});
+
+describe("project guidance", () => {
+	it("adds the three context files to quick mode alongside a custom prompt", async ({ onTestFinished }) => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-quick-context-"));
+		onTestFinished(() => rmSync(workspace, { recursive: true, force: true }));
+		mkdirSync(join(workspace, ".agents"));
+		mkdirSync(join(workspace, ".bedrock"));
+		writeFileSync(join(workspace, "AGENTS.md"), "Root guide");
+		writeFileSync(join(workspace, ".agents", "CONTEXT.md"), "Team guide");
+		writeFileSync(join(workspace, ".bedrock", "CONTEXT.md"), "Local guide");
+		writeFileSync(join(workspace, "README.md"), "Long introduction");
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		let seen = "";
+		faux.setResponses([
+			(context) => {
+				const system = context.messages.find((message) => message.role === "system");
+				seen =
+					typeof system?.content === "string"
+						? system.content
+						: (system?.content.map((item) => item.text).join("") ?? "");
+				return fauxAssistantMessage("ready");
+			},
+		]);
+		const session = new QuickSession({
+			workspace,
+			ai: new Ai({ config: defaultConfig(), models }),
+			sandbox: new Sandbox({ workspace, preset: "yolo", autonomous: true }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			onEvent: () => {},
+			systemPrompt: "My selected skill",
+		});
+		await session.send("hello");
+		expect(seen).toContain("My selected skill");
+		expect(seen).toContain("### AGENTS.md\nRoot guide");
+		expect(seen).toContain("### .agents/CONTEXT.md\nTeam guide");
+		expect(seen).toContain("### .bedrock/CONTEXT.md\nLocal guide");
+		expect(seen).not.toContain("Long introduction");
+	});
+
+	it("bounds reads in UTF-8 bytes and ignores directories, binary files and linked instructions", ({
+		onTestFinished,
+	}) => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-context-bytes-"));
+		onTestFinished(() => rmSync(workspace, { recursive: true, force: true }));
+		writeFileSync(join(workspace, "AGENTS.md"), "ééétail");
+		writeFileSync(join(workspace, "file.bin"), "a\0b");
+		mkdirSync(join(workspace, "dir"));
+		if (process.platform !== "win32") {
+			symlinkSync("AGENTS.md", join(workspace, "link"));
+			symlinkSync("dir", join(workspace, ".agents"));
+			writeFileSync(join(workspace, "dir", "CONTEXT.md"), "other");
+		}
+		expect(readContextFiles(workspace, ["AGENTS.md", "file.bin", "dir", "link", ".agents/CONTEXT.md"], 5)).toBe(
+			"### AGENTS.md\néé\n(truncated)",
+		);
+	});
+
+	it("indexes each project skill once in discovery order", ({ onTestFinished }) => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-scout-skills-"));
+		onTestFinished(() => rmSync(workspace, { recursive: true, force: true }));
+		for (const [folder, name] of [
+			[".agent", "legacy"],
+			[".agents", "shared"],
+			[".bedrock", "shared"],
+			[".bedrock", "local"],
+		]) {
+			const target = join(workspace, folder, "skills", name);
+			mkdirSync(target, { recursive: true });
+			writeFileSync(join(target, "SKILL.md"), `---\nname: ${name}\ndescription: ${folder}\n---\nRead me.`);
+		}
+		expect(discoverProjectSkills(workspace)).toEqual([
+			{ name: "shared", description: ".agents", path: ".agents/skills/shared/SKILL.md" },
+			{ name: "local", description: ".bedrock", path: ".bedrock/skills/local/SKILL.md" },
+		]);
 	});
 });

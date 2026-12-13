@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
-import { compileGate } from "@bedrock/gate";
+import { compileGate, runGate, treeHash } from "@bedrock/gate";
 import {
 	type CandidateView,
 	createId,
@@ -230,43 +230,86 @@ describe("verifyStack", () => {
 		expect(layers.map((layer) => layer.name)).not.toContain("rubric");
 	});
 
+	it("retains L2 findings, even when a later reviewer returns clean", async () => {
+		const root = gitWorkspace();
+		const gate = gateWith(root);
+		const source = checkedCandidate(root, gate);
+		const suspicion = { kind: "test_skipped", detail: "a test was skipped", severity: "critical" } as const;
+		const full = {
+			...source.gate,
+			integrity: { ...source.gate.integrity, clean: false, suspicious: [suspicion] },
+			passed: false,
+		};
+		const result = await verifyStack(
+			source,
+			gate,
+			[
+				{ name: "gate", level: 2, applies: () => true, verify: async () => full },
+				{ name: "review", level: 4, applies: () => true, verify: async () => source.gate },
+			],
+			{ workspace: root },
+			{ stopOnFailure: false },
+		);
+		expect(result.result.passed).toBe(false);
+		expect(result.result.integrity.suspicious).toContainEqual(suspicion);
+	});
+
+	it("blocks incomplete, contradictory or invalid reviews", async () => {
+		const root = gitWorkspace();
+		const gate = gateWith(root, { rubric: [{ id: "a", criterion: "correct", weight: 1, severity: "blocker" }] });
+		const source = checkedCandidate(root, gate);
+		for (const verdicts of [
+			[],
+			[{ criterionId: "x", score: 2, justification: "ok" }],
+			[{ criterionId: "a", score: 100, justification: "ok" }],
+		]) {
+			const verifier = new RubricVerifier(testAi([JSON.stringify({ verdicts })]));
+			const result = await verifier.verify(source, gate, { workspace: root });
+			expect(result.passed).toBe(false);
+			expect(result.rubricScore).toBe(0);
+		}
+		const result = await new RedTeamVerifier(testAi(["{}"])).verify(source, gate, { workspace: root });
+		expect(result.passed).toBe(false);
+	});
+
 	it("needs at least one applicable verifier", async () => {
 		const gate = gateWith("/tmp", { checks: [] });
 		await expect(verifyStack(candidate("/tmp"), gate, [], { workspace: "/tmp" })).rejects.toThrow(/no verifier/);
 	});
 });
 
+function checkedCandidate(root: string, gate: Gate, edits: Partial<CandidateView> = {}): CandidateView {
+	return candidate(root, {
+		missionId: gate.missionId,
+		treeHash: treeHash(root),
+		gate: runGate({ gate, workspace: root, includeHoldout: true }),
+		...edits,
+	});
+}
+
 describe("TournamentSelection", () => {
-	it("returns no winner when nobody passed", async () => {
+	it("rejects an empty success record and a mismatched mission", async () => {
+		const root = gitWorkspace();
+		const gate = gateWith(root);
+		const valid = checkedCandidate(root, gate);
 		const result = await new TournamentSelection().select(
 			[
-				candidate("/tmp", {
-					gate: {
-						...(gateWith("/tmp") && {}),
-						passed: false,
-						passRatio: 0,
-						gateId: createId("gate"),
-						gateVersion: 1,
-						treeHash: "t",
-						startedAt: "t",
-						finishedAt: "t",
-						visible: [],
-						holdout: [],
-						invariantViolations: [],
-						integrity: { changedPaths: [], protectedTouched: [], unjustified: [], suspicious: [], clean: true },
-					} as GateResult,
-				}),
+				{ ...valid, gate: { ...valid.gate, visible: [] } },
+				{ ...valid, missionId: createId("mission") },
+				{ ...valid, treeHash: undefined },
 			],
-			gateWith("/tmp"),
+			gate,
 		);
 		expect(result.winner).toBeUndefined();
 		expect(result.rationale).toContain("no candidate");
 	});
 
 	it("prefers gate ratio, then rubric, then smaller diff without a judge", async () => {
-		const a = candidate("/tmp", { summary: "a" });
-		const b = candidate("/tmp", { summary: "b", diffStat: { files: 1, additions: 1, deletions: 0 } });
-		const result = await new TournamentSelection().select([a, b], gateWith("/tmp"));
+		const root = gitWorkspace();
+		const gate = gateWith(root);
+		const a = checkedCandidate(root, gate, { summary: "a" });
+		const b = checkedCandidate(root, gate, { summary: "b", diffStat: { files: 1, additions: 1, deletions: 0 } });
+		const result = await new TournamentSelection().select([a, b], gate);
 		expect(result.winner?.workerId).toBe(b.workerId);
 	});
 
@@ -282,17 +325,28 @@ describe("TournamentSelection", () => {
 			},
 		]);
 		const ai = new Ai({ config: defaultConfig(), models });
-		const a = candidate("/tmp", { summary: "a", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;" });
-		const b = candidate("/tmp", { summary: "b", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n + n;" });
-		const c = candidate("/tmp", { summary: "c", diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;" });
-		const result = await new TournamentSelection(ai).select([a, b, c], gateWith("/tmp"));
+		const root = gitWorkspace();
+		const gate = gateWith(root);
+		const a = checkedCandidate(root, gate, {
+			summary: "a",
+			diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;",
+		});
+		const b = checkedCandidate(root, gate, {
+			summary: "b",
+			diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n + n;",
+		});
+		const c = checkedCandidate(root, gate, {
+			summary: "c",
+			diff: "--- a/x.ts\n+++ b/x.ts\n-return 0;\n+return n * 2;",
+		});
+		const result = await new TournamentSelection(ai).select([a, b, c], gate);
 		expect(result.winner?.workerId).toBe(a.workerId);
 		expect(result.rootCauseGroup).toEqual([a.workerId, c.workerId]);
 		expect(judgePrompt).toContain("+return n * 2;");
 		expect(judgePrompt).toContain("consensus 2/3");
 
 		// Without a judge, consensus majority wins over a single divergent patch of equal diff size.
-		const deterministic = await new TournamentSelection().select([b, a, c], gateWith("/tmp"));
+		const deterministic = await new TournamentSelection().select([b, a, c], gate);
 		expect(deterministic.winner?.workerId).toBe(a.workerId);
 	});
 });
@@ -336,7 +390,14 @@ describe("final state", () => {
 	} as unknown as GateResult;
 
 	it("is computed from gate results, never from claims", () => {
-		expect(computeFinalState([passed])).toBe("passed");
+		const root = gitWorkspace();
+		const gate = gateWith(root);
+		const valid = checkedCandidate(root, gate);
+		const context = { gate, treeHash: valid.treeHash };
+		expect(computeFinalState([valid.gate], context)).toBe("passed");
+		expect(computeFinalState([valid.gate])).toBe("unverified");
+		expect(computeFinalState([valid.gate], { ...context, deliveryFailed: true })).toBe("unverified");
+		expect(computeFinalState([passed], context)).toBe("unverified");
 		expect(computeFinalState([failed])).toBe("failed");
 		expect(computeFinalState([partial])).toBe("partial");
 		expect(computeFinalState([dirty])).toBe("unverified");

@@ -12,8 +12,7 @@ Code: `packages/verify/src/stack.ts`, `selection.ts`.
 `verifyStack` runs the layers cheapest first and stops at the first failure. L1 (targeted tests) is the
 worker's own `checks` tool; its runs are evidence, not verdicts.
 
-Red team findings can block a pass but never create one. Unparseable model output in L3 marks criteria
-unverified rather than passing them.
+Red team findings can block a pass but never create one. Malformed reviews cannot supply evidence. A blocking rubric criterion requires exactly one verified positive score.
 
 ## Selection
 
@@ -22,9 +21,17 @@ judge model is available, it compares actual bounded diffs along with gate/rubri
 counts; otherwise (or on judge failure) it ranks by gate pass ratio, rubric score, patch consensus, then
 smaller diff. With one passing candidate there is nothing to judge.
 
+## What can pass
+
+A candidate must belong to the mission. Its L2 result must cover every declared check exactly once,
+with the approved definition digest, expected tree, correct visibility and exit status. Empty gates,
+manual checks without evidence, installation alone and checks known to pass on the base alone cannot
+prove a fix. The selector repeats the evidence checks. `computeFinalState(results, { gate, treeHash })`
+requires both expected values to return `passed`.
+
 ## After selection
 
-The mission applies the winner's diff to the user's tree and records evidence that every changed file
-matches the verified commit (`git diff --quiet <commit> -- <files>`). If applying fails, the mission is
-still `passed` (a verified tree exists), the winner's branch is kept, and the proof lists the failure as a
-risk.
+The mission rechecks the candidate and the starting checkout before applying changes. A fresh temporary
+Git index compares the whole resulting workspace to the verified commit. Concurrent edits, an unchanged
+candidate or a failed delivery leave the mission `unverified`. When application fails, inspect the retained
+branch in the proof. See [branch delivery](git.md) and [ADR 0015](adr/0015-complete-evidence.md).

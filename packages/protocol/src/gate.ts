@@ -1,5 +1,6 @@
 // @bedrock/protocol: the Gate. The machine-checkable definition of "done".
 
+import { createHash } from "node:crypto";
 import type { Id, Timestamp } from "./ids.ts";
 
 /** What a check proves. `manual` checks are rubric-only fallbacks that need human approval. */
@@ -53,6 +54,8 @@ export interface RubricCriterion {
 
 /** Rules the harness enforces against reward hacking and accidental damage. */
 export interface IntegrityRules {
+	/** Fingerprint of root package scripts and direct Node test entrypoints used by the gate. */
+	scriptInputs?: { names: string[]; files: string[]; digest: string };
 	/** Files a worker may never modify (gate material, holdout tests, eval fixtures). */
 	protectedPaths: string[];
 	/** Files whose modification is allowed but must carry a ledger justification. */
@@ -109,6 +112,8 @@ export interface CheckRun {
 export interface GateResult {
 	gateId: Id<"gate">;
 	gateVersion: number;
+	/** Legacy records can be displayed without a digest, but cannot authorize a pass. */
+	gateDigest?: string;
 	/** Tree hash the checks ran against. Evidence is bound to this, not to a message. */
 	treeHash: string;
 	commit?: string;
@@ -120,8 +125,9 @@ export interface GateResult {
 	rubricScore?: number;
 	rubricVerdicts?: RubricVerdict[];
 	integrity: IntegrityReport;
+	unverifiedReason?: string;
 	passed: boolean;
-	/** Fraction of visible checks that passed, 0..1. Drives budget decisions. */
+	/** Fraction of executed checks that passed, 0..1. Drives budget decisions. */
 	passRatio: number;
 }
 
@@ -166,6 +172,67 @@ export interface Suspicion {
 /** Harness-computed verdict on a mission. Never derived from model text. */
 export type FinalState = "passed" | "partial" | "failed" | "unverified" | "cancelled" | "exhausted";
 
-export function isPassing(result: GateResult): boolean {
-	return result.passed && result.integrity.clean;
+/** Bind evidence to the executable definition, including hidden checks. Preserve array order. */
+export function gateDigest(gate: Gate): string {
+	const { id, missionId, version, checks, invariants, rubric, integrity, userSupplied } = gate;
+	const definition = { id, missionId, version, checks, invariants, rubric, integrity, userSupplied };
+	const canonical = JSON.stringify(definition, (_, value: unknown) =>
+		value && typeof value === "object" && !Array.isArray(value)
+			? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+			: value,
+	);
+	return createHash("sha256").update(canonical).digest("hex");
+}
+
+/** One complete execution on the expected tree. A status flag alone is never sufficient. */
+export function hasCheckEvidence(result: GateResult, gate: Gate, treeHash: string | undefined): boolean {
+	if (
+		!treeHash ||
+		result.treeHash !== treeHash ||
+		result.gateId !== gate.id ||
+		result.gateVersion !== gate.version ||
+		result.gateDigest !== gateDigest(gate) ||
+		!result.passed ||
+		result.unverifiedReason !== undefined ||
+		result.passRatio !== 1 ||
+		!result.integrity.clean ||
+		result.integrity.protectedTouched.length > 0 ||
+		result.integrity.suspicious.some((finding) => finding.severity === "critical") ||
+		result.invariantViolations.length > 0 ||
+		!gate.checks.some(
+			(check) =>
+				check.baseline?.failsWithoutFix !== false && !(check.origin === "existing" && check.name === "install"),
+		)
+	)
+		return false;
+
+	const pending = new Map(gate.checks.map((check) => [check.id, check]));
+	if (pending.size !== gate.checks.length) return false;
+	for (const visibility of ["visible", "holdout"] as const) {
+		for (const run of result[visibility]) {
+			const check = pending.get(run.checkId);
+			if (
+				!check ||
+				check.visibility !== visibility ||
+				check.name !== run.name ||
+				check.kind === "manual" ||
+				run.status !== "passed" ||
+				run.failureReason !== undefined ||
+				run.exitCode !== (check.expect.kind === "exit_code" ? check.expect.code : 0)
+			)
+				return false;
+			pending.delete(run.checkId);
+		}
+	}
+	return pending.size === 0;
+}
+
+/** A rubric may veto an execution. No model score can substitute for a command. */
+export function isPassing(result: GateResult, gate?: Gate, treeHash?: string): boolean {
+	if (!gate || !hasCheckEvidence(result, gate, treeHash)) return false;
+	return gate.rubric.every((criterion) => {
+		if (criterion.severity !== "blocker") return true;
+		const verdicts = result.rubricVerdicts?.filter((item) => item.criterionId === criterion.id);
+		return verdicts?.length === 1 && !verdicts[0].unverified && [1, 2].includes(verdicts[0].score);
+	});
 }

@@ -5,6 +5,7 @@ export * from "./archive.ts";
 export * from "./budget-policy.ts";
 export * from "./compaction.ts";
 export * from "./controller.ts";
+export * from "./extensions.ts";
 export * from "./gate-draft.ts";
 export * from "./milestones.ts";
 export * from "./mission.ts";

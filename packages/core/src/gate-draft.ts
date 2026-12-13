@@ -116,14 +116,14 @@ async function draftWith(
 	}
 }
 
-/** Drops individual drafted checks that already pass on the unsolved workspace. */
+/** Only a measured baseline failure can qualify a new acceptance check. */
 export function filterVacuousDraftedChecks(
 	checks: CommandCheck[],
 	baseline: Pick<GateResult, "visible">,
 ): { kept: CommandCheck[]; dropped: CommandCheck[] } {
-	const passedIds = new Set(baseline.visible.filter((run) => run.status === "passed").map((run) => run.checkId));
-	const kept = checks.filter((check) => !passedIds.has(check.id));
-	const dropped = checks.filter((check) => passedIds.has(check.id));
+	const failedIds = new Set(baseline.visible.filter((run) => run.status === "failed").map((run) => run.checkId));
+	const kept = checks.filter((check) => failedIds.has(check.id));
+	const dropped = checks.filter((check) => !failedIds.has(check.id));
 	return { kept, dropped };
 }
 

@@ -158,10 +158,10 @@ describe("reflector", () => {
 		]);
 	});
 
-	it("distills a solved mission into .agent/skills/<name>/SKILL.md when .agent exists", async () => {
+	it("distills a solved mission into .agents/skills/<name>/SKILL.md when .agents exists", async () => {
 		const workspace = mkdtempSync(join(tmpdir(), "bedrock-reflect-skill-"));
 		tempDirs.push(workspace);
-		mkdirSync(join(workspace, ".agent", "skills"), { recursive: true });
+		mkdirSync(join(workspace, ".agents", "skills"), { recursive: true });
 		const ai = aiWith([
 			JSON.stringify({
 				skill: {
@@ -179,7 +179,7 @@ describe("reflector", () => {
 			workerSummaries: ["implemented CRT NTT in math/ntt.ts"],
 			briefs: [],
 		});
-		expect(rel).toBe(join(".agent", "skills", "modular-fft", "SKILL.md"));
+		expect(rel).toBe(join(".agents", "skills", "modular-fft", "SKILL.md"));
 		const written = readFileSync(join(workspace, rel!), "utf8");
 		expect(written).toContain("name: modular-fft");
 		expect(written).toContain("Garner's algorithm");
@@ -188,11 +188,36 @@ describe("reflector", () => {
 		expect(discovered).toHaveLength(1);
 		expect(discovered[0]).toMatchObject({
 			name: "modular-fft",
-			path: ".agent/skills/modular-fft/SKILL.md",
+			path: ".agents/skills/modular-fft/SKILL.md",
 		});
 	});
 
-	it("does not create .agent/skills unless .agent exists or force is set", async () => {
+	it("leaves a hand-written skill intact when a passing mission produces the same name", async () => {
+		const workspace = mkdtempSync(join(tmpdir(), "bedrock-reflect-existing-"));
+		tempDirs.push(workspace);
+		const dir = join(workspace, ".agents", "skills", "existing");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "SKILL.md");
+		writeFileSync(file, "Hand-written guide.");
+		const ai = aiWith([
+			JSON.stringify({
+				skill: { name: "existing", description: "Suggested steps", body: "Replace the existing document." },
+			}),
+		]);
+		const rel = await reflectSkill({
+			ai,
+			workspace,
+			goal: "fix the parser",
+			finalState: "passed",
+			workerSummaries: ["done"],
+			briefs: [],
+			force: true,
+		});
+		expect(rel).toBeUndefined();
+		expect(readFileSync(file, "utf8")).toBe("Hand-written guide.");
+	});
+
+	it("does not create .agents/skills unless .agents exists or force is set", async () => {
 		const workspace = mkdtempSync(join(tmpdir(), "bedrock-reflect-nolocal-"));
 		tempDirs.push(workspace);
 		writeFileSync(join(workspace, "README.md"), "plain repo\n");
@@ -200,7 +225,7 @@ describe("reflector", () => {
 			JSON.stringify({
 				skill: {
 					name: "ignored-skill",
-					description: "Should not be written without .agent",
+					description: "Should not be written without .agents",
 					body: "## Steps\n1. Do not write unless opted in.",
 				},
 			}),

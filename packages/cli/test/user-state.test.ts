@@ -78,16 +78,58 @@ it("keeps prompt history across sessions, collapsing repeats", async () => {
 	expect(historyPath().startsWith(root)).toBe(true);
 });
 
-it("prefers project-local .agent/skills over global user skills when present", () => {
+it("prefers project-local .agents/skills over global user skills when present", () => {
 	const root = fixture();
 	const project = join(root, "repo");
-	mkdirSync(join(project, ".agent", "skills", "math-proof"), { recursive: true });
+	mkdirSync(join(project, ".agents", "skills", "math-proof"), { recursive: true });
 	writeFileSync(
-		join(project, ".agent", "skills", "math-proof", "SKILL.md"),
+		join(project, ".agents", "skills", "math-proof", "SKILL.md"),
 		"---\nname: math-proof\ndescription: Local project proof tactics\n---\nUse compute before proving.\n",
 	);
 	expect(resolveInstallDirectory(project)).toBe(localSkillsDirectory(project));
 	const listed = listAllSkills(project);
-	expect(listed).toEqual([expect.objectContaining({ name: "math-proof", source: "project", valid: true })]);
+	expect(listed.filter((skill) => skill.source === "project")).toEqual([
+		expect.objectContaining({ name: "math-proof", source: "project", valid: true }),
+	]);
 	expect(skillContext(["math-proof"], undefined, project)).toContain("Use compute before proving.");
+});
+
+it("ships selectable workflows without installing anything in a clean workspace", () => {
+	const project = fixture();
+	const names = ["debug-regression", "pr-review", "repo-map", "test-first"];
+	const skills = listAllSkills(project);
+	expect(skills.map((s) => s.name)).toEqual(names);
+	for (const skill of skills) {
+		expect(skill).toMatchObject({ valid: true, source: "builtin" });
+		expect(skill.description).toBeTruthy();
+		const context = skillContext([skill.name], undefined, project);
+		expect(context).toContain(`### Skill: ${skill.name}`);
+		expect(context).toContain("1. ");
+	}
+	expect(() => skillContext(names, undefined, project)).toThrow("at most three");
+});
+
+it("resolves the same skill name in project, Bedrock, user and built-in order", () => {
+	const project = fixture();
+	const name = "repo-map";
+	const context = () => skillContext([name], undefined, project);
+	const put = (root: string, label: string) => {
+		const dir = join(root, name);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${label}\n---\n${label}`);
+		return join(dir, "SKILL.md");
+	};
+	put(join(project, ".agent", "skills"), "legacy override");
+	expect(context()).not.toContain("legacy override");
+	expect(resolveInstallDirectory(project)).toBe(skillsDirectory());
+	expect(resolveInstallDirectory(project, { local: true })).toBe(join(project, ".agents", "skills"));
+	put(skillsDirectory(), "personal override");
+	expect(context()).toContain("personal override");
+	put(join(project, ".bedrock", "skills"), "bedrock override");
+	expect(context()).toContain("bedrock override");
+	const path = put(localSkillsDirectory(project), "project override");
+	expect(context()).toContain("project override");
+	expect(listAllSkills(project).filter((s) => s.name === name)).toEqual([
+		{ name, description: "project override", valid: true, source: "project", path },
+	]);
 });

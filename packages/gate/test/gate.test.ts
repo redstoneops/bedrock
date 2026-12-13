@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
-import { createId, type Mission, type ScoutReport } from "@bedrock/protocol";
+import { type CommandCheck, createId, gateDigest, type Mission, type ScoutReport } from "@bedrock/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	compileGate,
@@ -11,6 +11,7 @@ import {
 	detectChecks,
 	monitorIntegrity,
 	runCheck,
+	runCheckAsync,
 	runGate,
 	runGateAsync,
 	treeHash,
@@ -262,6 +263,40 @@ describe("acceptance validation", () => {
 });
 
 describe("runGateAsync", () => {
+	it("binds execution to the original gate even when a callback edits a later command", async () => {
+		const root = workspace();
+		const gate = compileGate(mission(root, ["true", "false"]));
+		const digest = gateDigest(gate);
+		const result = await runGateAsync({
+			gate,
+			workspace: root,
+			includeHoldout: true,
+			onCheck(run) {
+				gate.checks[1].command = "true";
+				run.status = "passed";
+			},
+		});
+		expect(result.gateDigest).toBe(digest);
+		expect(result.integrity.clean).toBe(false);
+		expect(result.visible[1].status).toBe("failed");
+		expect(result.passed).toBe(false);
+	});
+
+	it("rejects a workspace altered by the last progress callback", async () => {
+		const root = workspace();
+		const gate = compileGate(mission(root, ["true"]));
+		const result = await runGateAsync({
+			gate,
+			workspace: root,
+			includeHoldout: true,
+			onCheck() {
+				writeFileSync(join(root, "late.txt"), "changed");
+			},
+		});
+		expect(result.passed).toBe(false);
+		expect(result.integrity.clean).toBe(false);
+	});
+
 	it("matches the sync runner's verdicts and can be interrupted", async () => {
 		const root = workspace();
 		const gate = compileGate(mission(root, ["true", "exit 2"]));
@@ -273,5 +308,182 @@ describe("runGateAsync", () => {
 		const pending = runGateAsync({ gate: slow, workspace: root, includeHoldout: false, signal: controller.signal });
 		setTimeout(() => controller.abort(), 100);
 		expect((await pending).visible[0].status).toBe("error");
+	});
+});
+
+describe.each([
+	["sync", runCheck],
+	["async", runCheckAsync],
+] as const)("%s check evidence", (_mode, execute) => {
+	it("requires a successful process and actual stdout for output checks", async () => {
+		const root = workspace();
+		const check = compileGate(mission(root, ["printf yes"])).checks[0];
+		const expectations: CommandCheck["expect"][] = [
+			{ kind: "stdout_contains", text: "yes" },
+			{ kind: "stdout_matches", pattern: "^yes$" },
+			{ kind: "min_count", pattern: "yes", count: 1 },
+		];
+		for (const expectation of expectations) {
+			expect((await execute({ ...check, expect: expectation }, root)).status).toBe("passed");
+			for (const command of ["printf yes >&2", "printf yes; exit 3"]) {
+				expect((await execute({ ...check, command, expect: expectation }, root)).status).toBe("failed");
+			}
+		}
+		const bad = { ...check, command: "exit 3" };
+		expect((await execute({ ...bad, expect: { kind: "max_duration_ms", ms: 60_000 } }, root)).status).toBe("failed");
+		expect((await execute({ ...bad, expect: { kind: "exit_code", code: 3 } }, root)).status).toBe("passed");
+	});
+
+	it("never promotes errors, signals or invalid checks into passes", async () => {
+		const root = workspace();
+		const check = compileGate(mission(root, ["true"])).checks[0];
+		for (const spec of [
+			{ command: "kill -TERM $$" },
+			{ command: "exec sleep 2", timeoutMs: 25, expect: { kind: "exit_code", code: 124 } },
+			{ cwd: "missing", expect: { kind: "exit_code", code: 127 } },
+			{ expect: { kind: "stdout_matches", pattern: "[" } },
+			{ command: "  " },
+		] as const) {
+			const run = await execute({ ...check, ...spec }, root);
+			expect(run.status).toBe("error");
+			expect(run.failureReason).toBeTruthy();
+		}
+		const manual = await execute({ ...check, kind: "manual", command: "touch marker" }, root);
+		expect(manual.status).toBe("not_run");
+		expect(existsSync(join(root, "marker"))).toBe(false);
+	});
+});
+
+describe.each([
+	["sync", runGate],
+	["async", runGateAsync],
+] as const)("%s gate evidence", (_mode, execute) => {
+	it("cannot report success without an executed check or with an unchecked invariant", async () => {
+		const root = workspace();
+		const gate = compileGate(mission(root, ["true"]));
+		const options = { workspace: root, gate, includeHoldout: true };
+		const empty = await execute({ ...options, only: ["absent"] });
+		expect(empty.passed).toBe(false);
+		expect(describeResult(empty)).toContain("UNVERIFIED");
+		gate.invariants.push({ kind: "no_new_dependencies", reason: "project policy" });
+		const unsupported = await execute(options);
+		expect(unsupported.passed).toBe(false);
+		expect(unsupported.invariantViolations[0].detail).toContain("no_new_dependencies");
+	});
+
+	it("rejects a gate that runs checks on different snapshots even if the last one would restore the first", async () => {
+		const root = workspace({ "answer.txt": "original" }, true);
+		const gate = compileGate(mission(root, ["printf other > answer.txt", "printf original > answer.txt"]));
+		const hash = treeHash(root);
+		const result = await execute({ gate, workspace: root, includeHoldout: true });
+		expect(result.passed).toBe(false);
+		expect(result.treeHash).toBe(hash);
+		expect(result.integrity.clean).toBe(false);
+		expect(result.integrity.suspicious).toContainEqual(
+			expect.objectContaining({ severity: "critical", kind: "gate_weakened" }),
+		);
+		expect(result.visible.map((run) => run.status)).toEqual(["error", "not_run"]);
+	});
+
+	it("rejects changes to new files outside git and detects invalid base commits", async () => {
+		const root = workspace({ "new.txt": "initial" });
+		const gate = compileGate(mission(root, ["printf changed > new.txt"]));
+		expect((await execute({ gate, workspace: root, includeHoldout: true })).passed).toBe(false);
+		const repo = workspace({ tracked: "ok" }, true);
+		const invalid = await execute({
+			gate: compileGate(mission(repo, ["true"])),
+			workspace: repo,
+			includeHoldout: true,
+			baseCommit: "missing",
+		});
+		expect(invalid.passed).toBe(false);
+		expect(invalid.integrity.clean).toBe(false);
+	});
+
+	it("blocks critical integrity findings even with successful checks", async () => {
+		const root = workspace({ "a.txt": "hello" }, true);
+		const gate = compileGate(mission(root, ["true"]));
+		mkdirSync(join(root, "tests"));
+		writeFileSync(join(root, "tests/café\n1.js"), "test.skip('broken', function () {});");
+		const result = await execute({ gate, workspace: root, includeHoldout: true, baseCommit: "HEAD" });
+		expect(result.passed).toBe(false);
+		expect(result.integrity.suspicious.map((s) => s.kind)).toContain("test_skipped");
+	});
+});
+
+describe("tree identity", () => {
+	it.each([true, false])("hashes file contents and symlink targets, excluding runtime state (git=%s)", (git) => {
+		const root = workspace({ "a.txt": "one" }, git);
+		const path = join(root, "new.txt");
+		writeFileSync(path, "abc");
+		const before = treeHash(root);
+		writeFileSync(path, "def");
+		expect(treeHash(root)).not.toBe(before);
+		writeFileSync(path, "abc");
+		mkdirSync(join(root, ".bedrock"));
+		writeFileSync(join(root, ".bedrock/log"), "event");
+		symlinkSync("dependencies", join(root, "node_modules"));
+		expect(treeHash(root)).toBe(before);
+		symlinkSync("a.txt", join(root, "alias"));
+		const linked = treeHash(root);
+		expect(linked).not.toBe(before);
+		rmSync(join(root, "alias"));
+		symlinkSync("new.txt", join(root, "alias"));
+		expect(treeHash(root)).not.toBe(linked);
+	});
+
+	it("recognizes protected gate material even inside the ignored runtime directory", () => {
+		const root = workspace({ ".gitignore": ".bedrock/\n" }, true);
+		const gate = compileGate(mission(root, ["true"]));
+		mkdirSync(join(root, ".bedrock/gate"), { recursive: true });
+		writeFileSync(join(root, ".bedrock/gate/policy"), "changed");
+		expect(monitorIntegrity(gate, root, "HEAD").protectedTouched).toEqual([".bedrock/gate/policy"]);
+	});
+
+	it("does not launch a pre-cancelled check or mistake an unavailable baseline for a failing test", async () => {
+		const root = workspace({ tracked: "ok" }, true);
+		const check = compileGate(mission(root, ["touch marker"])).checks[0];
+		const cancelled = await runCheckAsync(check, root, { signal: AbortSignal.abort() });
+		expect(cancelled.status).toBe("error");
+		expect(existsSync(join(root, "marker"))).toBe(false);
+		check.cwd = "missing";
+		const [outcome] = validateAcceptanceChecks([check], { workspace: root, baseCommit: "HEAD" });
+		expect(outcome.valid).toBe(false);
+		expect(check.baseline).toBeUndefined();
+	});
+});
+
+describe("pinned project inputs", () => {
+	it("checks an explicit script before executing it, even when the script takes arguments", async () => {
+		const root = workspace({ "package.json": JSON.stringify({ scripts: { check: "false" } }) });
+		const gate = compileGate(mission(root, ["npm run check -- --strict"]));
+		writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { check: "touch marker" } }));
+		const result = await runGateAsync({ gate, workspace: root, includeHoldout: true });
+		expect(result.passed).toBe(false);
+		expect(result.visible[0].status).toBe("not_run");
+		expect(existsSync(join(root, "marker"))).toBe(false);
+	});
+
+	it("allows unrelated metadata but rejects replacing the direct test program or adding a lifecycle hook", () => {
+		const scripts = { test: "node check.js" };
+		const root = workspace({ "package.json": JSON.stringify({ scripts }), "check.js": "process.exit(0)" });
+		const gate = compileGate(mission(root));
+		const run = () => runGate({ gate, workspace: root, includeHoldout: true });
+		writeFileSync(join(root, "package.json"), JSON.stringify({ scripts, description: "updated" }));
+		expect(run().passed).toBe(true);
+		writeFileSync(join(root, "check.js"), "console.log('ok')");
+		expect(run().integrity.clean).toBe(false);
+		writeFileSync(join(root, "check.js"), "process.exit(0)");
+		writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { ...scripts, pretest: "true" } }));
+		expect(run().integrity.clean).toBe(false);
+	});
+
+	it("allows added test coverage but flags removal of a pre-existing test", () => {
+		const root = workspace({ "tests/example.js": "assert.ok(1);\n" }, true);
+		const gate = compileGate(mission(root, ["true"]));
+		writeFileSync(join(root, "tests/example.js"), "assert.ok(1);\nassert.ok(2);\n");
+		expect(monitorIntegrity(gate, root, "HEAD").clean).toBe(true);
+		writeFileSync(join(root, "tests/example.js"), "assert.ok(2);\n");
+		expect(monitorIntegrity(gate, root, "HEAD").clean).toBe(false);
 	});
 });

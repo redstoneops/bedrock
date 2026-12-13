@@ -24,5 +24,6 @@ interface Verifier {
 4. Add it to `defaultVerifiers` only if it is cheap or gated by an option; `verifyStack` sorts by level.
 5. Tests in `packages/verify/test/verify.test.ts` with a faux provider for model layers.
 
-Final state lives in `selection.ts#computeFinalState`; it reads gate results only. Changing it changes what
+Final state lives in `selection.ts#computeFinalState`; pass the expected gate and candidate tree hash.
+Test missing, duplicate and mismatched L2 evidence as well as failed delivery. Changing it changes what
 "passed" means for every user: write an ADR.

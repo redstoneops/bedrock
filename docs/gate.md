@@ -1,39 +1,77 @@
 # Gates
 
-A gate is the machine-checkable definition of done, compiled before any solving. Types:
-`packages/protocol/src/gate.ts`. Code: `packages/gate/src/`.
+A gate records the commands and rules that define completion. Bedrock compiles it before work begins.
+The types live in [protocol](../packages/protocol/src/gate.ts) and the runner lives in
+[gate](../packages/gate/src/runner.ts).
 
-## Compiling (`compiler.ts`)
+## Compiling a gate
 
-- Commands come from the scout report (`package.json` scripts, Cargo, pytest, go, Makefile), in the order
-  install → build → typecheck → test → lint.
-- Every `--gate` command is appended as an `acceptance` check and listed in `gate.userSupplied`.
-  Nothing removes it.
-- Mission constraints become rubric criteria (scored by L3 when a model is configured).
-- With no detectable command the gate is empty and says so; the best possible outcome is then `unverified`.
+The compiler takes install, build, typecheck, test and lint commands from the scout report in that order.
+It can also read project files directly. Every `--gate` command becomes an acceptance check and stays in
+`gate.userSupplied`. Constraints become rubric criteria for a configured reviewer. If Bedrock cannot
+find a command, the empty gate yields no proof.
 
-## Holdout
+## What a check proves
 
-Checks with `visibility: "holdout"` never appear in a worker's prompt or in the `checks` tool. The verifier
-runs them, and the TUI shows them locked. The lab goes further: benchmark holdouts are not given to the
-mission at all and are run by an independent evaluator after it ends (`packages/lab/src/runner.ts`).
+Consider a test command that prints `OK` and then exits with code 3. Both `runCheck` and `runCheckAsync`
+reject it for `stdout_contains: "OK"`. Only an explicit expectation of exit code 3 accepts that exit.
 
-## Acceptance validation (`validate.ts`)
+| Expectation | Required evidence |
+| --- | --- |
+| `exit_code` | A normal process exit with the specified code |
+| `stdout_contains`, `stdout_matches`, `min_count` | A zero exit and the required evidence on standard output |
+| `max_duration_ms` | A zero exit within the time limit |
+| Manual review | Pending human approval. The runner leaves it unexecuted |
 
-An acceptance check that already passes on the base tree proves nothing. `validateAcceptanceChecks` runs
-each acceptance check in a throwaway worktree of the base commit: checks that fail there are kept; checks
-that pass are demoted to holdout as non-regression checks.
+Standard error stays in the diagnostics. When an artifact store is available, long outputs are stored
+there and the result includes excerpts. A timeout, signal, cancellation, launch error or invalid pattern
+cannot satisfy a check. An empty selection cannot pass.
 
-## Running (`runner.ts`)
+`runGate` and `runGateAsync` execute checks in recipe order. A worker may run a visible subset. A successful
+subset only describes those checks. The [verifier](verification.md) requires the complete gate for a
+mission to pass, including checks with `visibility: "holdout"`. Workers never see holdout commands in
+their prompts or the `checks` tool. The [lab](lab.md) runs its own holdouts after the mission ends.
 
-- `runGate` (sync) and `runGateAsync` (non-blocking, abortable; used by the verifier and the `checks` tool).
-- Results are bound to `treeHash(workspace)`: HEAD plus status plus the diff, so a pass names an exact tree.
-- Large outputs become artifacts; the result keeps head and tail.
-- The diff monitor (`monitorIntegrity`) flags modified tests, skipped/focused tests (`.skip`, `.only`,
-  `pytest.mark.skip`: critical), assertion rewrites, and touched protected paths. Shared dependency dirs and
-  `.bedrock/` are ignored.
+## Binding results to the code
 
-## Integrity rules
+The runner copies the gate and captures its `gateDigest` before execution. Results identify that recipe
+and the starting `treeHash`. A changed gate, unreadable tree or tree change between checks invalidates the
+run. Remaining commands are skipped once the tree changes. This includes a first check that edits source
+and a second that would restore it. Put build output in an ignored directory.
 
-`defaultIntegrity` protects `.git/**`, `.bedrock/gate/**` and `.bedrock/holdout/**`. Rules travel with the
-gate and are immutable to refinement (`packages/memory/src/harness-state.ts`).
+[Tree identity](../packages/gate/src/tree.ts) combines the Git revision with sorted paths and file data
+for tracked changes and non-ignored untracked files. Outside Git it walks the workspace and hashes file
+data directly. It records symlink targets without following them. Shared dependencies (`node_modules`,
+`.venv`, `venv`) and ordinary `.bedrock` runtime files stay outside the digest. The protected
+`.bedrock/gate` and `.bedrock/holdout` directories remain in scope even when Git ignores them.
+
+This is a comparison at check boundaries. Changes made and fully reverted inside one command, changes
+to external services and changes inside shared dependencies can go unseen. The evidence is only as
+specific as the selected checks.
+
+## Integrity and invariants
+
+The [diff monitor](../packages/gate/src/integrity.ts) reports changed tests and rewritten assertions.
+Removing existing test files, new test skips and focused tests (for example `.skip`, `.only` and `pytest.mark.skip`) trigger critical
+findings, including in untracked test files. These syntax checks are heuristic. The default protected
+paths are `.git/**`, `.bedrock/gate/**` and `.bedrock/holdout/**`. Protected path findings, critical
+findings and failed comparisons block a pass.
+
+The runner evaluates path rules against Git and executes `command_passes` invariants. Unsupported
+invariants such as `public_api_unchanged` and `no_new_dependencies` block a pass. Supply a concrete
+command to check such requirements.
+
+The [script monitor](../packages/gate/src/inputs.ts) records the named root package scripts referenced
+by simple npm, pnpm, Yarn and Bun checks, including pre/post hooks. For a direct `node check.js` test
+script it also pins the existing entry file. Replacing `npm test` with `exit 0` therefore invalidates the
+run. This does not trace arbitrary shell indirection, transitive imports or every test assertion.
+Review intentional changes to these inputs separately before using them as a baseline.
+
+## Acceptance validation
+
+When enabled, [acceptance validation](../packages/gate/src/validate.ts) executes each acceptance check in
+a throwaway worktree of the base commit. A failing check establishes a baseline. A check already passing
+there becomes a holdout for regression coverage. A failed launch, timeout or changed baseline tree leaves
+the comparison invalid.
+
+To run the regression cases locally, use `npm test -- packages/gate`.

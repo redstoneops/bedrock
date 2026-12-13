@@ -1,7 +1,15 @@
 // @bedrock/verify: choosing among passing candidates, and computing the final state.
 
 import type { Ai } from "@bedrock/ai";
-import type { CandidateView, FinalState, Gate, GateResult, Id, SelectionStrategy } from "@bedrock/protocol";
+import {
+	type CandidateView,
+	type FinalState,
+	type Gate,
+	type GateResult,
+	type Id,
+	isPassing,
+	type SelectionStrategy,
+} from "@bedrock/protocol";
 
 export interface SelectionResult {
 	winner?: CandidateView;
@@ -48,8 +56,10 @@ export class TournamentSelection implements SelectionStrategy {
 		this.#ai = ai;
 	}
 
-	async select(candidates: CandidateView[], _gate: Gate): Promise<SelectionResult> {
-		const eligible = candidates.filter((candidate) => candidate.gate.passed && candidate.gate.integrity.clean);
+	async select(candidates: CandidateView[], gate: Gate): Promise<SelectionResult> {
+		const eligible = candidates.filter(
+			(candidate) => candidate.missionId === gate.missionId && isPassing(candidate.gate, gate, candidate.treeHash),
+		);
 		if (eligible.length === 0) return { rationale: "no candidate passed the gate", ranking: [] };
 		if (eligible.length === 1)
 			return {
@@ -100,8 +110,9 @@ export class TournamentSelection implements SelectionStrategy {
 				winner?: number;
 				rationale?: string;
 			};
-			const index = typeof parsed.winner === "number" ? parsed.winner - 1 : 0;
-			const winner = eligible[index] ?? deterministic[0];
+			if (typeof parsed.winner !== "number" || !Number.isInteger(parsed.winner) || !eligible[parsed.winner - 1])
+				throw new Error("judge did not select an eligible candidate");
+			const winner = eligible[parsed.winner - 1];
 			return {
 				winner,
 				rationale: parsed.rationale ?? "judge selected a candidate",
@@ -126,15 +137,16 @@ export class TournamentSelection implements SelectionStrategy {
 /** The harness's verdict. Never taken from model text. */
 export function computeFinalState(
 	results: GateResult[],
-	options: { cancelled?: boolean; exhausted?: boolean } = {},
+	options: { gate?: Gate; treeHash?: string; cancelled?: boolean; exhausted?: boolean; deliveryFailed?: boolean } = {},
 ): FinalState {
 	if (options.cancelled) return "cancelled";
-	// A pass needs at least one executed check; an empty gate proves nothing.
+	if (options.deliveryFailed) return "unverified";
 	const ran = (result: GateResult) => result.visible.length + result.holdout.length > 0;
-	const passed = results.some((result) => result.passed && result.integrity.clean && ran(result));
-	if (passed) return "passed";
+	const { gate, treeHash } = options;
+	if (gate && results.some((result) => isPassing(result, gate, treeHash))) return "passed";
 	if (results.length > 0 && results.every((result) => !ran(result))) return "unverified";
-	if (results.some((result) => !result.integrity.clean)) return "unverified";
+	if (results.some((result) => result.passed || result.unverifiedReason || !result.integrity.clean))
+		return "unverified";
 	const best = results.reduce((max, result) => Math.max(max, result.passRatio), 0);
 	if (options.exhausted) return "exhausted";
 	if (best > 0) return "partial";
@@ -150,12 +162,13 @@ export function explainFinalState(state: FinalState, results: GateResult[]): str
 	const ratio = best ? `${Math.round(best.passRatio * 100)}% of checks passed` : "no checks ran";
 	switch (state) {
 		case "passed":
-			return "The gate passed on a tree whose hash is recorded, with no integrity findings.";
+			return "The gate passed on the recorded tree with no blocking integrity findings.";
 		case "partial":
 			return `Progress was real but incomplete: ${ratio} on the best tree. See the failing checks for what remains.`;
 		case "failed":
 			return "No candidate passed the gate. The failures are recorded with their output.";
 		case "unverified":
+			if (best?.unverifiedReason) return best.unverifiedReason;
 			return best && best.visible.length + best.holdout.length === 0
 				? "No check ran, so nothing was verified. Give the mission a gate (--gate) or let Bedrock draft one."
 				: "The solution could not be verified (integrity findings or verifier unavailability). Treat it as unproven.";

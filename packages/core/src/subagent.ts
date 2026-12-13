@@ -37,6 +37,9 @@ export interface SubagentOptions {
 	context: ToolContext;
 	edits?: EditTool[];
 	web?: WebToolsOptions;
+	/** Inherit the parent worker's selection when delegation has no interactive switch. */
+	pinnedModel?: boolean;
+	relentless?: boolean;
 	/** Subagents running at once for this worker (default 2). */
 	maxConcurrent?: number;
 	/** Total subagents for this worker's whole run (default 8). */
@@ -100,6 +103,8 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 					if (isTransientError(err)) {
 						await new Promise((resolve) => setTimeout(resolve, 1000 * (retry + 1)));
 					} else {
+						const pinned = options.pinnedModel || options.ai.config.roles.roles.worker?.pinned;
+						if (pinned && !(options.relentless ?? options.ai.config.loop.relentless)) break;
 						const fallback = options.ai.fallbackModels("worker").find((m) => !tried.has(`${m.provider}/${m.id}`));
 						if (!fallback) break;
 						tried.add(`${fallback.provider}/${fallback.id}`);

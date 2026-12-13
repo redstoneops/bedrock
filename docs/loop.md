@@ -53,7 +53,9 @@ path. Existing checks, user requirements, publication and lab evaluation keep th
   the model a problem is easy or solvable; that invites fabricated solutions.
 - `subagent` (`core/subagent.ts`) delegates a bounded side task to a fresh agent in the same workspace:
   at most 2 at once and 16 per worker run, 30 turns each (max 60), with transient/fallback provider recovery and no nested subagents. Its report is a claim
-  the worker must check; costs are tracked on the worker role.
+  the worker must check. Costs are tracked on the worker role. A delegated call inherits
+  the worker model lock. Without a human decision in the side task, a fatal provider
+  error returns to the parent. Explicit relentless mode still permits rotation.
 - A turn that ends without any tool call is not a finish: the harness steers the worker back up to 3 times (6 in `--relentless`).
 - Provider failures are recovered inside the worker: context-length overflows trigger forced Tier-2 compaction and
   continuation (2×); rate limits, overload and network blips retry with

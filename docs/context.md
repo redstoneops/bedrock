@@ -12,6 +12,11 @@ limits retained lines and includes its clipping notice in the byte budget. Even 
 long JSON line keeps a prefix and suffix on UTF-8 boundaries. The caller can save the
 original and pass its handle to the `artifact` tool for further inspection.
 
+The `artifact` tool starts at the zero-based source line `offset`, even for a regular
+expression search. A filtered page gives the next source offset when more matches exist.
+For a very long line, copy the returned `offset` and `column` together to resume inside
+that line. Text pages fit in 32,000 UTF-8 bytes including line numbers and instructions.
+
 ## Prompt assembly (`prompt.ts`)
 
 `assemblePrompt` orders stable sections first for provider cache hits. Workers use their own system prompt

@@ -8,7 +8,8 @@ import { failure, type ToolContext, toDetails } from "./types.ts";
 const artifactParameters = obj({
 	id: str({ description: "The artifact handle, e.g. art_3f2a… from a truncated tool result." }),
 	pattern: opt(str({ description: "Regular expression; return only matching lines (with line numbers)." })),
-	offset: opt(int({ description: "0-based first line to return.", minimum: 0 })),
+	offset: opt(int({ description: "0-based source line to start at, including for pattern searches.", minimum: 0 })),
+	column: opt(int({ description: "Continuation column from a clipped line. Use with its offset.", minimum: 0 })),
 	limit: opt(int({ description: "Maximum lines to return (default 200).", minimum: 1, maximum: 2000 })),
 });
 
@@ -26,31 +27,56 @@ export function createArtifactTool(ctx: ToolContext): AgentTool<typeof artifactP
 			const content = ctx.artifacts.getById(params.id);
 			if (content === undefined) return failure(`no artifact ${params.id}`);
 			const lines = content.split("\n");
-			let selected: string[];
-			if (params.pattern) {
-				let regex: RegExp;
-				try {
-					regex = new RegExp(params.pattern);
-				} catch (error) {
-					return failure(`invalid pattern: ${(error as Error).message}`);
-				}
-				selected = lines.flatMap((line, index) => (regex.test(line) ? [`${index + 1}:${line}`] : []));
-			} else {
-				const offset = params.offset ?? 0;
-				selected = lines
-					.slice(offset, offset + (params.limit ?? 200))
-					.map((line, index) => `${offset + index + 1}:${line}`);
-			}
+			const offset = params.offset ?? 0;
 			const limit = params.limit ?? 200;
-			const shown = selected.slice(0, limit);
+			let regex: RegExp | undefined;
+			try {
+				if (params.pattern) regex = new RegExp(params.pattern);
+			} catch (error) {
+				return failure(`invalid pattern: ${(error as Error).message}`);
+			}
+			const shown: string[] = [];
+			let bytes = 0;
+			let next: { offset: number; column?: number } | undefined;
+			let matched = 0;
+			for (let index = offset; index < lines.length; index++) {
+				const line = lines[index];
+				if (regex && !regex.test(line)) continue;
+				matched++;
+				if (next) continue;
+				if (shown.length >= limit) {
+					next = { offset: index };
+					continue;
+				}
+				const column = index === offset ? (params.column ?? 0) : 0;
+				if (column > line.length || (column && /[\uDC00-\uDFFF]/.test(line[column] ?? "")))
+					return failure("invalid column. Use the last continuation offset and column together.");
+				const prefix = `${index + 1}:`;
+				const room = 31_850 - bytes - prefix.length - 1;
+				if (room < 4) {
+					next = { offset: index };
+					continue;
+				}
+				// A byte-sized output buffer accepts only whole UTF-8 code points.
+				const rest = line.slice(column);
+				const part = Buffer.byteLength(rest) <= room ? rest : prefixWithin(rest, room);
+				shown.push(prefix + part);
+				bytes += prefix.length + Buffer.byteLength(part) + 1;
+				if (part.length < rest.length) next = { offset: index, column: column + part.length };
+			}
 			const note =
-				selected.length > shown.length
-					? `\n... ${selected.length - shown.length} more lines; narrow the pattern or page with offset`
+				next && (regex || next.column || shown.length < limit)
+					? `\n... continue with offset=${next.offset}${next.column ? ` column=${next.column}` : ""}`
 					: "";
 			return {
 				content: [{ type: "text", text: `${shown.join("\n") || "(no matching lines)"}${note}` }],
-				details: toDetails({ lines: lines.length, matched: selected.length }),
+				details: toDetails({ lines: lines.length, matched, ...(next ? { next } : {}) }),
 			};
 		},
 	};
+}
+
+function prefixWithin(text: string, maxBytes: number): string {
+	const window = Buffer.allocUnsafe(maxBytes);
+	return window.toString("utf8", 0, window.write(text));
 }

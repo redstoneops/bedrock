@@ -51,6 +51,16 @@ export function providerModels() {
 	return models;
 }
 
+/** A script must stay offline even if a role runs out of responses and requests a fallback. */
+export function createAi(config: BedrockConfig, models: ReturnType<typeof providerModels>, scriptPath?: string): Ai {
+	if (!scriptPath) return new Ai({ config, models });
+	const scripted = structuredClone(config);
+	installScript(models, scripted, loadScript(scriptPath));
+	const ai = new Ai({ config: scripted, models });
+	ai.setAvailableProviders(["script"]);
+	return ai;
+}
+
 /** Only explicitly assigned local providers participate in discovery. */
 export async function prepareCatalog(ai: Ai, note?: (text: string) => void): Promise<string[]> {
 	const { roles } = ai.config;
@@ -125,9 +135,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	});
 	const models = options.models ?? providerModels();
 	const scriptPath = process.env.BEDROCK_SCRIPT;
-	const config = scriptPath ? structuredClone(options.config) : options.config;
-	if (scriptPath) installScript(models, config, loadScript(scriptPath));
-	const ai = new Ai({ config, models });
+	const ai = createAi(options.config, models, scriptPath);
+	const config = ai.config;
 	excludeStateDir(options.workspace, stateDir);
 	return {
 		config,

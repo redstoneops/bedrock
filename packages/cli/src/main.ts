@@ -56,6 +56,7 @@ import { watchInterrupt } from "./interrupt.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
 import {
 	assertExternalAuth,
+	createAi,
 	createRuntime,
 	isInteractive,
 	prepareAi,
@@ -621,8 +622,9 @@ async function missionMode(
 	let side: Promise<Ai> | undefined;
 	const sideAi = () => {
 		side ??= (async () => {
-			const ai = new Ai({ config, models });
-			await prepareAi(ai);
+			const scriptPath = process.env.BEDROCK_SCRIPT;
+			const ai = createAi(config, models, scriptPath);
+			await prepareAi(ai, scriptPath);
 			return ai;
 		})();
 		return side;
@@ -1243,7 +1245,9 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const models = probe.ai.models;
 	const scripted = probe.scripted;
 	probe.close();
-	const available = scripted ? undefined : await prepareCatalog(probe.ai, (text) => process.stderr.write(`${text}\n`));
+	const available = scripted
+		? ["script"]
+		: await prepareCatalog(probe.ai, (text) => process.stderr.write(`${text}\n`));
 	if (!scripted) probe.ai.resolve("worker");
 	const run = await runSuite({
 		suite,
@@ -1253,7 +1257,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 		runner: createMissionRunner({
 			makeAi: (taskConfig) => {
 				const ai = new Ai({ config: scripted ? { ...taskConfig, roles: probe.config.roles } : taskConfig, models });
-				if (available) ai.setAvailableProviders(available);
+				ai.setAvailableProviders(available);
 				return ai;
 			},
 			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),

@@ -6,10 +6,11 @@
 // and cannot be weakened. When no canonical command is found the gate says so
 // rather than inventing a vacuous check.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { CommandCheck, Expectation, Gate, Id, IntegrityRules, Mission, ScoutReport } from "@bedrock/protocol";
 import { pinScripts } from "./inputs.ts";
+import { readPackageMetadata } from "./package-metadata.ts";
 
 export interface CompileOptions {
 	/** Commands that must run regardless of detection (the `--gate` flag). */
@@ -61,21 +62,6 @@ function exitCheck(
 	};
 }
 
-interface PackageJson {
-	scripts?: Record<string, string>;
-}
-
-function readPackageScripts(workspace: string): Record<string, string> | undefined {
-	const path = join(workspace, "package.json");
-	if (!existsSync(path)) return undefined;
-	try {
-		const pkg = JSON.parse(readFileSync(path, "utf8")) as PackageJson;
-		return pkg.scripts ?? {};
-	} catch {
-		return undefined;
-	}
-}
-
 /** The checks a repository already advertises, in the order we prefer to trust them. */
 export function detectChecks(workspace: string, scout?: ScoutReport): CommandCheck[] {
 	const commands = scout?.commands ?? {};
@@ -89,8 +75,9 @@ export function detectChecks(workspace: string, scout?: ScoutReport): CommandChe
 	if (checks.length > 0) return checks;
 
 	// Without a scout report, detect from files on disk.
-	const scripts = readPackageScripts(workspace);
-	if (scripts) {
+	const pkg = readPackageMetadata(workspace);
+	if (pkg.status === "ready") {
+		const { scripts } = pkg;
 		const hasPnpm = existsSync(join(workspace, "pnpm-lock.yaml"));
 		const hasYarn = existsSync(join(workspace, "yarn.lock"));
 		const hasBun = existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock"));

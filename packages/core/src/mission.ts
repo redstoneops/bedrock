@@ -88,7 +88,7 @@ import { writeProof } from "./proof.ts";
 import { ParallelDistillRefiner } from "./refiner.ts";
 import { reflect, reflectSkill } from "./reflect.ts";
 import { canReview, observeChecks } from "./review.ts";
-import { discoverProjectSkills, readContextFiles, scout } from "./scout.ts";
+import { discoverProjectSkills, PACKAGE_WARNING, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
 import { toolDescription } from "./tool-display.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
@@ -250,6 +250,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const autoKernel = options.kernel === undefined && Boolean(options.relentless || options.longHorizon);
 	const report = scout({ workspace: primary, mission, probes: mayDraft ? "all" : autoKernel ? "python" : "none" });
 	report.missionId = mission.id;
+	if (report.notes.includes(PACKAGE_WARNING)) notice(PACKAGE_WARNING, "warning");
 	emit({ type: "scout_report", missionId: mission.id, report, at: report.createdAt });
 
 	// 2. Isolation base: a snapshot of the user's working tree, dirty changes included.

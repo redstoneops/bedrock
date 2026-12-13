@@ -503,3 +503,21 @@ describe("pinned project inputs", () => {
 		expect(monitorIntegrity(gate, root, "HEAD").clean).toBe(false);
 	});
 });
+
+it("retains valid checks but refuses to pin a user npm gate to a broken manifest", () => {
+	const root = workspace({ "package.json": '{"scripts":', "Cargo.toml": "[package]" });
+	expect(detectChecks(root).map((check) => check.command)).toEqual(["cargo build", "cargo test"]);
+	expect(() => compileGate(mission(root, ["npm test"]))).toThrow();
+	expect(compileGate(mission(root, ["node repair-check.mjs"])).checks.map((check) => check.command)).toEqual([
+		"cargo build",
+		"cargo test",
+		"node repair-check.mjs",
+	]);
+});
+
+it("does not turn non-command package fields into shell checks", () => {
+	const root = workspace({
+		"package.json": JSON.stringify({ scripts: { build: {}, test: "node --test", lint: " " } }),
+	});
+	expect(detectChecks(root).map((check) => check.command)).toEqual(["npm test"]);
+});

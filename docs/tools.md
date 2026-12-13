@@ -46,6 +46,26 @@ result budget is full. The built-in fallback uses JavaScript regular expressions
 skips hidden paths when walking directories and reports skipped files over 10 MiB.
 It does not implement Git ignore rules or all ripgrep patterns.
 
+For large files, `outline` scans the full text up to the same 10 MiB input limit as `read`.
+Both tools return the same tag. Filter declarations by a case-insensitive `query`, then
+pass the suggested `offset` to continue. The offset is a zero-based source line, so
+`read` can open the same location. A page contains up to 200 declarations by default
+and stays within 300 lines and 24 KB. Detection uses simple line patterns. For method signatures it follows
+up to ten lines of parameters, including typed callbacks. It can miss long signatures,
+comments or complex literals. Confirm the surrounding code with `read` before changing it.
+
+## Combining hashline edits
+
+Use one section per file in `edit`. All operations in that section use the original line
+numbers. For example, a replacement of lines 4 through 7 accepts `INS.PRE 4` and
+`INS.POST 7`. Put any inner insertion directly in the new text. Repeated paths and
+ambiguous inner anchors reject the full plan before it writes any files.
+
+Use `¶path#TAG` for every section to avoid ambiguity with arrays in code. Legacy
+`[path#TAG]` headers are accepted. An untagged bracket line inside a patch body
+remains source text unless it looks like a left-aligned path followed by another
+operation.
+
 ## Reading command results
 
 The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.

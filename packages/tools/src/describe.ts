@@ -1,6 +1,6 @@
 // @bedrock/tools: one-line, human-readable labels for tool calls, used by tool cards.
 
-import { parseSectionHeader } from "./hashline.ts";
+import { patchHeader } from "./hashline.ts";
 
 const MAX = 120;
 
@@ -16,8 +16,9 @@ function str(value: unknown): string | undefined {
 /** Files named by `¶path#TAG` headers in a hashline patch, in order. */
 export function patchPaths(patch: string): string[] {
 	const paths: string[] = [];
-	for (const line of patch.split("\n")) {
-		const header = parseSectionHeader(line);
+	const lines = patch.split("\n");
+	for (let index = 0; index < lines.length; index++) {
+		const header = patchHeader(lines, index, paths.length > 0);
 		if (header && !paths.includes(header.path)) paths.push(header.path);
 	}
 	return paths;
@@ -85,8 +86,11 @@ export function describeToolCall(name: string, args: unknown): string {
 			return clip(`python ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
 		case "compute":
 			return clip(`compute (${str(record.language) ?? "auto"}) ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
-		case "outline":
-			return clip(`outline ${str(record.path) ?? "?"}`);
+		case "outline": {
+			const query = str(record.query);
+			const offset = typeof record.offset === "number" ? ` @${record.offset}` : "";
+			return clip(`outline ${str(record.path) ?? "?"}${query ? ` matching ${query}` : ""}${offset}`);
+		}
 		case "save_skill":
 			return clip(`save_skill ${str(record.name) ?? "?"}`);
 		case "artifact":

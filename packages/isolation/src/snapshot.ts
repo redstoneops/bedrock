@@ -7,25 +7,71 @@
 // committed on the user's behalf.
 
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function git(
-	cwd: string,
-	args: string[],
-	env: Record<string, string> = {},
-	input?: string,
-): { ok: boolean; stdout: string; stderr: string } {
+function git(cwd: string, args: string[], env: Record<string, string> = {}, input?: Buffer) {
 	const result = spawnSync("git", args, {
 		cwd,
-		encoding: "utf8",
 		env: { ...process.env, ...env },
 		input,
 		maxBuffer: 256 * 1024 * 1024,
 	});
-	return { ok: result.status === 0, stdout: (result.stdout ?? "").trim(), stderr: (result.stderr ?? "").trim() };
+	return {
+		ok: result.status === 0 && !result.error,
+		status: result.error ? null : result.status,
+		bytes: result.stdout ?? Buffer.alloc(0),
+		get stdout() {
+			return this.bytes.toString().trim();
+		},
+		stderr: result.error?.message ?? result.stderr?.toString().trim() ?? "",
+	};
+}
+
+/** Rebuild the complete project tree without reading staged content or changing the user's index. */
+function workspaceTree(repo: string, base: string): string {
+	const scratch = mkdtempSync(join(tmpdir(), "bedrock-index-"));
+	const env = { GIT_INDEX_FILE: join(scratch, "index") };
+	try {
+		const read = git(repo, ["read-tree", base], env);
+		if (!read.ok) throw new Error(`read-tree failed: ${read.stderr}`);
+		// A literal .bedrock pathspec makes Git reject the add when the CLI has ignored it locally.
+		const add = git(
+			repo,
+			[
+				"-c",
+				"core.fileMode=true",
+				"-c",
+				"core.symlinks=true",
+				"add",
+				"-A",
+				"--",
+				":/",
+				":(top,exclude,glob)[.]bedrock/**",
+			],
+			env,
+		);
+		if (!add.ok) throw new Error(`add failed: ${add.stderr}`);
+		const remove = git(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ":(top).bedrock"], env);
+		if (!remove.ok) throw new Error(`cannot exclude harness state: ${remove.stderr}`);
+		const tree = git(repo, ["write-tree"], env);
+		if (!tree.ok) throw new Error(`write-tree failed: ${tree.stderr}`);
+		return tree.stdout;
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+}
+
+/** Compare Git tree identities, including new paths. Failure to inspect either side cannot prove a match. */
+export function workspaceMatchesCommit(repo: string, commit: string): boolean {
+	if (!commit) return false;
+	try {
+		const tree = git(repo, ["rev-parse", "--verify", "--end-of-options", `${commit}^{commit}^{tree}`]);
+		return tree.ok && tree.stdout.length > 0 && workspaceTree(repo, tree.stdout) === tree.stdout;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -36,30 +82,17 @@ function git(
 export function snapshotCommit(repo: string, message = "bedrock: snapshot of the working tree"): string {
 	const head = git(repo, ["rev-parse", "HEAD"]);
 	if (!head.ok) throw new Error(`cannot snapshot ${repo}: no HEAD commit (${head.stderr})`);
-	const status = git(repo, ["status", "--porcelain"]);
+	const status = git(repo, ["--no-optional-locks", "status", "--porcelain"]);
 	if (status.ok && status.stdout.length === 0) return head.stdout;
-	const index = join(tmpdir(), `bedrock-index-${randomUUID()}`);
-	const env = { GIT_INDEX_FILE: index };
-	try {
-		const read = git(repo, ["read-tree", "HEAD"], env);
-		if (!read.ok) throw new Error(`read-tree failed: ${read.stderr}`);
-		const add = git(repo, ["add", "-A"], env);
-		if (!add.ok) throw new Error(`add failed: ${add.stderr}`);
-		// Harness state never belongs in a candidate tree.
-		git(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", ".bedrock"], env);
-		const tree = git(repo, ["write-tree"], env);
-		if (!tree.ok) throw new Error(`write-tree failed: ${tree.stderr}`);
-		const commit = git(repo, ["commit-tree", tree.stdout, "-p", head.stdout, "-m", message], {
-			GIT_AUTHOR_NAME: "bedrock",
-			GIT_AUTHOR_EMAIL: "bedrock@localhost",
-			GIT_COMMITTER_NAME: "bedrock",
-			GIT_COMMITTER_EMAIL: "bedrock@localhost",
-		});
-		if (!commit.ok) throw new Error(`commit-tree failed: ${commit.stderr}`);
-		return commit.stdout;
-	} finally {
-		rmSync(index, { force: true });
-	}
+	const tree = workspaceTree(repo, head.stdout);
+	const commit = git(repo, ["commit-tree", tree, "-p", head.stdout, "-m", message], {
+		GIT_AUTHOR_NAME: "bedrock",
+		GIT_AUTHOR_EMAIL: "bedrock@localhost",
+		GIT_COMMITTER_NAME: "bedrock",
+		GIT_COMMITTER_EMAIL: "bedrock@localhost",
+	});
+	if (!commit.ok) throw new Error(`commit-tree failed: ${commit.stderr}`);
+	return commit.stdout;
 }
 
 /** Directories worth sharing into a worktree instead of reinstalling. */
@@ -97,11 +130,14 @@ export function linkDependencyDirs(primary: string, worktree: string): string[] 
 
 /** Commits everything in a worktree (including untracked files) and returns the commit. */
 export function commitAll(worktree: string, message: string): string {
-	git(worktree, ["add", "-A"]);
-	// Symlinked dependency dirs must never be committed into a candidate.
-	for (const dir of DEPENDENCY_DIRS) git(worktree, ["reset", "-q", "--", dir]);
+	const add = git(worktree, ["add", "-A"]);
+	if (!add.ok) throw new Error(`add failed in ${worktree}: ${add.stderr}`);
+	// A directory-only ignore rule does not cover a symlink to a shared dependency directory.
+	const dependencies = DEPENDENCY_DIRS.flatMap((dir) => [`:(top,glob)**/${dir}`, `:(top,glob)**/${dir}/**`]);
+	const reset = git(worktree, ["reset", "-q", "HEAD", "--", ...dependencies]);
+	if (!reset.ok) throw new Error(`cannot unstage shared dependencies in ${worktree}: ${reset.stderr}`);
 	const status = git(worktree, ["diff", "--cached", "--quiet"]);
-	if (!status.ok) {
+	if (status.status === 1) {
 		const committed = git(worktree, ["commit", "-q", "--no-verify", "-m", message], {
 			GIT_AUTHOR_NAME: "bedrock",
 			GIT_AUTHOR_EMAIL: "bedrock@localhost",
@@ -109,14 +145,34 @@ export function commitAll(worktree: string, message: string): string {
 			GIT_COMMITTER_EMAIL: "bedrock@localhost",
 		});
 		if (!committed.ok) throw new Error(`commit failed in ${worktree}: ${committed.stderr}`);
-	}
-	return git(worktree, ["rev-parse", "HEAD"]).stdout;
+	} else if (!status.ok) throw new Error(`cannot inspect staged changes in ${worktree}: ${status.stderr}`);
+	const head = git(worktree, ["rev-parse", "--verify", "HEAD^{commit}"]);
+	if (!head.ok || !head.stdout) throw new Error(`cannot resolve candidate HEAD in ${worktree}: ${head.stderr}`);
+	const clean = git(worktree, ["diff", "--quiet", head.stdout, "--"]);
+	if (!clean.ok) throw new Error(`tracked files differ from candidate commit in ${worktree}: ${clean.stderr}`);
+	return head.stdout;
 }
 
-/** The binary diff between two commits, for review and for applying. */
+/** Git's patch stream is byte-oriented. Even a text hunk may contain non-UTF8 bytes. */
+function diffBytes(repo: string, from: string, to: string, ...format: string[]): Buffer {
+	const diff = git(repo, [
+		"diff",
+		"--no-color",
+		"--no-ext-diff",
+		"--no-textconv",
+		...format,
+		"--end-of-options",
+		from,
+		to,
+		"--",
+	]);
+	if (!diff.ok) throw new Error(`diff failed in ${repo}: ${diff.stderr}`);
+	return diff.bytes;
+}
+
+/** Text view for review. Applying a patch always uses the original bytes. */
 export function diffBetween(repo: string, from: string, to: string): string {
-	const diff = git(repo, ["diff", "--binary", from, to]);
-	return diff.ok ? `${diff.stdout}\n` : "";
+	return diffBytes(repo, from, to, "--binary").toString();
 }
 
 /** Additions, deletions and files changed between two commits. */
@@ -125,11 +181,11 @@ export function diffStatBetween(
 	from: string,
 	to: string,
 ): { files: number; additions: number; deletions: number } {
-	const numstat = git(repo, ["diff", "--numstat", from, to]);
+	const numstat = diffBytes(repo, from, to, "--numstat").toString();
 	let files = 0;
 	let additions = 0;
 	let deletions = 0;
-	for (const line of numstat.stdout.split("\n")) {
+	for (const line of numstat.split("\n")) {
 		if (line.trim().length === 0) continue;
 		const [added, removed] = line.split("\t");
 		files += 1;
@@ -150,11 +206,15 @@ export interface ApplyResult {
  * user edit made during the mission conflicts loudly instead of being lost.
  */
 export function applyCandidate(primary: string, from: string, to: string): ApplyResult {
-	const diff = diffBetween(primary, from, to);
-	if (diff.trim().length === 0) return { ok: true, detail: "no changes to apply", files: [] };
-	const files = git(primary, ["diff", "--name-only", from, to])
-		.stdout.split("\n")
-		.filter((line) => line.length > 0);
+	let diff: Buffer;
+	let files: string[];
+	try {
+		diff = diffBytes(primary, from, to, "--binary", "--src-prefix=a/", "--dst-prefix=b/");
+		if (diff.length === 0) return { ok: true, detail: "no changes to apply", files: [] };
+		files = diffBytes(primary, from, to, "--name-only", "-z").toString().split("\0").filter(Boolean);
+	} catch (error) {
+		return { ok: false, detail: (error as Error).message, files: [] };
+	}
 	const check = git(primary, ["apply", "--check", "--whitespace=nowarn", "-"], {}, diff);
 	if (!check.ok) {
 		const threeWay = git(primary, ["apply", "--3way", "--whitespace=nowarn", "-"], {}, diff);

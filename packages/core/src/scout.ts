@@ -81,8 +81,35 @@ export interface ScoutOptions {
 }
 
 function git(workspace: string, args: string[]): string | undefined {
-	const result = spawnSync("git", args, { cwd: workspace, encoding: "utf8" });
+	const result = spawnSync("git", args, { cwd: workspace, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 	return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+// One advisory status snapshot. Never reuse it for gate hashes or delivery checks.
+function scoutRevision(workspace: string): ScoutReport["vcs"] {
+	const status = git(workspace, [
+		"--no-optional-locks",
+		"status",
+		"--porcelain=v2",
+		"--branch",
+		"--no-ahead-behind",
+		"--no-renames",
+		"-z",
+	]);
+	if (!status) return;
+	let commit: string | undefined;
+	let branch: string | undefined;
+	let clean = true;
+	for (const record of status.split("\0")) {
+		if (record.startsWith("# branch.oid ")) commit = record.slice("# branch.oid ".length);
+		else if (record.startsWith("# branch.head ")) branch = record.slice("# branch.head ".length);
+		else if (record && !record.startsWith("# ")) {
+			clean = false;
+			break;
+		}
+	}
+	if (!branch || !commit || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return;
+	return { kind: "git", branch: branch === "(detached)" ? "HEAD" : branch, commit, clean };
 }
 
 function countLanguages(
@@ -242,9 +269,7 @@ function buildSystem(workspace: string): string | undefined {
 export function scout(options: ScoutOptions): ScoutReport {
 	const { workspace } = options;
 	const { languages, total } = countLanguages(workspace, options.maxFiles);
-	const branch = git(workspace, ["rev-parse", "--abbrev-ref", "HEAD"]);
-	const commit = git(workspace, ["rev-parse", "HEAD"]);
-	const status = git(workspace, ["status", "--porcelain"]);
+	const vcs = scoutRevision(workspace);
 	const contextFiles = CONTEXT_FILES.filter((file) => projectPath(workspace, file, "file"));
 	const commands = detectCommands(workspace);
 	const notes: string[] = [];
@@ -257,14 +282,14 @@ export function scout(options: ScoutOptions): ScoutReport {
 	for (const skill of projectSkills) {
 		notes.push(`project skill ${skill.name} (${skill.path}): ${skill.description || "no description"}`);
 	}
-	const head = git(workspace, ["log", "-1", "--pretty=%s"]);
+	const head = vcs ? git(workspace, ["log", "-1", "--pretty=%s", vcs.commit, "--"]) : undefined;
 	if (head) notes.push(`HEAD: ${head}`);
 
 	return {
 		missionId: options.mission?.id ?? ("" as ScoutReport["missionId"]),
 		createdAt: new Date().toISOString(),
 		root: workspace,
-		vcs: branch && commit ? { kind: "git", branch, commit, clean: status === "" } : undefined,
+		vcs,
 		languages,
 		buildSystem: buildSystem(workspace),
 		commands,

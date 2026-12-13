@@ -161,3 +161,8 @@ unrelated services. A mission that may draft checks still requests full diagnost
 Automatic kernel selection checks Python when it needs to decide whether to use it.
 The `scout_report.services` array lists only the tools that were actually probed.
 A missing entry gives no information about installation or availability.
+
+Workspace discovery uses [Git porcelain v2 branch headers](https://git-scm.com/docs/git-status)
+and a commit subject read at that revision. It avoids optional index writes. These
+values describe a point in time. The verifier and delivery path each inspect the
+workspace again before relying on it.

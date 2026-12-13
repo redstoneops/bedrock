@@ -155,6 +155,26 @@ Ignored files, external services and changes to provider implementations remain
 outside the digest. Keep the harness revision with the run. The `variant` option in
 `runSuite` can label the change under test.
 
+## Paired comparison
+
+Run `bedrock lab runs` in the same project as the experiment. Supply two IDs from
+that list to `bedrock lab compare <before> <after>`. This is offline. The API exposes
+`compareRuns(before, after)` and `reportComparison(result)`.
+
+Each task is matched by ID and digest. The comparison checks the promotion split,
+attempt count per task, evaluator status and resource measurements. It refuses
+visible replays, runner errors, incomplete pairs, changed inputs and legacy records
+without a plan. It recomputes totals from the attempts. New solves and regressions
+refer to the **first** attempt for each task. The best-of-k score includes retries.
+Every attempt contributes cost and time, including unsuccessful retries.
+
+Treat the output as a description of those runs. Check model switches, budgets
+and setting differences before crediting the harness for a change. Two runs on
+three tasks cannot establish statistical superiority. See the abstracts on
+[harness and model pairings](https://arxiv.org/abs/2610.32131) and
+[budget-constrained agent evaluation](https://arxiv.org/abs/2611.21515)
+for why model choice and measurement consistency matter.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

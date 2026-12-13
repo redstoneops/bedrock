@@ -147,7 +147,9 @@ of at most 20,000 characters each.
 
 While the main task says **Stopping…**, you can draft the next prompt. Enter holds it
 in the editor until the current step stops. Press Enter again when idle to send it.
-Slash commands such as `/status` remain available.
+Slash commands such as `/status` remain available. Extra Esc or Ctrl+C presses while
+stopping leave the original interruption in progress. A pending Ctrl+C confirmation
+expires when a turn finishes, including a reply in Side Chat.
 
 A worker question arriving while you search a menu waits for the menu to close. The
 menu shows **Question waiting**. Press Esc to leave the menu and answer, or finish your

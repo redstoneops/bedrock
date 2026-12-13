@@ -168,6 +168,7 @@ export class MissionApp {
 	}
 
 	setSideChatBusy(busy: boolean): void {
+		if (this.view.sideChat.busy !== busy) this.#interrupt.reset();
 		this.view.sideChat.busy = busy;
 		this.#syncTicker();
 		this.tui.requestRender();
@@ -577,11 +578,15 @@ export class MissionApp {
 	#globalKey(data: string): { consume?: boolean } | undefined {
 		if (matchesKey(data, "ctrl+c")) {
 			const action =
-				this.view.busy || this.view.sideChat.busy || this.view.accountPending
+				(this.view.busy && !this.view.interrupted) || this.view.sideChat.busy || this.view.accountPending
 					? "interrupt"
 					: this.#closePicker || this.#answer
 						? "cancel"
-						: "quit";
+						: this.view.busy
+							? undefined
+							: "quit";
+			// A second interrupt during shutdown must not re-cancel the request or quit the app.
+			if (!action) return { consume: true };
 			if (this.#interrupt.press(action)) {
 				this.#closePicker?.();
 				this.#answer?.(undefined);
@@ -710,6 +715,7 @@ export class MissionApp {
 				return { consume: true };
 			}
 			if (this.view.busy) {
+				if (this.view.interrupted) return { consume: true };
 				this.view.interrupted = true;
 				this.#syncTicker();
 				this.view.note("interrupting… (the mission stops after the current step)");

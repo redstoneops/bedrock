@@ -36,3 +36,45 @@ it.for(["chat", "mission"] as const)(
 		expect(history).toEqual([text]);
 	},
 );
+
+it("sends a single cancellation while waiting for the same turn to stop", ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(60, 18);
+	let interrupts = 0;
+	let exits = 0;
+	const app = new MissionApp({
+		terminal,
+		tickMs: 0,
+		onInterrupt: () => interrupts++,
+		onQuit: () => exits++,
+	});
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setBusy(true);
+	terminal.type("\x03");
+	terminal.type("\x03");
+	expect(app.view.interrupted).toBe(true);
+	terminal.type("\x03");
+	expect(app.view.interruptHint).toBeUndefined();
+	terminal.type("\x03");
+	terminal.type("\x1b");
+	expect(interrupts).toBe(1);
+	expect(exits).toBe(0);
+	app.setBusy(false);
+	terminal.type("\x03");
+	expect(app.view.interruptHint).toContain("to quit");
+	expect(exits).toBe(0);
+});
+
+it("expires a pending interrupt when a side reply finishes", ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: 0 });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setSideChatBusy(true);
+	terminal.type("\x03");
+	expect(app.view.interruptHint).toContain("interrupt");
+	app.setSideChatBusy(false);
+	expect(app.view.interruptHint).toBeUndefined();
+	terminal.type("\x03");
+	expect(app.view.interruptHint).toContain("to quit");
+});

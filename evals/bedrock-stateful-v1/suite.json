@@ -1,0 +1,67 @@
+{
+	"name": "bedrock-stateful-v1",
+	"description": "Stateful API, file recovery and SQLite work. Use the search tag during development. Reserve promotion for a frozen comparison.",
+	"tasks": [
+		{
+			"id": "cursor-feed",
+			"goal": "Customers see repeated items or truncated feeds when a remote API returns overlapping pages. Repair readFeed in feed.cjs. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/cursor-feed",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["search", "feed"]
+		},
+		{
+			"id": "stock-receipts",
+			"goal": "Redelivered stock events currently count twice. Repair the batch importer in apply.cjs without taking ownership of the caller's SQLite transaction. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/stock-receipts",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["search", "stock"]
+		},
+		{
+			"id": "checkpoint-log",
+			"goal": "An interrupted journal write breaks restart and can swallow the next update. Fix journal.cjs so a restart preserves every committed record and the app can safely resume. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/checkpoint-log",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["search", "journal"]
+		},
+		{
+			"id": "refresh-cache",
+			"goal": "The profile cache issues duplicate refreshes and can resurrect invalidated responses. Fix createCache in cache.cjs, including concurrent callers and failed loads. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/refresh-cache",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["promotion", "refresh"]
+		},
+		{
+			"id": "contact-migration",
+			"goal": "The contacts upgrade drops rows when multiple teams import the same email. Repair migrate.cjs so existing SQLite data upgrades safely and a second launch is harmless. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/contact-migration",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["promotion", "contacts"]
+		},
+		{
+			"id": "durable-leases",
+			"goal": "Workers can finish jobs after losing a lease, and restarting the dispatcher loses in-flight work. Repair the durable queue in queue.cjs. Follow README.md, preserve the public API and use only Node built-ins. Run node test.cjs.",
+			"fixture": "fixtures/durable-leases",
+			"gate": ["node test.cjs"],
+			"holdout": [
+				"node --input-type=module -e 'const timer = setTimeout(() => process.exit(2), 5000).unref(); await (await import(\"./holdout.js\")).default(); clearTimeout(timer); console.log(\"\\ncompleted\")' | grep -Fx completed"
+			],
+			"tags": ["promotion", "leases"]
+		}
+	],
+	"holdoutTasks": ["refresh-cache", "contact-migration", "durable-leases"]
+}

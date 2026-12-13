@@ -92,6 +92,8 @@ describe("applyOverrides", () => {
 		const base = loadConfig(temp()).config;
 		const next = applyOverrides(base, { model: "google/gemini-3.8-flash", role: "red_team" });
 		expect(next.roles.roles.red_team.model).toBe("google/gemini-3.8-flash");
+		expect(next.roles.roles.red_team.pinned).toBe(true);
+		expect(next.roles.roles.worker.pinned).toBeUndefined();
 		expect(next.roles.roles.worker.model).toBeUndefined();
 	});
 
@@ -101,6 +103,7 @@ describe("applyOverrides", () => {
 		expect(updated.default).toBe("anthropic/claude-opus-4-6");
 		expect(updated.roles.verifier.requireDifferentFamily).toBe(true);
 		expect(updated.roles.smol.effort).toBe("low");
-		for (const role of ROLES) expect(updated.roles[role].model).toBe("anthropic/claude-opus-4-6");
+		for (const role of ROLES)
+			expect(updated.roles[role]).toMatchObject({ model: "anthropic/claude-opus-4-6", pinned: true });
 	});
 });

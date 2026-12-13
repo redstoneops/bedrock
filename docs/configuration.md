@@ -40,9 +40,15 @@ memory:
   playbook: true             # recall lessons and reflect at the end
 ```
 
-Roles resolve to models through pi-ai's catalog. A stale cloud model ID falls back to the default
+Roles resolve to models through pi-ai's catalog. A stale unpinned cloud model ID falls back to the default
 cloud model, then to an available cloud provider. An empty catalog is an error.
 `requireDifferentFamily` drops same-provider fallbacks for that role. Local models stay pinned.
+
+`--model` and `/model` pin a selection. Use `pinned: true` in a role to request
+the same catalog check. If a selected model is missing or its provider is unavailable,
+the run stops before substituting another model. Inspect `bedrock models` to choose
+an available ID. Single-role calls keep the selection on failure unless automatic
+rotation is enabled with `--relentless`. See [worker recovery](loop.md#following-a-failed-check).
 
 `bedrock models`, `/model`, and session startup refresh configured catalogs from the provider.
 Live discovery covers OpenAI (API key or ChatGPT sign-in), OpenAI Codex (subscription),

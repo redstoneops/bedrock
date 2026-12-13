@@ -30,6 +30,8 @@ export type ModelRef = string;
 export interface RoleConfig {
 	/** Primary model. When omitted the role inherits the default role model. */
 	model?: ModelRef;
+	/** Require this model during catalog resolution and single-role calls. */
+	pinned?: boolean;
 	/** Ordered fallbacks tried on provider failure or refusal. */
 	fallback?: ModelRef[];
 	effort?: Effort;

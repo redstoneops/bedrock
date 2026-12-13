@@ -158,6 +158,11 @@ export class Ai {
 			return { role, model, effort, fallbacks: [] };
 		}
 		const remote = (ref: string) => !isLocalProvider(ref.split("/")[0]) && this.#lookup(ref) !== undefined;
+		if (roleConfig.pinned && !remote(configured)) {
+			throw new Error(
+				`Selected model "${configured}" is unavailable for ${role}. Check "bedrock models" and "bedrock login", or select /model in the terminal.`,
+			);
+		}
 		const fallbacks = (roleConfig.fallback ?? []).filter(remote);
 		let chosen = [configured, roles.default, ...fallbacks].find(remote);
 		if (!chosen && this.#available) {
@@ -260,9 +265,10 @@ export class Ai {
 		options: { system?: string; maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
 	): Promise<AiResult> {
 		const resolved = this.resolve(role);
+		const locked = this.config.roles.roles[role]?.pinned && !this.config.loop.relentless;
 		const chain = [
 			resolved.model,
-			...resolved.fallbacks
+			...(locked ? [] : resolved.fallbacks)
 				.map((ref) => this.#lookup(ref))
 				.filter((model): model is Model<string> => model !== undefined),
 		];

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
+import { type CheckpointIdentity, identifyRun } from "./identity.ts";
 import { recordedTrials, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
@@ -221,9 +222,7 @@ export interface RunSuiteOptions {
 	onAttempt?: (result: AttemptResult) => void;
 }
 
-/** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
-export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
-	const startedAt = new Date().toISOString();
+function selectSuite(options: RunSuiteOptions) {
 	validateTasks(options.suite.tasks, options.suite.name);
 	const tasks = options.tags?.length
 		? options.suite.tasks.filter((task) => task.tags?.some((tag) => options.tags?.includes(tag)))
@@ -232,6 +231,28 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const attemptsPerTask = options.attempts ?? 1;
 	if (!Number.isSafeInteger(attemptsPerTask) || attemptsPerTask <= 0)
 		throw new Error("attempts must be a positive integer");
+	return {
+		tasks,
+		plan: {
+			tasks: tasks.map((task) => task.id),
+			reserved: tasks.filter((task) => options.suite.holdoutTasks?.includes(task.id)).map((task) => task.id),
+			attemptsPerTask,
+			runtime: `${process.platform}/${process.arch}/node-${process.versions.node}`,
+		},
+	};
+}
+
+/** Compare planned inputs before opening an SDK checkpoint. */
+export function checkpointIdentity(options: RunSuiteOptions, runnerId: string): CheckpointIdentity {
+	const { tasks, plan } = selectSuite(options);
+	return identifyRun(options, tasks, plan, runnerId);
+}
+
+/** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
+export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
+	const startedAt = new Date().toISOString();
+	const { tasks, plan } = selectSuite(options);
+	const { attemptsPerTask } = plan;
 	const results: AttemptResult[] = [];
 	const observerErrors: string[] = [];
 	const config = structuredClone(options.config);
@@ -273,12 +294,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		config,
 		...(observerErrors.length ? { observerErrors } : {}),
 		variant: options.variant ?? "default",
-		plan: {
-			tasks: tasks.map((task) => task.id),
-			reserved: tasks.filter((task) => options.suite.holdoutTasks?.includes(task.id)).map((task) => task.id),
-			attemptsPerTask,
-			runtime: `${process.platform}/${process.arch}/node-${process.versions.node}`,
-		},
+		plan,
 		attempts: results,
 		metrics: computeMetrics(results),
 	};

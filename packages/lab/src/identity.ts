@@ -1,0 +1,117 @@
+// Checkpoint identities contain digests only. Provider secrets and local paths
+// must never become part of a checkpoint descriptor.
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import type { BenchTask, RunRecord, RunSuiteOptions, TaskRunner } from "./bench.ts";
+
+export interface CheckpointIdentity {
+	suite: string;
+	settings: string;
+	runner: string;
+}
+
+const descriptors = new WeakMap<TaskRunner, () => unknown>();
+export function describeRunner(runner: TaskRunner, descriptor: () => unknown): void {
+	descriptors.set(runner, descriptor);
+}
+
+function digest(value: unknown): string {
+	const encoded = JSON.stringify(value, (_key, item) => {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+		return Object.fromEntries(
+			Object.keys(item)
+				.sort()
+				.map((key) => [key, item[key]]),
+		);
+	});
+	return createHash("sha256").update(encoded).digest("hex");
+}
+
+// Hash every staged byte, including holdout.js and files ignored by Git. The
+// runner excludes the fixture's root history. Setup effects outside the fixture
+// and custom runner closures need a version supplied by the caller.
+function treeDigest(root: string, codeExtension?: string): string {
+	const tree: unknown[] = [];
+	const visit = (parent: string) => {
+		for (const name of readdirSync(join(root, parent)).sort()) {
+			if (!parent && name === ".git") continue;
+			const path = join(parent, name);
+			const file = join(root, path);
+			const stat = lstatSync(file);
+			if (stat.isDirectory()) {
+				tree.push([path, "directory"]);
+				visit(path);
+			} else if (stat.isFile()) {
+				if (codeExtension && (!name.endsWith(codeExtension) || name.endsWith(".d.ts"))) continue;
+				tree.push([path, stat.mode & 0o111, createHash("sha256").update(readFileSync(file)).digest("hex")]);
+			} else if (stat.isSymbolicLink()) {
+				const target = relative(realpathSync(root), realpathSync(file));
+				if (
+					isAbsolute(target) ||
+					target === ".." ||
+					target.startsWith(`..${sep}`) ||
+					target.split(sep)[0] === ".git"
+				)
+					throw new Error("checkpointing requires fixture links to stay inside the staged files");
+				tree.push([path, "link", target]);
+			} else throw new Error("checkpointing requires regular fixture files");
+		}
+	};
+	visit("");
+	return digest(tree);
+}
+
+// Local source builds often keep the same package version across changes.
+// Include the executable Bedrock dependency tree in the runner identity.
+function harnessDigest(): string {
+	const source = import.meta.filename.endsWith(".ts");
+	const packages = new Map<string, string>();
+	const visit = (manifest: string) => {
+		const data = JSON.parse(readFileSync(manifest, "utf8")) as {
+			name: string;
+			version: string;
+			dependencies?: Record<string, string>;
+		};
+		if (packages.has(data.name)) return;
+		const code = treeDigest(join(dirname(manifest), source ? "src" : "dist"), source ? ".ts" : ".js");
+		packages.set(data.name, digest([data.version, data.dependencies, code]));
+		const resolve = createRequire(manifest).resolve;
+		for (const name of Object.keys(data.dependencies ?? {}).sort()) {
+			if (name.startsWith("@bedrock/")) visit(resolve(`${name}/package.json`));
+		}
+	};
+	visit(join(import.meta.dirname, "..", "package.json"));
+	return digest([...packages]);
+}
+
+export function identifyRun(
+	options: RunSuiteOptions,
+	tasks: BenchTask[],
+	plan: NonNullable<RunRecord["plan"]>,
+	runnerId: string,
+): CheckpointIdentity {
+	if (typeof runnerId !== "string" || !runnerId.trim()) throw new Error("checkpointing requires a stable runnerId");
+	const { stateDir: _state, ...config } = options.config;
+	const jobs = tasks.map(({ fixture, source, ...task }) => ({
+		...task,
+		source: source?.kind,
+		fixture: fixture ? treeDigest(fixture) : undefined,
+	}));
+	return {
+		suite: digest({ name: options.suite.name, jobs, reserved: plan.reserved }),
+		settings: digest({
+			config,
+			variant: options.variant ?? "default",
+			attempts: plan.attemptsPerTask,
+			runtime: plan.runtime,
+		}),
+		runner: digest({
+			runnerId,
+			implementation: Function.prototype.toString.call(options.runner),
+			descriptor: descriptors.get(options.runner)?.(),
+			harness: harnessDigest(),
+		}),
+	};
+}

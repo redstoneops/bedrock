@@ -160,6 +160,21 @@ without `run.json` stay invisible. The SDK's `listRuns(dir)` fails on the first
 invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
 diagnostics alongside the valid runs.
 
+## Checking experiment identity
+
+`checkpointIdentity(options, runnerId)` in `@bedrock/lab` returns three SHA-256
+digests. The suite digest covers the selected tasks, their order and split,
+fixture bytes and reserved grader. Settings cover the runtime, repeats, variant
+and configuration. The runner digest includes Bedrock code, the executor and
+the caller's version string. The function makes no model calls.
+
+Use a stable, non-secret `runnerId` and change it when a custom runner's closed-over
+behavior, external model deployment or setup dependencies change. Source alone
+cannot identify those inputs. The descriptors omit local state paths and provider
+credentials. A fixture can move if its contents stay the same. Links must resolve
+inside the staged fixture. See [Bazel's action input model](https://bazel.build/remote/caching)
+for why explicitly declared inputs matter.
+
 ## What a run records
 
 The run plan lists selected and reserved task IDs, requested repeats and the Node

@@ -15,6 +15,19 @@ To delete that range use `CUT 12*=14*` with no body. An invalid directive
 rejects the whole batch and identifies the offending patch row. For literal
 text that looks like an edit directive, use `code`.
 
+For a batch, `edit` stages changes in private sibling directories, verifies
+the original bytes again and replaces one file at a time. If a replacement
+fails it restores earlier files in reverse order. A concurrent edit can prevent
+restoration. In that case the error identifies the saved original for recovery.
+Each rename is atomic. A process crash can still leave a partial batch.
+This requires regular writable files with one link and directories that
+support staging and hard links.
+
+`edit` keeps the UTF-8 byte order mark at the start of a nonempty file and
+preserves the original ending on each surviving row. Insertions use the
+ending of their anchor. This follows the per-line approach in
+[Codex's text file reader](https://github.com/openai/codex/blob/9596d6e4c133bab37753d10b1595fc7c8d772d38/codex-rs/apply-patch/src/text_file.rs).
+
 ## Editing repeated text
 
 Read the file first and pass its tag to `code`. When the same expression appears
@@ -29,3 +42,21 @@ select an occurrence using the original 1-based line numbers.
 The example tag stands in for the tag from `read`. A multiline match can extend
 past the selected row. If several matches start on that row, include surrounding
 text. All edits in a batch refer to the same original file.
+
+Use the LF line breaks shown by `read` even in files containing both LF and CRLF.
+`code` maps matches back to the original text, preserves untouched
+bytes and reuses local line endings when inserting new rows.
+
+The mapping takes inspiration from [OpenCode's edit tool](https://github.com/anomalyco/opencode/blob/1477694554e563b48e05301831aadf330353119a/packages/core/src/tool/plugin/edit.ts)
+and its handling of mixed line endings.
+
+## Replacing a file
+
+To replace an existing file, `write.content` must begin with the current
+`¶path#TAG` header, a newline and the entire replacement body.
+A header alone fails without changing the file. A header followed by one
+newline and nothing else clears the file. Two newlines produce one blank row.
+New files can use plain content without a header.
+
+Use UTF-8 text. `read` rejects malformed bytes before generating a tag, and
+`code`, `edit` and `write` reject incomplete Unicode characters before saving.

@@ -59,6 +59,10 @@ path. Existing checks, user requirements, publication and lab evaluation keep th
   continuation (2×); rate limits, overload and network blips retry with
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
+- With a pinned worker, retries keep the same model. In interactive runs an explicit choice
+  can authorize a switch after a failure. This includes other models at the same provider.
+  A headless run stays on the selected model. Stagnation can increase reasoning effort
+  without rotating that model. `--relentless` explicitly enables automatic rotation.
 
 ## Following a failed check
 

@@ -129,7 +129,7 @@ export interface RunWorkerOptions {
 	stallTurns?: number;
 	/** Autonomous relentless mode: higher persistence, more finish/nudge retries, never asks a human. */
 	relentless?: boolean;
-	/** Explicit user-selected model lock (`/model` or `--model`); refuses silent cross-provider jumps. */
+	/** Explicit user-selected model lock (`/model` or `--model`); asks before any model change. */
 	pinnedModel?: boolean;
 	/** Called when provider recovery switches the active model mid-run. */
 	onModelSwitch?: (model: string) => void;
@@ -705,7 +705,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					error = failure;
 					break;
 				}
-				if (next.provider !== currentProvider && options.pinnedModel && !options.relentless) {
+				if (options.pinnedModel && !options.relentless) {
 					const nextRef = modelKey(next);
 					if (!options.ask) {
 						error = failure;
@@ -715,7 +715,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 						`Stop (stay on ${currentRef})`,
 						`Switch to ${nextRef}`,
 					]);
-					if (!decision?.startsWith("Switch")) {
+					if (decision !== `Switch to ${nextRef}`) {
 						error = failure;
 						break;
 					}

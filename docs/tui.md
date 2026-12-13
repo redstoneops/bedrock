@@ -139,7 +139,9 @@ Your prompts and steering appear as highlighted `▌` blocks. Tool cards show th
 status, time, exit code when available and a short explanation when the model provides one.
 Running commands show up to four recent lines. A completed shell call shows the end of its
 recorded output. Edits highlight added and removed lines. A `preview` label marks a dry run.
-For multiple workers, a colored `w1` or `w2` badge identifies each call.
+For multiple workers, a colored `w1` or `w2` badge identifies each call. Each worker
+continues its own response even when a command or another worker adds a message.
+After `/clear`, new text appears without restoring the cleared transcript.
 
 With `--no-tui`, logs show the purpose of a command when provided, its exit status and a short
 preview of the output or changed lines.

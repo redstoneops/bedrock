@@ -189,8 +189,8 @@ export class MissionView {
 	sessionLabel?: string;
 	/** Parallel read-only side conversation about the running task. */
 	sideChat: SideChatState = { open: false, focus: "main", busy: false, messages: [] };
-	/** Rolling count of streamed deltas for the current message. */
-	#streamingWorker?: Id<"worker">;
+	// Workers can stream concurrently. A notice can also arrive between any two chunks.
+	readonly #streams = new Map<Id<"worker">, ConversationLine>();
 
 	/** Keep prior transcripts, never an earlier turn's spinner, tool or timestamp. */
 	beginWork(): void {
@@ -204,12 +204,13 @@ export class MissionView {
 		}
 		this.busy = true;
 		this.modelActivity = undefined;
-		this.#streamingWorker = undefined;
+		this.#streams.clear();
 		this.#runningTools.clear();
 	}
 
 	endWork(): void {
 		this.busy = false;
+		this.#streams.clear();
 		this.#runningTools.clear();
 	}
 
@@ -315,12 +316,14 @@ export class MissionView {
 				break;
 			case "assistant_delta": {
 				if (event.text) this.modelActivity = "responding";
-				if (!event.append || this.#streamingWorker !== event.workerId) {
-					this.conversation.push({ kind: "text", workerId: event.workerId, text: event.text });
-					this.#streamingWorker = event.workerId;
+				const current = event.append && this.#streams.get(event.workerId);
+				// A clear or transcript eviction detaches the original line.
+				if (current && (this.conversation.at(-1) === current || this.conversation.includes(current))) {
+					current.text += event.text;
 				} else {
-					const last = this.conversation.at(-1);
-					if (last && last.kind === "text" && last.workerId === event.workerId) last.text += event.text;
+					const line: ConversationLine = { kind: "text", workerId: event.workerId, text: event.text };
+					this.#push(line);
+					this.#streams.set(event.workerId, line);
 				}
 				break;
 			}
@@ -392,7 +395,7 @@ export class MissionView {
 							.map((item) => ({ text: item.text, status: item.status }));
 					}
 				}
-				this.#streamingWorker = undefined;
+				this.#streams.delete(event.card.workerId);
 				break;
 			}
 			case "advisor_note":
@@ -474,6 +477,7 @@ export class MissionView {
 
 	/** Clears per-mission state so the same view can show the next mission. */
 	reset(): void {
+		this.#streams.clear();
 		this.panel = undefined;
 		this.progress = newProgress();
 		this.#runningTools.clear();

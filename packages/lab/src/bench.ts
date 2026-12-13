@@ -18,7 +18,7 @@ export interface BenchTask {
 	gate: string[];
 	/** Checks only the evaluator runs; a pass without these is a false completion. */
 	holdout?: string[];
-	/** Optional per-task budget override, in dollars. */
+	/** Per-task dollar limit. Cannot raise the configured budget. */
 	maxUsd?: number;
 	/** Tags used by ablations and splits (e.g. "hard", "long"). */
 	tags?: string[];

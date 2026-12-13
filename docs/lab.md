@@ -120,6 +120,12 @@ optional `onAttempt` callback receives a copy. A callback that throws appears in
 `observerErrors` and the report, without changing or duplicating the result. The CLI saves the run and
 exits 2 if either kind of error occurred.
 
+An explicit `--model` is forwarded to the worker's pinned-model policy. The
+per-attempt budget is the smaller of the configured dollar cap and `task.maxUsd`
+when both are provided. A suite cannot raise the caller's per-attempt cap.
+Repeats each get that cap, so plan for the number of tasks multiplied by the
+number of attempts.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

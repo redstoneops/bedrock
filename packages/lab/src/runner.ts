@@ -27,7 +27,15 @@ export interface MissionRunnerOptions {
 	/** Harness features, so the lab measures the same configuration users run. */
 	features?: Pick<
 		Parameters<typeof runMission>[0],
-		"modelPlanning" | "advisor" | "redTeam" | "web" | "milestones" | "draftGate" | "guardFinish" | "edits"
+		| "modelPlanning"
+		| "pinnedModel"
+		| "advisor"
+		| "redTeam"
+		| "web"
+		| "milestones"
+		| "draftGate"
+		| "guardFinish"
+		| "edits"
 	>;
 	/** Called with each mission event, for progress output. */
 	onEvent?: Parameters<typeof runMission>[0]["onEvent"];
@@ -93,14 +101,16 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			]) {
 				execFileSync("git", args, { cwd: workspace });
 			}
-			const ai = options.makeAi(config);
+			const budget = { ...config.budget };
+			if (task.maxUsd !== undefined) budget.usd = Math.min(task.maxUsd, budget.usd ?? task.maxUsd);
+			const ai = options.makeAi({ ...config, budget: { ...budget } });
 			const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
 			const mission: Mission = {
 				id: createId("mission"),
 				spec: {
 					goal: task.goal,
 					mode: "run",
-					budget: { ...config.budget, usd: task.maxUsd ?? config.budget.usd },
+					budget,
 					isolation: "worktree",
 					gateCommands: task.gate,
 				},

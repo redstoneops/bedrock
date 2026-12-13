@@ -1327,6 +1327,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
 			features: {
 				modelPlanning: !scripted,
+				pinnedModel: Boolean(str(cli.values.model) || effective.roles.roles.worker?.model),
 				advisor: effective.loop.advisor,
 				redTeam: effective.loop.redTeam,
 				web: cli.web,

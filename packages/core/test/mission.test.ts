@@ -1053,6 +1053,35 @@ describe("missions without Git", () => {
 			ledger.close();
 		}
 	});
+
+	it("counts an append and a large rewrite from line fingerprints in a non-Git project", async () => {
+		const root = worktreeRoot();
+		writeFileSync(join(root, "history.txt"), "first\n");
+		writeFileSync(join(root, "report.txt"), `stable\n${"old\n".repeat(1100)}`);
+		const { ai } = aiWith([
+			() => {
+				writeFileSync(join(root, "history.txt"), "first\nsecond\n");
+				writeFileSync(join(root, "report.txt"), `stable\n${"new\n".repeat(1100)}`);
+				return fauxAssistantMessage([fauxToolCall("finish", { summary: "updated", checks: [], unverified: [] })]);
+			},
+		]);
+		const ledger = new Ledger({ path: ":memory:" });
+		try {
+			const result = await runMission({
+				mission: mission(root, ["test -f history.txt"]),
+				ai,
+				sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true }),
+				artifacts: new ArtifactStore({ kind: "memory" }),
+				ledger,
+				stateDir: join(root, ".bedrock"),
+				maxAttempts: 1,
+			});
+			expect(result.finalState).toBe("passed");
+			expect(result.proof.diffStat).toEqual({ files: 2, additions: 1101, deletions: 1100 });
+		} finally {
+			ledger.close();
+		}
+	});
 });
 
 describe("interrupted worktree recovery", () => {

@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { reviewChange } from "./diff.ts";
 import {
 	applySection,
 	contentTag,
@@ -15,7 +16,7 @@ import {
 	renderTaggedFile,
 	sectionHeader,
 } from "./hashline.ts";
-import { diffStat, failure, readTextFile, resolveInside, type ToolContext, toDetails, unifiedDiff } from "./types.ts";
+import { failure, readTextFile, resolveInside, type ToolContext, toDetails } from "./types.ts";
 
 const READ_DESCRIPTION = `Read a text file. Lines are numbered and the first line is a section header with a content tag, for example:
 
@@ -122,13 +123,12 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 			writeFileSync(resolved.absolute, next, "utf8");
 			// Reusable post-write headers follow the idea in oh-my-pi tools/write.ts (MIT).
 			const savedTag = contentTag(next);
-			const stat = diffStat(oldText, next);
-			const diff = unifiedDiff(oldText, next, resolved.relative, resolved.relative);
+			const { preview, ...stat } = reviewChange(resolved.relative, oldText, next);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `${sectionHeader(resolved.relative, savedTag)}\nwrote ${resolved.relative} (+${stat.additions} -${stat.deletions})\n${diff}`,
+						text: `${sectionHeader(resolved.relative, savedTag)}\nwrote ${resolved.relative} (+${stat.additions} -${stat.deletions})\n${preview}`,
 					},
 				],
 				details: toDetails({ path: resolved.relative, tag: savedTag, ...stat, created: oldText.length === 0 }),
@@ -179,9 +179,6 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 				before: string;
 				after: string;
 				newline: string;
-				preview: string;
-				added: number;
-				removed: number;
 			}> = [];
 			const targets = new Set<string>();
 			for (const section of parsed.sections) {
@@ -214,9 +211,6 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 					before,
 					after: applied.content,
 					newline: raw.match(/\r?\n/)?.[0] ?? "\n",
-					preview: applied.preview,
-					added: applied.added,
-					removed: applied.removed,
 				});
 			}
 
@@ -224,22 +218,24 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			const tags = Object.fromEntries(planned.map((plan) => [plan.relative, contentTag(plan.after)]));
 			const headers = Object.entries(tags).map(([path, tag]) => sectionHeader(path, tag));
 			let report = `${headers.join("\n")}\n`;
+			let additions = 0;
+			let deletions = 0;
 			for (const plan of planned) {
-				writeFileSync(plan.absolute, plan.after.replaceAll("\n", plan.newline), "utf8");
-				const diff = unifiedDiff(plan.before, plan.after, plan.relative, plan.relative);
-				report += `${plan.relative}: +${plan.added} -${plan.removed}\n${diff}\n`;
+				const change = reviewChange(plan.relative, plan.before, plan.after);
+				if (plan.before !== plan.after)
+					writeFileSync(plan.absolute, plan.after.replaceAll("\n", plan.newline), "utf8");
+				additions += change.additions;
+				deletions += change.deletions;
+				report += `${plan.relative}: +${change.additions} -${change.deletions}\n${change.preview}`;
 			}
-			const totals = planned.reduce(
-				(sum, plan) => ({ additions: sum.additions + plan.added, deletions: sum.deletions + plan.removed }),
-				{ additions: 0, deletions: 0 },
-			);
 			return {
 				content: [{ type: "text", text: report.trimEnd() }],
 				details: toDetails({
 					files: planned.map((plan) => plan.relative),
 					tags,
 					...(planned.length === 1 ? { tag: tags[planned[0].relative] } : {}),
-					...totals,
+					additions,
+					deletions,
 				}),
 			};
 		},

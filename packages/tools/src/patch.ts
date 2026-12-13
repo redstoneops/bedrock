@@ -22,8 +22,9 @@ import { dirname } from "node:path";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
+import { reviewChange } from "./diff.ts";
 import { normalize } from "./hashline.ts";
-import { diffStat, failure, resolveInside, type ToolContext, toDetails, unifiedDiff } from "./types.ts";
+import { failure, resolveInside, type ToolContext, toDetails } from "./types.ts";
 
 export type PatchOperation =
 	| { kind: "add"; path: string; lines: string[] }
@@ -268,12 +269,10 @@ Include three lines of context around each change so the hunk is unambiguous. Al
 					writeFileSync(plan.absolute, plan.after, "utf8");
 				}
 				if (plan.removeFrom) rmSync(plan.removeFrom);
-				const stat = diffStat(plan.before, plan.after ?? "");
+				const stat = reviewChange(plan.relative, plan.before, plan.after ?? "");
 				additions += stat.additions;
 				deletions += stat.deletions;
-				report.push(
-					`${plan.relative}: +${stat.additions} -${stat.deletions}\n${unifiedDiff(plan.before, plan.after ?? "", plan.relative, plan.relative)}`,
-				);
+				report.push(`${plan.relative}: +${stat.additions} -${stat.deletions}\n${stat.preview}`);
 			}
 			return {
 				content: [{ type: "text", text: report.join("\n").trimEnd() }],
@@ -323,12 +322,12 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 			}
 			const after = before.slice(0, first) + normalize(params.new) + before.slice(first + old.length);
 			writeFileSync(resolved.absolute, after, "utf8");
-			const stat = diffStat(before, after);
+			const { preview, ...stat } = reviewChange(resolved.relative, before, after);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `${resolved.relative}: +${stat.additions} -${stat.deletions}\n${unifiedDiff(before, after, resolved.relative, resolved.relative)}`,
+						text: `${resolved.relative}: +${stat.additions} -${stat.deletions}\n${preview}`,
 					},
 				],
 				details: toDetails({ path: resolved.relative, ...stat }),

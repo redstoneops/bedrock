@@ -1441,7 +1441,7 @@ function matchesCandidate(workspace: string, commit: string): boolean {
 }
 
 // Compare the same bytes that were hashed. Binary and large files contribute to
-// the file count only. Per-file line limits bound the quadratic diffStat table.
+// the file count only. Each fingerprint already encodes its original line ending.
 function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 	const paths: string[] = [];
 	let fileOnly = 0;
@@ -1461,7 +1461,8 @@ function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 		if (!oldLines.length) stat.additions += newLines.length;
 		else if (!newLines.length) stat.deletions += oldLines.length;
 		else {
-			const counts = diffStat(oldLines.join("\n"), newLines.join("\n"));
+			// Terminate every key equally. An append must not also modify the previous key.
+			const counts = diffStat(`${oldLines.join("\n")}\n`, `${newLines.join("\n")}\n`);
 			stat.additions += counts.additions;
 			stat.deletions += counts.deletions;
 		}

@@ -57,6 +57,7 @@ export { createBashTool, extractErrorDigest, looksLikeNetworkDenial } from "./ba
 export { createCodeTool } from "./code.ts";
 export { createComputeTool } from "./compute.ts";
 export { describeToolCall, patchPaths, patchPathsFromApplyPatch } from "./describe.ts";
+export { diffStat, unifiedDiff } from "./diff.ts";
 export { createEditTool, createReadTool, createWriteTool, currentHeader, removeForTest } from "./files.ts";
 export {
 	applySection,
@@ -76,6 +77,6 @@ export { createFindTool, createGrepTool, createListTool, globMatch, walkFiles } 
 export { createSaveSkillTool } from "./skill-tool.ts";
 export { createAskTool, createTodoTool } from "./todo.ts";
 export type { TodoItem, ToolContext } from "./types.ts";
-export { diffStat, failure, resolveInside, runSandboxed, text, toDetails, unifiedDiff } from "./types.ts";
+export { failure, resolveInside, runSandboxed, text, toDetails } from "./types.ts";
 export { createWebFetchTool, createWebSearchTool, htmlToText, type WebToolsOptions } from "./web.ts";
 export { federatedSearch, SEARCH_SOURCES, type SearchHit } from "./web-sources.ts";

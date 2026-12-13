@@ -145,6 +145,16 @@ suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
 `run.json` only after writing the attempt log and rejects existing IDs. A process
 killed during a write can leave an incomplete directory. `listRuns` ignores it.
 
+## What a run records
+
+The run plan lists selected and reserved task IDs, requested repeats and the Node
+runtime. Each local attempt records worker models, caps and a SHA-256 digest of
+the task goal, setup and check commands, initial Git tree and reserved evaluator
+bytes. This makes moved fixtures comparable and detects changes to tracked inputs.
+Ignored files, external services and changes to provider implementations remain
+outside the digest. Keep the harness revision with the run. The `variant` option in
+`runSuite` can label the change under test.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

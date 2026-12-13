@@ -28,8 +28,25 @@ export interface BenchTask {
 	source?: { kind: "local" | "terminal-bench"; dir: string };
 }
 
+export interface TrialInputs {
+	/** Digest of the actual Git tree, task contract and withheld evaluator bytes. */
+	taskDigest: string;
+	/** Chosen worker followed by any fallback models, in first-use order. */
+	workerModels: string[];
+	turnCap: number;
+	parallel: number;
+	maxAttempts: number;
+	maxUsd?: number;
+	modelPlanning: boolean;
+	pinnedModel: boolean;
+}
+
 export interface AttemptResult {
 	taskId: string;
+	/** One-based repeat within its task. */
+	attempt?: number;
+	/** Recorded by the local mission runner. Older and custom records may lack these. */
+	inputs?: TrialInputs;
 	finalState: FinalState;
 	/** The holdout verdict, computed by the evaluator, not the agent. */
 	holdoutPassed: boolean;
@@ -52,6 +69,12 @@ export interface RunRecord {
 	config: BedrockConfig;
 	/** The harness/policy variant under test. */
 	variant: string;
+	plan?: {
+		tasks: string[];
+		reserved: string[];
+		attemptsPerTask: number;
+		runtime: string;
+	};
 	attempts: AttemptResult[];
 	/** Delivery failures in the optional progress callback, separate from runner failures. */
 	observerErrors?: string[];
@@ -181,6 +204,8 @@ export interface RunSuiteOptions {
 	suite: SuiteManifest;
 	config: BedrockConfig;
 	runner: TaskRunner;
+	/** Label describing the harness change for a paired comparison. */
+	variant?: string;
 	/** Attempts per task, for best@k. Default 1. */
 	attempts?: number;
 	/** Only tasks with these tags. */
@@ -223,6 +248,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 					error: error instanceof Error ? error.message : String(error),
 				};
 			}
+			result.attempt = attempt;
 			results.push(result);
 			// A broken progress sink must neither mutate a verdict nor create a second attempt.
 			try {
@@ -239,7 +265,13 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		finishedAt: new Date().toISOString(),
 		config,
 		...(observerErrors.length ? { observerErrors } : {}),
-		variant: "default",
+		variant: options.variant ?? "default",
+		plan: {
+			tasks: tasks.map((task) => task.id),
+			reserved: tasks.filter((task) => options.suite.holdoutTasks?.includes(task.id)).map((task) => task.id),
+			attemptsPerTask,
+			runtime: `${process.platform}/${process.arch}/node-${process.versions.node}`,
+		},
 		attempts: results,
 		metrics: computeMetrics(results),
 	};

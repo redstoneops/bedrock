@@ -6,6 +6,7 @@
 // exists to drive toward zero.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +86,20 @@ function checkKey(command: string): string {
 	return /^npm[ \t]+(?:test|tst|t|(?:run|run-script)[ \t]+test)$/.test(value) ? "npm test" : value;
 }
 
+/** Use the initial tracked tree, not the ephemeral commit timestamp or fixture path. */
+export function taskDigest(task: BenchTask, tree: string, evaluator?: Buffer): string {
+	const contract = {
+		id: task.id,
+		goal: task.goal,
+		setup: task.setup,
+		gate: task.gate,
+		holdout: task.holdout,
+		tree,
+		evaluator: evaluator === undefined ? undefined : createHash("sha256").update(evaluator).digest("hex"),
+	};
+	return createHash("sha256").update(JSON.stringify(contract)).digest("hex");
+}
+
 /** A TaskRunner that executes local-fixture tasks as full missions. */
 export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 	return async (task: BenchTask, config: BedrockConfig): Promise<AttemptResult> => {
@@ -110,7 +125,17 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			const budget = { ...config.budget };
 			if (task.maxUsd !== undefined) budget.usd = Math.min(task.maxUsd, budget.usd ?? task.maxUsd);
 			const ai = options.makeAi({ ...config, budget: { ...budget } });
-			const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
+			const [head, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
+				cwd: workspace,
+				encoding: "utf8",
+			})
+				.trim()
+				.split("\n");
+			const { model } = ai.resolve("worker");
+			const workerModels = new Set([`${model.provider}/${model.id}`]);
+			const turnCap = options.turnCap ?? config.loop.workerTurnCap;
+			const maxAttempts = options.maxAttempts ?? 3;
+			const maxParallel = config.loop.maxParallelWorkers;
 			const mission: Mission = {
 				id: createId("mission"),
 				spec: {
@@ -125,7 +150,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				createdAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString(),
 				workspace,
-				baseTree: head,
+				baseTree: tree,
 				baseCommit: head,
 			};
 			const started = Date.now();
@@ -136,9 +161,10 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				artifacts: new ArtifactStore({ kind: "memory" }),
 				ledger,
 				worktreeRoot: worktrees,
-				maxAttempts: options.maxAttempts ?? 3,
-				maxParallel: config.loop.maxParallelWorkers,
-				turnCap: options.turnCap ?? config.loop.workerTurnCap,
+				maxAttempts,
+				maxParallel,
+				turnCap,
+				onModel: (ref) => workerModels.add(ref),
 				onEvent: options.onEvent,
 				...options.features,
 				strictGate: true,
@@ -152,6 +178,16 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			const passed = evaluate(workspace, task.holdout ?? task.gate, independent ? evaluator : undefined);
 			return {
 				taskId: task.id,
+				inputs: {
+					taskDigest: taskDigest(task, tree, evaluator),
+					workerModels: [...workerModels],
+					maxAttempts,
+					parallel: maxParallel,
+					turnCap,
+					maxUsd: budget.usd,
+					modelPlanning: Boolean(options.features?.modelPlanning),
+					pinnedModel: Boolean(options.features?.pinnedModel),
+				},
 				finalState: result.finalState,
 				holdoutPassed: independent && passed,
 				evaluation: { kind: independent ? "holdout" : "visible-replay", passed },

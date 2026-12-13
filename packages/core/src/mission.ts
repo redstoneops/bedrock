@@ -423,6 +423,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	progress(`gate compiled with ${gate.checks.length} checks`);
 
 	const workerModel = ai.resolve("worker").model;
+	const pinnedModel = options.pinnedModel || ai.config.roles.roles.worker?.pinned;
 	const contextBudget =
 		options.contextBudgetTokens ??
 		(workerModel.contextWindow ? Math.floor(workerModel.contextWindow * 0.6) : 120_000);
@@ -714,7 +715,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					contextBudgetTokens: contextBudget,
 					compactWithModel: Boolean(options.modelPlanning),
 					relentless: options.relentless,
-					pinnedModel: options.pinnedModel,
+					pinnedModel,
 					onModelSwitch: (nextModel) => {
 						options.onModel?.(nextModel);
 						notice(`switched active worker model to ${nextModel}`, "warning");
@@ -811,7 +812,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					outcome.error !== undefined &&
 					(isBillingOrQuotaError(outcome.error) || /invalid_api_key|unauthori[sz]ed|\b401\b/i.test(outcome.error)),
 			);
-		if (allFatalProviderError && options.pinnedModel && !options.relentless) {
+		if (allFatalProviderError && pinnedModel && !options.relentless) {
 			notice("stopping mission: pinned model provider returned a fatal billing/auth error", "warning");
 			break;
 		}
@@ -1128,7 +1129,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			const nextEffort = ai.escalateEffort("worker");
 			notice(`escalated worker effort to ${nextEffort}`);
 			if (
-				(!options.pinnedModel || options.relentless) &&
+				(!pinnedModel || options.relentless) &&
 				(roundProgress.stagnantRounds >= 2 || nextEffort === "xhigh" || nextEffort === "max")
 			) {
 				const rotated = ai.rotateModel("worker");

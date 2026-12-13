@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { MissionApp, VirtualTerminal } from "../src/index.ts";
+
+function setup() {
+	const terminal = new VirtualTerminal(80, 22);
+	const history: string[] = [];
+	const submitted: string[] = [];
+	const app = new MissionApp({
+		terminal,
+		tickMs: 0,
+		history: ["previous prompt"],
+		onHistory: (text) => history.push(text),
+		onSubmit: (text) => submitted.push(text),
+	});
+	app.start();
+	return { app, terminal, history, submitted };
+}
+
+describe("drafts interrupted by questions", () => {
+	it("keeps the draft, cursor and history separate from an answer", async ({ onTestFinished }) => {
+		const { app, terminal, history, submitted } = setup();
+		onTestFinished(() => app.stop());
+		app.editor.setText("Check the connection");
+		terminal.type("\x1b[H");
+		const reply = app.ask("Which port?");
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).not.toContain("Check the connection");
+		terminal.type("\x1b[A");
+		for (const key of "5432\r") terminal.type(key);
+		await expect(reply).resolves.toBe("5432");
+		expect(history).toEqual([]);
+		expect(submitted).toEqual([]);
+		terminal.type("!");
+		expect(app.editor.getText()).toBe("!Check the connection");
+		terminal.type("\r");
+		expect(submitted).toEqual(["!Check the connection"]);
+	});
+
+	it("keeps expanded pastes intact after an aborted question", async ({ onTestFinished }) => {
+		const { app, terminal, history } = setup();
+		onTestFinished(() => app.stop());
+		const lines = "long pasted task\n".repeat(24);
+		terminal.type(`\x1b[200~${lines}\x1b[201~`);
+		const controller = new AbortController();
+		const reply = app.ask("Continue?", undefined, controller.signal);
+		terminal.type("y");
+		controller.abort();
+		await expect(reply).resolves.toBeUndefined();
+		expect(app.editor.getExpandedText()).toBe(lines);
+		expect(history).toEqual([]);
+	});
+});

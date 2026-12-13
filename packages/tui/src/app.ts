@@ -70,6 +70,7 @@ export class MissionApp {
 	readonly tui: TuiMainScreen;
 	readonly cockpit: MissionControl;
 	readonly editor: Editor;
+	#replyEditor?: Editor;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
 	#answer?: (text: string | undefined) => void;
@@ -116,7 +117,7 @@ export class MissionApp {
 		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
-			const editorRows = Math.max(3, this.editor.render(width).length);
+			const editorRows = Math.max(3, (this.#replyEditor ?? this.editor).render(width).length);
 			return Math.max(6, this.terminal.rows - editorRows);
 		};
 		this.tui.addChild(this.cockpit);
@@ -357,6 +358,13 @@ export class MissionApp {
 			return Promise.resolve(undefined);
 		}
 		if (secret) this.#secret = "";
+		// Keep the draft editor intact, including its undo state, paste markers and cursor.
+		const reply = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		if (!secret) reply.onSubmit = (text) => this.#answer?.(text.trim());
+		this.#replyEditor = reply;
+		this.tui.removeChild(this.editor);
+		this.tui.addChild(reply);
+		this.tui.setFocus(reply);
 		this.view.question = questionText;
 		this.tui.requestRender();
 		return new Promise((resolve) => {
@@ -366,6 +374,10 @@ export class MissionApp {
 				this.view.question = undefined;
 				this.#secret = undefined;
 				this.#answer = undefined;
+				this.#replyEditor = undefined;
+				this.tui.removeChild(reply);
+				this.tui.addChild(this.editor);
+				this.tui.setFocus(this.editor);
 				this.tui.requestRender();
 				resolve(text);
 			};
@@ -374,13 +386,9 @@ export class MissionApp {
 	}
 
 	#submit(text: string): void {
+		if (this.#answer) return;
 		const trimmed = text.trim();
 		this.editor.setText("");
-		if (this.#answer) {
-			if (this.#secret !== undefined) return;
-			this.#answer(trimmed);
-			return;
-		}
 		if (trimmed.length === 0) return;
 		// A user may inadvertently paste a credential as a login argument.
 		if (!/^\/login(?:\s|$)/i.test(trimmed)) {
@@ -566,6 +574,7 @@ export class MissionApp {
 			return { consume: true };
 		}
 		if (
+			!this.#answer &&
 			this.editor.isShowingAutocomplete() &&
 			(matchesKey(data, "escape") || matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))
 		)

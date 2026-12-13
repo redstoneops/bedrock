@@ -127,7 +127,9 @@ for the ledger or Ctrl+B for strategy and gate details.
 
 Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in
 `~/.bedrock/history.jsonl` (`packages/cli/src/history.ts`, last 1000, owner-only); ↑/↓ recall them. Answers to
-questions and secrets are never recorded.
+questions and secrets stay out of prompt history. If a worker asks a question while you
+are typing, a separate field opens. Answer or press Esc to return to your draft at the
+same cursor position. Pending pastes stay in that draft.
 
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
 Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,

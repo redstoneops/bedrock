@@ -102,6 +102,13 @@ bedrock lab tb refs/terminal-bench/original-tasks --tags hard
 The [suite manifest](../evals/bedrock-hard/suite.json) names each task, goal, fixture, gate, holdout,
 and tags. Fixture paths are relative to the suite file. `holdoutTasks` are reserved for promotion decisions.
 
+## Small integration tasks
+
+[Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.
+It exercises incremental parsing, a release CLI and an asynchronous queue. Each has
+a broken baseline, a narrow fix and a general control. Use `--tags search` during
+development. Check the controls offline with `npm test -- packages/lab/test/swe.test.ts`.
+
 ## Terminal-Bench
 
 `terminal-bench.ts` maps a task directory (`task.yaml`, `run-tests.sh`) to a task judged entirely by

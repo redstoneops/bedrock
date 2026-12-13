@@ -21,9 +21,10 @@ import {
 	createMissionRunner,
 	formatLabCost,
 	listRuns,
-	loadRun,
+	loadRunById,
 	loadSuite,
 	loadTerminalBenchTasks,
+	replayEvolution,
 	reportComparison,
 	reportRun,
 	runSuite,
@@ -103,6 +104,7 @@ Usage:
                                            run a benchmark suite with an independent holdout evaluator
   bedrock lab runs                         list recorded lab runs
   bedrock lab compare <before> <after>     compare two saved runs with matched task inputs
+  bedrock lab replay <plan.json>           review a recorded promotion decision offline
   bedrock lab tb <tasks-dir>               list Terminal-Bench tasks as Bedrock tasks
   bedrock --version | --help
 
@@ -1279,15 +1281,31 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 			process.stderr.write("usage: bedrock lab compare <before-run-id> <after-run-id>\n");
 			return 2;
 		}
-		const read = (id: string) => {
-			if (!/^run_[a-zA-Z0-9_-]+$/.test(id)) throw new Error(`expected a lab run ID, got ${id}`);
-			const record = loadRun(join(runsDir, id));
-			if (!record || record.runId !== id) throw new Error(`cannot find run ${id} in this project`);
-			return record;
-		};
-		const report = compareRuns(read(target), read(candidate));
+		const report = compareRuns(loadRunById(runsDir, target), loadRunById(runsDir, candidate));
 		process.stdout.write(`${target} → ${candidate}\n${reportComparison(report)}\n`);
 		return 0;
+	}
+	if (sub === "replay") {
+		if (!target || cli.positionals.length !== 2) {
+			process.stderr.write("usage: bedrock lab replay <plan.json>\n");
+			return 2;
+		}
+		try {
+			const result = await replayEvolution(JSON.parse(readFileSync(target, "utf8")), runsDir);
+			for (const entry of result.archive) {
+				const held = entry.holdout;
+				const warning = held?.falseCompletionRate
+					? `  false completion ${(held.falseCompletionRate * 100).toFixed(1)}%`
+					: "";
+				const promotion = held?.runId ? `  promotion ${held.runId}` : "";
+				process.stdout.write(`${entry.variant.id}  search ${entry.runId}${promotion}${warning}\n`);
+			}
+			process.stdout.write(`${result.log.join("\n")}\n`);
+			return result.promoted ? 0 : 1;
+		} catch (error) {
+			process.stderr.write(`bedrock lab replay: ${error instanceof Error ? error.message : String(error)}\n`);
+			return 2;
+		}
 	}
 	if (sub === "tb") {
 		if (!target) {
@@ -1301,7 +1319,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	}
 	if (sub !== "run") {
 		process.stderr.write(
-			"usage: bedrock lab run [suite.json] | bedrock lab runs | bedrock lab compare <before> <after> | bedrock lab tb <dir>\n",
+			"usage: bedrock lab run [suite.json] | bedrock lab runs | bedrock lab compare <before> <after> | bedrock lab replay <plan.json> | bedrock lab tb <dir>\n",
 		);
 		return 2;
 	}

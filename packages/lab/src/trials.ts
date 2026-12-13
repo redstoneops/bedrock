@@ -1,0 +1,65 @@
+import type { AttemptResult, RunRecord, TrialInputs } from "./bench.ts";
+
+export interface Sample extends AttemptResult {
+	inputs: TrialInputs;
+}
+
+function validInputs(inputs: TrialInputs): boolean {
+	return (
+		Array.isArray(inputs.workerModels) &&
+		inputs.workerModels.length > 0 &&
+		inputs.workerModels.every((model) => typeof model === "string" && model.trim().length > 0) &&
+		[inputs.turnCap, inputs.parallel, inputs.maxAttempts].every((v) => Number.isSafeInteger(v) && v > 0) &&
+		(inputs.maxUsd === undefined || (Number.isFinite(inputs.maxUsd) && inputs.maxUsd >= 0)) &&
+		typeof inputs.pinnedModel === "boolean" &&
+		typeof inputs.modelPlanning === "boolean"
+	);
+}
+
+/** Custom SDK evaluators can supply a boolean verdict without the local worker envelope. */
+export function samples(run: RunRecord): Map<string, Sample[]>;
+export function samples(run: RunRecord, external: true): Map<string, AttemptResult[]>;
+export function samples(run: RunRecord, external = false): Map<string, AttemptResult[]> {
+	const plan = run.plan;
+	if (
+		!Array.isArray(plan?.tasks) ||
+		!plan.tasks.length ||
+		!plan.tasks.every((id) => typeof id === "string" && id.trim().length > 0) ||
+		!Array.isArray(plan.reserved) ||
+		!plan.reserved.every((id) => plan.tasks.includes(id)) ||
+		typeof plan.runtime !== "string" ||
+		!plan.runtime ||
+		!Number.isSafeInteger(plan.attemptsPerTask) ||
+		plan.attemptsPerTask < 1
+	)
+		throw new Error(`${run.runId} lacks a complete run plan. Rerun with the current lab.`);
+	const groups = new Map<string, AttemptResult[]>(plan.tasks.map((id) => [id, []]));
+	if (groups.size !== plan.tasks.length || new Set(plan.reserved).size !== plan.reserved.length)
+		throw new Error(`${run.runId} has duplicate tasks`);
+	for (const a of run.attempts) {
+		const group = groups.get(a.taskId);
+		if (!group) throw new Error(`${run.runId} contains unexpected task ${a.taskId}`);
+		if (a.attempt !== group.length + 1) throw new Error(`${a.taskId} has missing or reordered attempts`);
+		if (a.error !== undefined) throw new Error(`${a.taskId} has a runner error`);
+		if (!external || a.inputs) {
+			if (!a.inputs || !/^[a-f0-9]{64}$/.test(a.inputs.taskDigest))
+				throw new Error(`${a.taskId} lacks a task digest`);
+			if (!validInputs(a.inputs)) throw new Error(`${a.taskId} has invalid worker settings`);
+		}
+		if (!["passed", "partial", "failed", "unverified", "cancelled", "exhausted"].includes(a.finalState))
+			throw new Error(`${a.taskId} has an invalid final state`);
+		if (
+			typeof a.holdoutPassed !== "boolean" ||
+			((!external || a.evaluation !== undefined) &&
+				(a.evaluation?.kind !== "holdout" || a.evaluation.passed !== a.holdoutPassed))
+		)
+			throw new Error(`${a.taskId} lacks a consistent independent verdict`);
+		if (![a.costUsd, a.tokens, a.wallClockMs, a.turns].every((value) => Number.isFinite(value) && value >= 0))
+			throw new Error(`${a.taskId} has invalid resource measurements`);
+		group.push(a);
+	}
+	for (const [id, group] of groups)
+		if (group.length !== plan.attemptsPerTask)
+			throw new Error(`${id} has ${group.length} attempts, expected ${plan.attemptsPerTask}`);
+	return groups;
+}

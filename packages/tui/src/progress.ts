@@ -92,7 +92,7 @@ export function progressPanel(view: MissionView, width: number): string[] {
 						? paint("✗", RED)
 						: paint("□", YELLOW);
 			lines.push(
-				`${icon} ${check.holdout ? "holdout" : toolText(check.name)} · ${check.status === "not_run" ? "pending" : check.status}`,
+				`${icon} ${check.holdout ? "holdout" : toolText(check.name)} · ${check.status === "not_run" && view.awaitingChecks && view.busy ? "pending" : check.status}`,
 			);
 		}
 	} else if (checks.size) lines.push(paint("Command exits only · no independent verdict.", DIM));

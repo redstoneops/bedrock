@@ -175,6 +175,10 @@ preview of the output or changed lines.
 In Quick, `/status` shows the active model, access, session and current activity.
 The latest input appears only when a user message is present in the transcript.
 
+When another round starts, its checks are pending. Open `/checks` for the previous
+report until the next result arrives. The gate count and `/progress` only summarize
+the active round.
+
 Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
 `/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the
 panel. Esc returns to the transcript. The elapsed time on running tools refreshes each

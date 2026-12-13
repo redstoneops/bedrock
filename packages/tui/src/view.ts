@@ -121,6 +121,8 @@ export class MissionView {
 	workers = new Map<string, WorkerRow>();
 	conversation: ConversationLine[] = [];
 	gate: GateRow[] = [];
+	previousChecks?: GateRow[];
+	awaitingChecks = false;
 	emptyGate = false;
 	gatePassRatio = 0;
 	holdoutHidden = true;
@@ -241,6 +243,18 @@ export class MissionView {
 				this.#pushUserIfNew(event.goal);
 				break;
 			case "mission_phase":
+				// An earlier candidate's result is not evidence about a new one.
+				if (
+					this.phase !== event.phase &&
+					(event.phase === "execute" || event.phase === "verify") &&
+					this.gate.length &&
+					!this.awaitingChecks
+				) {
+					this.awaitingChecks = true;
+					this.previousChecks = this.gate;
+					this.gate = this.gate.map(({ name, holdout }) => ({ name, holdout, status: "not_run" }));
+					this.gatePassRatio = 0;
+				}
 				this.phase = event.phase;
 				this.modelActivity = undefined;
 				this.phaseStart = Date.now();
@@ -260,6 +274,9 @@ export class MissionView {
 				}
 				break;
 			case "gate_compiled":
+				this.awaitingChecks = event.checks > 0;
+				this.previousChecks = undefined;
+				this.gatePassRatio = 0;
 				this.emptyGate = event.checks === 0;
 				this.phase = "gate";
 				this.gate = (event.checkList ?? []).map((check) => ({
@@ -418,6 +435,8 @@ export class MissionView {
 				this.ledger = event.summary;
 				break;
 			case "verification":
+				this.awaitingChecks = false;
+				this.previousChecks = undefined;
 				this.gate = [...event.result.visible, ...event.result.holdout].map((run) => ({
 					name: run.name,
 					status: run.status,
@@ -487,6 +506,8 @@ export class MissionView {
 		this.strategy = { rootId: "" as Id<"strategy">, nodes: {} };
 		this.workers.clear();
 		this.gate = [];
+		this.previousChecks = undefined;
+		this.awaitingChecks = false;
 		this.emptyGate = false;
 		this.gatePassRatio = 0;
 		this.holdoutHidden = true;

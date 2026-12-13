@@ -1,9 +1,15 @@
 // Snapshot a small status panel from current observations whenever the screen changes.
 import { activityLabel } from "./activity.ts";
 import { toolText } from "./tool-cards.ts";
-import type { MissionView } from "./view.ts";
+import type { GateRow, MissionView } from "./view.ts";
 
 export type LivePanel = "checks" | "status" | "cost" | "tasks";
+
+function checkLine(row: GateRow, pending: boolean): string {
+	const state = pending && row.status === "not_run" ? "pending" : row.status;
+	const duration = row.durationMs === undefined ? "" : ` · ${row.durationMs} ms`;
+	return `[${state}] ${row.holdout ? "holdout" : toolText(row.name)}${duration}`;
+}
 
 export function livePanel(view: MissionView, name: LivePanel): { title: string; lines: string[] } {
 	switch (name) {
@@ -11,10 +17,12 @@ export function livePanel(view: MissionView, name: LivePanel): { title: string; 
 			return {
 				title: "VERIFICATION CHECKS",
 				lines: view.gate.length
-					? view.gate.map(
-							(row) =>
-								`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
-						)
+					? [
+							...view.gate.map((row) => checkLine(row, view.busy && view.awaitingChecks)),
+							...(view.previousChecks
+								? ["", "PREVIOUS REPORT", ...view.previousChecks.map((row) => checkLine(row, false))]
+								: []),
+						]
 					: ["No automated checks recorded."],
 			};
 		case "status":

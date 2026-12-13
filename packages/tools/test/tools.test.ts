@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import { compile } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	applySection,
@@ -180,6 +181,25 @@ describe("parsePatch and applySection", () => {
 });
 
 describe("file tools", () => {
+	it("accepts an optional edit reason while enforcing the rest of the tool schema and tag", async () => {
+		const root = workspace({ "a.ts": sample });
+		const edit = createEditTool(context(root));
+		const validator = compile(edit.parameters);
+		const patch = `¶a.ts#${contentTag(sample)}\nPUT 1\nconst a = 2;`;
+		const reason = "Match the new default.";
+		expect(validator.check({ patch, reason })).toBe(true);
+		expect(validator.check({ patch })).toBe(true);
+		expect(validator.check({ patch, reason: 1 })).toBe(false);
+		expect(validator.check({ patch, reason, force: true })).toBe(false);
+		expect(validator.check({ patch: [patch] })).toBe(false);
+		const stale = await edit.execute("stale", { patch: patch.replace(contentTag(sample), "0000"), reason });
+		expect(stale.isError).toBe(true);
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(sample);
+		const saved = await edit.execute("ok", { patch, reason });
+		expect(saved.isError).toBeFalsy();
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(sample.replace("a = 1", "a = 2"));
+	});
+
 	it("reports zero changes and leaves the file untouched for a redundant PUT", async () => {
 		const root = workspace({ "a.ts": sample });
 		const path = join(root, "a.ts");

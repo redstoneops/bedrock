@@ -4,6 +4,12 @@ Agent tools: hashline edits, apply_patch, read, write, grep, find, bash, todo, a
 
 Part of [Bedrock](../../README.md). See [docs/architecture.md](../../docs/architecture.md).
 
+## Editing by line number
+
+`edit` accepts an optional `reason` alongside `patch`. Send one patch string
+containing all file sections, each with its own `¶path#TAG` header. A reason
+does not override the tag check.
+
 ## Editing repeated text
 
 Read the file first and pass its tag to `code`. When the same expression appears

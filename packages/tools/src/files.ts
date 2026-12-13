@@ -156,7 +156,8 @@ Operations:
 All line numbers refer to the file as you read it; operations do not shift each other. Use one section per file. Keep insertions on the outer edges of any replaced range. If the file changed since the read the whole patch is rejected.`;
 
 const editParameters = obj({
-	patch: str({ description: "One or more ¶path#TAG sections with PUT/CUT/INS operations." }),
+	patch: str({ description: "One string containing all ¶path#TAG sections and their PUT/CUT/INS operations." }),
+	reason: opt(str({ description: "Why this edit is needed, in one sentence." })),
 });
 
 export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameters, JsonValue | undefined> {

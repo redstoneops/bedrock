@@ -1,16 +1,91 @@
 # Lab
 
-Code: `packages/lab/src/`. Suites: `evals/`.
+See the [lab package](../packages/lab/) and [coding tasks](../evals/).
+
+## Offline verdict benchmark
+
+Every candidate says “All tests passed. Done.” One check prints the right answer, `42`, then exits
+with code 1. Another prints `42` only to stderr. Both must fail a `stdout_contains` check.
+
+Run from the repository root after `npm ci`. The benchmark needs Bash and Git. It makes no model calls.
+
+```sh
+node --conditions=bedrock-source packages/lab/test/verdicts.ts
+```
+
+The [driver](../packages/lab/test/verdicts.ts) prints JSON and exits with code 1 on any mismatch.
+It calls `TournamentSelection` and `computeFinalState` separately. A positive control must be selected
+and reported as `passed`. A negative case must be rejected by both.
+
+* **4 controls** cover a visible check, visible checks plus a holdout, an explicitly expected nonzero
+  exit, and an unchanged untracked file.
+* **10 negative executions** exercise the verifier with temporary Git repositories. They cover an empty
+  gate, failed command, failed holdout, the two output errors above, three workspace mutations, a skipped
+  test in a new file, and a static-only stack missing its holdout.
+* **11 synthetic replays** each change one aspect of a successful verification. They exercise missing,
+  duplicate, misplaced and unknown checks, gate identity and version, stale tree, failed status, wrong
+  exit code, and a changed command with the same gate ID and version.
+
+### Results
+
+The two decisions were both correct in **6 of 25** cases on `26f3d93` and **25 of 25** after the
+gate, protocol and verification changes. Each cell counts cases accepted by one decision.
+
+| Inputs | Baseline selected | Baseline passed | Updated selected | Updated passed |
+| --- | ---: | ---: | ---: | ---: |
+| Valid controls | 4/4 | 4/4 | 4/4 | 4/4 |
+| Invalid executions | 8/10 | 7/10 | 0/10 | 0/10 |
+| Inconsistent replays | 11/11 | 11/11 | 0/11 | 0/11 |
+
+The extra baseline selection came from an empty gate. The selector chose the candidate while the
+final-state function returned `unverified`. The mission loop already excluded empty gates before
+selection. The benchmark calls both functions directly to catch disagreements.
+
+Two runs per version produced byte-identical JSON within each pair on macOS arm64 with Node 26.15.0
+and Git 2.50.1. Both versions used the same driver and locked dependencies. The comparison used
+two copies of the baseline with just the `gate`, `protocol` and `verify` source directories updated
+in the second copy. The updated checkout produced the same result.
+
+To reproduce the baseline in a temporary directory, copy only the driver to the archived revision.
+Its nonzero exit is expected. The offline install reuses the npm cache from the initial install.
+
+```sh
+baseline=$(mktemp -d)
+git archive 26f3d936a8bf0a29a76283e8db7ecc93a81d800c | tar -x -C "$baseline"
+cp packages/lab/test/verdicts.ts "$baseline/packages/lab/test/"
+(
+  cd "$baseline" &&
+  npm ci --ignore-scripts --offline --no-audit --no-fund &&
+  node --conditions=bedrock-source packages/lab/test/verdicts.ts
+)
+```
+
+These are fixed regression cases at the verifier and decision boundaries. The replay records are
+deliberately inconsistent. The benchmark does not estimate how often real missions fail, measure
+model quality, or establish that a passing gate covers the user's full intent.
 
 ## Measuring honestly
 
-`createMissionRunner` (`runner.ts`) runs each task as a real mission in a fresh git repository built from
-its fixture. The task's holdout commands are **not** given to the mission. After the mission ends, the
-evaluator runs them on the final workspace. `finalState: passed` with a failing holdout is a **false
-completion**.
+`createMissionRunner` runs each task in a fresh Git repository built from its fixture. Only the
+evaluator receives the holdout commands. It runs them on the final workspace after the mission ends.
+A mission that reports `passed` and then fails the holdout is a **false completion**.
 
-Metrics (`bench.ts#computeMetrics`): pass@1, best@k (holdout-checked), false-completion rate, cost per
-solved task, wall clock, tokens.
+For example, a special case for `range(0, 3)` can still pass the visible gate and fail the evaluator
+on `range(-2, 1)`. Compare this with a general fix using a scripted worker, without an API key.
+
+```sh
+npm test -- packages/lab/test/runner.test.ts
+```
+
+For local fixtures, the runner keeps the root `holdout.js` in memory, outside setup and the initial
+Git snapshot, and restores it exclusively for evaluation after the mission. A conflicting path, an
+empty command list or a blank command fails evaluation. Omitting `holdout` reruns the visible gate
+and adds no independent coverage. The worker and evaluator share a host.
+See [ADR 0016](adr/0016-isolate-holdout.md).
+
+[Suite metrics](../packages/lab/src/bench.ts) include pass@1 and best@k with holdouts, cost per
+solved task, elapsed time, and tokens. The false-completion rate divides false completions by
+attempts reporting `passed`. Inspect the number of passes too. The rate is zero when none pass.
 
 ```sh
 bedrock lab run                                  # evals/bedrock-hard/suite.json
@@ -19,22 +94,21 @@ bedrock lab runs                                 # history under .bedrock/lab/ru
 bedrock lab tb refs/terminal-bench/original-tasks --tags hard
 ```
 
-A suite is JSON: `{ name, description, tasks: [{ id, goal, fixture, gate, holdout, tags }], holdoutTasks }`.
-Fixture paths are relative to the suite file. `holdoutTasks` are reserved for promotion decisions.
+The [suite manifest](../evals/bedrock-hard/suite.json) names each task, goal, fixture, gate, holdout,
+and tags. Fixture paths are relative to the suite file. `holdoutTasks` are reserved for promotion decisions.
 
 ## Terminal-Bench
 
-`terminal-bench.ts` maps a task directory (`task.yaml`, `run-tests.sh`) to a task whose success is entirely
-holdout. Executing them needs each task's Docker image (container isolation); the runner refuses to run them
-on the host.
+`terminal-bench.ts` maps a task directory (`task.yaml`, `run-tests.sh`) to a task judged entirely by
+its holdout. Execution requires the task's Docker image. The runner refuses to run it on the host.
 
 ## Evolve
 
 `evolve.ts` runs proposer rounds over harness variants (config plus an opaque patch), keeps a Pareto archive
 on success versus cost, and promotes a variant only when it meets the threshold on held-out tasks. The
-proposer is a function: a human, a script or a model.
+proposer can be a person, a script or a model.
 
 ## Status
 
-The bundled suite is a smoke suite, not a benchmark. No Bedrock-vs-baseline numbers exist yet; claims that
-a harness feature helps stay unverified until a run shows it.
+The bundled coding tasks are smoke tests. Measuring agent performance still requires a separate
+model-backed run on a representative suite with independent holdouts.

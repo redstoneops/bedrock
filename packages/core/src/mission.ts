@@ -67,7 +67,7 @@ import {
 	type WorkerSpec,
 } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
-import { describeToolCall, diffStat, type EditTool, type LedgerSink, type WebToolsOptions } from "@bedrock/tools";
+import { diffStat, type EditTool, type LedgerSink, type WebToolsOptions } from "@bedrock/tools";
 import {
 	computeFinalState,
 	defaultVerifiers,
@@ -90,6 +90,7 @@ import { ParallelDistillRefiner } from "./refiner.ts";
 import { reflect, reflectSkill } from "./reflect.ts";
 import { discoverProjectSkills, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
+import { toolDescription } from "./tool-display.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
 import { isBillingOrQuotaError, runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
 
@@ -207,7 +208,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const hooks = extensionHooks(options.extensions ?? []);
 	const emit = (event: BedrockEvent) => {
 		options.onEvent?.(event);
-		options.eventLog?.append(event);
+		// Intermediate shell frames are transient. Persist only the final result card.
+		if (event.type !== "tool_progress") options.eventLog?.append(event);
 		hooks.emit(event);
 	};
 	const now = () => new Date().toISOString();
@@ -759,6 +761,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 								tags: ["bash"],
 							});
 						}
+						if (event.type === "tool_end") pendingArgs.delete(event.toolCallId);
 					},
 				});
 				await worker.kernel?.stop();
@@ -768,10 +771,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			}),
 		);
 		workersUsed += workers.length;
-		for (const outcome of outcomes) {
-			summaries.push(outcome.report.summary);
-			if (outcome.error) notice(outcome.error, "error");
-		}
+		for (const outcome of outcomes) summaries.push(outcome.report.summary);
 		if (controller?.cancelled) break;
 		const allFatalProviderError =
 			outcomes.length > 0 &&
@@ -1249,11 +1249,17 @@ export function forwardWorkerEvent(
 ): void {
 	const at = new Date().toISOString();
 	switch (event.type) {
+		case "activity":
+			emit({ type: "worker_activity", missionId, workerId, activity: event.activity, at });
+			break;
 		case "turn":
 			emit({ type: "worker_turn", missionId, workerId, turn: event.turn, at });
 			break;
 		case "text":
 			emit({ type: "assistant_delta", missionId, workerId, text: event.text, append: !event.start, at });
+			break;
+		case "tool_progress":
+			emit({ type: "tool_progress", missionId, workerId, toolCallId: event.toolCallId, preview: event.preview, at });
 			break;
 		case "tool_start":
 			emit({
@@ -1264,8 +1270,7 @@ export function forwardWorkerEvent(
 					toolCallId: event.toolCallId,
 					workerId,
 					name: event.name,
-					args: (event.args ?? {}) as Record<string, unknown>,
-					label: describeToolCall(event.name, event.args),
+					...toolDescription(event.name, event.args),
 					status: "running",
 					startedAt: at,
 				},
@@ -1282,10 +1287,10 @@ export function forwardWorkerEvent(
 					toolCallId: event.toolCallId,
 					workerId,
 					name: event.name,
-					args: (callArgs ?? {}) as Record<string, unknown>,
-					label: describeToolCall(event.name, callArgs),
+					...toolDescription(event.name, callArgs),
 					status: event.ok ? "ok" : "error",
-					startedAt: at,
+					startedAt:
+						event.durationMs === undefined ? at : new Date(Date.parse(at) - event.durationMs).toISOString(),
 					finishedAt: at,
 					durationMs: event.durationMs,
 					exitCode: details.exitCode,
@@ -1294,6 +1299,7 @@ export function forwardWorkerEvent(
 							? { additions: details.additions, deletions: details.deletions ?? 0 }
 							: undefined,
 					head: event.head,
+					preview: event.preview,
 				},
 			});
 			break;

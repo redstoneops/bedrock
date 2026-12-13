@@ -142,6 +142,13 @@ try {
 - Enable `cheeringGoal: true` to request advisor feedback on each attempt. This can
   use additional model calls. Feedback has no vote in the verdict.
 
+## Watch execution
+
+Subscribe to `worker_activity` for model phases, `tool_progress` for live shell output
+and `tool_call` for the running and final cards. Match calls by worker and call ID.
+The transient updates are omitted from the mission log. The final card contains a
+bounded preview, duration and any reported diff counts or exit code.
+
 ## Choose Git delivery
 
 Without a `delivery` option, Bedrock applies a verified patch locally for review.

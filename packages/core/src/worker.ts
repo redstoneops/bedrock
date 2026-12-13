@@ -7,7 +7,7 @@
 
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore } from "@bedrock/context";
-import type { Gate, Id, LedgerEntry, Mission, WorkerSpec } from "@bedrock/protocol";
+import type { Gate, Id, LedgerEntry, Mission, WorkerActivity, WorkerSpec } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import {
 	createFinishTool,
@@ -34,12 +34,14 @@ import type { MissionController } from "./controller.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
+import { toolPreview } from "./tool-display.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
 export type WorkerEvent =
 	| { type: "turn"; turn: number }
 	| { type: "text"; text: string; start: boolean }
-	| { type: "thinking"; text: string }
+	| { type: "activity"; activity: WorkerActivity }
+	| { type: "tool_progress"; toolCallId: string; preview: string[] }
 	| { type: "tool_start"; toolCallId: string; name: string; args: unknown }
 	| {
 			type: "tool_end";
@@ -50,6 +52,7 @@ export type WorkerEvent =
 			durationMs?: number;
 			/** First lines of the model-facing result, for collapsed tool cards. */
 			head: string;
+			preview?: string[];
 			details: unknown;
 	  }
 	| { type: "advisor"; tag: AdvisorVerdict["tag"]; text: string }
@@ -209,11 +212,18 @@ export function workerSystemPrompt(options: {
  * nothing a surface shows. Shared by mission workers and quick sessions.
  */
 export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
+	if (event.type === "turn_start") return { type: "activity", activity: "waiting" };
 	if (event.type === "message_update") {
 		const delta = event.assistantMessageEvent;
+		// A block boundary is sufficient for the UI. Never forward private deltas or the partial message.
+		if (delta.type === "toolcall_start") {
+			const part = delta.partial.content[delta.contentIndex];
+			if (part?.type === "toolCall" && ["code", "write", "edit", "str_replace", "apply_patch"].includes(part.name))
+				return { type: "activity", activity: "coding" };
+		}
+		if (delta.type === "thinking_start") return { type: "activity", activity: "thinking" };
 		if (delta.type === "text_start") return { type: "text", text: "", start: true };
 		if (delta.type === "text_delta") return { type: "text", text: delta.delta, start: false };
-		if (delta.type === "thinking_delta") return { type: "thinking", text: delta.delta };
 		return undefined;
 	}
 	if (event.type === "message_end") {
@@ -224,7 +234,12 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 	}
 	if (event.type === "tool_execution_start")
 		return { type: "tool_start", toolCallId: event.toolCallId, name: event.toolName, args: event.args };
+	if (event.type === "tool_execution_update" && event.toolName === "bash") {
+		const preview = toolPreview(event.partialResult, true);
+		if (preview.length) return { type: "tool_progress", toolCallId: event.toolCallId, preview };
+	}
 	if (event.type === "tool_execution_end") {
+		const preview = toolPreview(event.result, false, event.toolName === "bash");
 		return {
 			type: "tool_end",
 			toolCallId: event.toolCallId,
@@ -232,11 +247,23 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 			args: undefined,
 			ok: !event.isError,
 			durationMs: event.durationMs,
-			head: resultHead(event.result),
+			head: preview.slice(0, 6).join("\n"),
+			preview,
 			details: (event.result as AgentToolResult<unknown> | undefined)?.details,
 		};
 	}
 	return undefined;
+}
+
+/** Send one activity transition per text block while retaining the original stream boundary. */
+export function workerEventStream(emit?: (event: WorkerEvent) => void): (event: AgentEvent) => void {
+	return (event) => {
+		if (!emit) return;
+		const mapped = toWorkerEvent(event);
+		if (!mapped) return;
+		if (mapped.type === "text" && mapped.start) emit({ type: "activity", activity: "responding" });
+		emit(mapped);
+	};
 }
 
 /**
@@ -519,11 +546,11 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	});
 	options.controller?.attach(agent);
 
+	const stream = workerEventStream(options.onEvent);
 	const unsubscribe = agent.subscribe((event: AgentEvent) => {
 		if (event.type === "turn_start") {
 			stats.turns += 1;
 			options.onEvent?.({ type: "turn", turn: stats.turns });
-			return;
 		}
 		if (event.type === "tool_execution_start") {
 			toolsThisTurn += 1;
@@ -555,8 +582,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				if (event.toolName !== "checks") edits += 1;
 			}
 		}
-		const mapped = toWorkerEvent(event);
-		if (mapped) options.onEvent?.(mapped);
+		// Recovery below decides which provider errors are terminal.
+		if (event.type !== "message_end") stream(event);
 	});
 
 	const brief = [spec.brief, options.briefExtra].filter((part): part is string => Boolean(part)).join("\n\n");
@@ -570,10 +597,11 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		for (let recovery = 0; recovery < 8; recovery++) {
 			const failure = lastProviderError(agent.state.messages);
 			if (!failure || finished || options.controller?.cancelled || stats.turns >= spec.turnCap) break;
-			let note: string;
+			const retrying = () => options.onEvent?.({ type: "activity", activity: "retrying" });
 			let promptMessage =
 				"[harness] The previous request failed at the provider. Continue the task from where you left off.";
 			if (isContextOverflowError(failure) && overflowCompactions < 2) {
+				retrying();
 				overflowCompactions += 1;
 				const withoutError = agent.state.messages.slice(0, -1);
 				const compactTarget = Math.max(8_000, Math.floor((options.contextBudgetTokens ?? 60_000) * 0.5));
@@ -583,13 +611,12 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					keepRecentMessages: 4,
 					ai: options.compactWithModel ? ai : undefined,
 				});
-				note = `context overflow (${failure.slice(0, 120)}); compacted history (${overflowCompactions}/2) and continuing`;
 				promptMessage =
 					"[harness] Your transcript exceeded the model context limit and was compacted into the checkpoint above. Continue the task from the current workspace state.";
 			} else if (isTransientError(failure) && transient < 3) {
+				retrying();
 				transient += 1;
 				await sleep(Math.min(30_000, 2000 * 2 ** transient), options.controller?.signal);
-				note = `transient provider error, retrying (${transient}/3): ${failure.slice(0, 160)}`;
 			} else {
 				const currentProvider = agent.state.model.provider;
 				const currentRef = modelKey(agent.state.model);
@@ -608,23 +635,23 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 						error = failure;
 						break;
 					}
-					const decision = await options.ask(
-						`${currentRef} failed (${failure.slice(0, 140)}). Switch to ${nextRef}?`,
-						[`Stop (stay on ${currentRef})`, `Switch to ${nextRef}`],
-					);
+					const decision = await options.ask(`${currentRef} failed. Switch to ${nextRef}?`, [
+						`Stop (stay on ${currentRef})`,
+						`Switch to ${nextRef}`,
+					]);
 					if (!decision?.startsWith("Switch")) {
 						error = failure;
 						break;
 					}
 				}
+				retrying();
 				tried.add(modelKey(next));
 				agent.state.model = next;
 				transient = 0;
 				const nextRef = modelKey(next);
 				options.onModelSwitch?.(nextRef);
-				note = `provider error on ${failure.slice(0, 120)}; switching to ${nextRef}`;
 			}
-			options.onEvent?.({ type: "stopped", reason: note });
+			if (options.controller?.cancelled) break;
 			await agent.prompt(promptMessage);
 		}
 		const remaining = lastProviderError(agent.state.messages);
@@ -636,6 +663,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		options.controller?.detach(agent);
 	}
 	const aborted = options.controller?.cancelled ?? false;
+	if (error && !aborted) options.onEvent?.({ type: "error", message: error });
 	stats.turnsSinceNewFact = stats.turns - lastFactTurn;
 
 	const finalReport: FinishReport = report ?? {

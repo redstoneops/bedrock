@@ -3,15 +3,60 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
 import { ArtifactStore } from "@bedrock/context";
-import { createId, defaultConfig } from "@bedrock/protocol";
+import { type BedrockEvent, createId, defaultConfig } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxText,
+	fauxThinking,
+	fauxToolCall,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { QuickSession } from "../src/quick.ts";
 import { discoverProjectSkills, readContextFiles } from "../src/scout.ts";
 
 describe("QuickSession", () => {
+	it("forwards activity between tools and text without disclosing private blocks", async () => {
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		faux.setResponses([
+			fauxAssistantMessage([fauxThinking("internal note"), fauxToolCall("ask", { question: "Which port?" })]),
+			fauxAssistantMessage([fauxThinking("internal note"), fauxText("Using port 5432.")]),
+		]);
+		const events: BedrockEvent[] = [];
+		const session = new QuickSession({
+			ai: new Ai({ config: defaultConfig(), models }),
+			workspace: process.cwd(),
+			sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			onEvent: (event) => events.push(event),
+			ask: async () => "5432",
+		});
+		await session.send("Check the port");
+		const phases = events.filter((e) => e.type === "worker_activity");
+		expect(phases.map((e) => e.activity)).toEqual(["waiting", "thinking", "waiting", "thinking", "responding"]);
+		for (const phase of phases) {
+			expect(phase).toEqual({
+				type: "worker_activity",
+				workerId: session.workerId,
+				missionId: session.missionId,
+				activity: phase.activity,
+				at: expect.any(String),
+			});
+		}
+		expect(JSON.stringify(events)).not.toContain("internal note");
+		expect(
+			events
+				.filter((e) => e.type === "assistant_delta")
+				.map((e) => e.text)
+				.join(""),
+		).toBe("Using port 5432.");
+	});
+
 	it("continues running without stopping after asking the user for an action/reply", async () => {
 		const faux = fauxProvider();
 		const models = createModels();

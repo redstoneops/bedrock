@@ -16,6 +16,9 @@ import type { Role } from "./roles.ts";
 
 export type AdvisorTag = "aside" | "concern" | "blocker";
 
+/** Public progress signals. They never carry the provider's reasoning or partial message. */
+export type WorkerActivity = "waiting" | "thinking" | "responding" | "retrying" | "coding";
+
 export type BudgetAction = "continue" | "refine" | "branch" | "widen" | "escalate" | "prune" | "ask_human" | "stop";
 
 /** A note from the advisor model, injected into a worker's next turn. */
@@ -49,6 +52,10 @@ export interface ToolCallCard {
 	durationMs?: number;
 	/** First lines of output, for the collapsed card. */
 	head?: string;
+	/** Short, user-facing purpose supplied by the model. */
+	reason?: string;
+	/** Bounded, sanitized tool output for detailed views. */
+	preview?: string[];
 	/** Full output artifact handle. */
 	artifact?: Id<"artifact">;
 	/** Line counts for edit tools. */
@@ -84,12 +91,27 @@ export type BedrockEvent =
 	| { type: "worker_status"; missionId: Id<"mission">; workerId: Id<"worker">; status: WorkerStatus; at: Timestamp }
 	| { type: "worker_turn"; missionId: Id<"mission">; workerId: Id<"worker">; turn: number; at: Timestamp }
 	| {
+			type: "worker_activity";
+			missionId: Id<"mission">;
+			workerId: Id<"worker">;
+			activity: WorkerActivity;
+			at: Timestamp;
+	  }
+	| {
 			type: "assistant_delta";
 			missionId: Id<"mission">;
 			workerId: Id<"worker">;
 			text: string;
 			/** True when this delta continues the previous one (streaming). */
 			append: boolean;
+			at: Timestamp;
+	  }
+	| {
+			type: "tool_progress";
+			missionId: Id<"mission">;
+			workerId: Id<"worker">;
+			toolCallId: string;
+			preview: string[];
 			at: Timestamp;
 	  }
 	| { type: "tool_call"; missionId: Id<"mission">; card: ToolCallCard; at: Timestamp }

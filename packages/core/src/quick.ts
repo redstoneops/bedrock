@@ -14,7 +14,7 @@ import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { createSubagentTool } from "./subagent.ts";
-import { toWorkerEvent } from "./worker.ts";
+import { workerEventStream } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
 	"You are Bedrock in quick mode: a careful coding and mathematical reasoning agent working directly in the user's workspace.",
@@ -88,13 +88,15 @@ export class QuickSession {
 			streamFn: options.ai.models.streamSimple.bind(options.ai.models),
 		});
 		this.agent.sessionId = this.sessionId;
+		const stream = workerEventStream((mapped) => {
+			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);
+			forwardWorkerEvent(mapped, this.workerId, this.#args, options.onEvent, this.missionId);
+			if (mapped.type === "tool_end") this.#args.delete(mapped.toolCallId);
+		});
 		this.agent.subscribe((event) => {
 			if (event.type === "message_end" && event.message.role === "assistant")
 				options.ai.cost.add("worker", event.message.usage);
-			const mapped = toWorkerEvent(event);
-			if (!mapped) return;
-			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);
-			forwardWorkerEvent(mapped, this.workerId, this.#args, options.onEvent, this.missionId);
+			stream(event);
 		});
 	}
 

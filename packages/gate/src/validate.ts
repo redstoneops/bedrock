@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandCheck } from "@bedrock/protocol";
-import { runCheck } from "./runner.ts";
+import { runCheck, treeHash } from "./runner.ts";
 
 export type ValidationOutcome = { checkId: string; name: string; valid: boolean; reason: string };
 
@@ -41,20 +41,36 @@ export function validateAcceptanceChecks(checks: CommandCheck[], options: Valida
 			checkId: check.id,
 			name: check.name,
 			valid: false,
-			reason: `could not create a base worktree: ${add.stderr.trim()}`,
+			reason: `could not create a base worktree: ${(add.stderr ?? add.error?.message ?? "").trim()}`,
 		}));
 	}
 
 	const outcomes: ValidationOutcome[] = [];
+	const hash = treeHash(worktree);
+	let stable = Boolean(hash);
 	try {
 		for (const check of acceptance) {
 			if (check.baseline?.justification) {
 				outcomes.push({ checkId: check.id, name: check.name, valid: true, reason: check.baseline.justification });
 				continue;
 			}
-			const run = runCheck(check, worktree, { timeoutMs: options.timeoutMs ?? check.timeoutMs });
-			const fails = run.status !== "passed";
-			if (!fails) {
+			const run = stable
+				? runCheck(check, worktree, { timeoutMs: options.timeoutMs ?? check.timeoutMs })
+				: undefined;
+			stable = stable && hash === treeHash(worktree);
+			if (!stable || !run || (run.status !== "passed" && run.status !== "failed")) {
+				delete check.baseline;
+				outcomes.push({
+					checkId: check.id,
+					name: check.name,
+					valid: false,
+					reason: !stable
+						? "base worktree changed or became unreadable"
+						: (run?.failureReason ?? "check could not run"),
+				});
+				continue;
+			}
+			if (run.status === "passed") {
 				// A check that already passes on the base tree is refused unless it is
 				// explicitly marked as a non-regression check with a justification.
 				check.visibility = "holdout";

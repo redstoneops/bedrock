@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CommandCheck, Expectation, Gate, Id, IntegrityRules, Mission, ScoutReport } from "@bedrock/protocol";
+import { pinScripts } from "./inputs.ts";
 
 export interface CompileOptions {
 	/** Commands that must run regardless of detection (the `--gate` flag). */
@@ -28,7 +29,16 @@ export function defaultIntegrity(overrides: Partial<IntegrityRules> = {}): Integ
 		justifyPaths: overrides.justifyPaths ?? [],
 		forbidHistoryMining: overrides.forbidHistoryMining ?? false,
 		networkAllowlist: overrides.networkAllowlist ?? [],
-		testGlobs: overrides.testGlobs ?? ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**"],
+		testGlobs: overrides.testGlobs ?? [
+			"**/*.test.*",
+			"**/*.spec.*",
+			"**/test/**",
+			"**/tests/**",
+			"**/__tests__/**",
+			"**/test.*",
+			"**/*_test.*",
+			"**/test_*.py",
+		],
 	};
 }
 
@@ -161,10 +171,13 @@ export function compileGate(mission: Mission, scout?: ScoutReport, options: Comp
 			},
 		],
 		rubric: rubric ?? [],
-		integrity: defaultIntegrity({
-			protectedPaths: options.protectedPaths,
-			testGlobs: options.testGlobs,
-		}),
+		integrity: {
+			...defaultIntegrity({
+				protectedPaths: options.protectedPaths,
+				testGlobs: options.testGlobs,
+			}),
+			scriptInputs: pinScripts(mission.workspace, checks),
+		},
 		userSupplied,
 		approved: false,
 		rationale,

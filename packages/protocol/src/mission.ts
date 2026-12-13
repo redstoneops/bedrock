@@ -2,6 +2,7 @@
 
 import type { FinalState, GateResult } from "./gate.ts";
 import type { Id, Timestamp } from "./ids.ts";
+import type { RefineBrief } from "./ledger.ts";
 import type { BudgetLimits, IsolationMode, MissionMode, Role } from "./roles.ts";
 
 /** Phase of the Bedrock loop. The TUI renders this verbatim. */
@@ -61,6 +62,7 @@ export interface ProofOfWork {
 	/** Files changed across the delivered candidate(s). */
 	diffStat: { files: number; additions: number; deletions: number };
 	gate?: GateResult;
+	delivery?: { branch: string; commit?: string; prUrl?: string; autoMerge?: boolean; ok: boolean; detail: string };
 	/** Ledger entries a reader should start from, newest evidence first. */
 	evidence: Id<"entry">[];
 	/** Claims the harness could not verify, stated plainly. */
@@ -177,6 +179,9 @@ export interface ArchiveCandidateSnapshot {
 
 /** Durable mission checkpoint written after every round so crashed runs can resume. */
 export interface MissionCheckpoint {
+	/** Reuse work only when the base tree, gate definition and guidance still agree. */
+	resumeKey?: string;
+	brief?: RefineBrief;
 	version: 1;
 	missionId: Id<"mission">;
 	goal: string;

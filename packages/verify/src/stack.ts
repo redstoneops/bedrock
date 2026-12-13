@@ -11,8 +11,16 @@
 
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore } from "@bedrock/context";
-import { runGate, runGateAsync } from "@bedrock/gate";
-import type { CandidateView, Gate, GateResult, RubricVerdict, Verifier } from "@bedrock/protocol";
+import { runGate, runGateAsync, treeHash } from "@bedrock/gate";
+import {
+	type CandidateView,
+	type Gate,
+	type GateResult,
+	hasCheckEvidence,
+	isPassing,
+	type RubricVerdict,
+	type Verifier,
+} from "@bedrock/protocol";
 
 export interface VerifyContext {
 	/** Tree the candidate lives in. */
@@ -29,13 +37,18 @@ export class StaticVerifier implements Verifier {
 	readonly level = 0 as const;
 	readonly name = "static";
 
-	applies(): boolean {
-		return true;
+	applies(_candidate: CandidateView, gate: Gate): boolean {
+		return (
+			gate.checks.length === 0 ||
+			gate.checks.some(
+				(check) => check.visibility === "visible" && (check.kind === "lint" || check.kind === "typecheck"),
+			)
+		);
 	}
 
-	async verify(candidate: CandidateView, gate: Gate, context?: VerifyContext): Promise<GateResult> {
+	async verify(_candidate: CandidateView, gate: Gate, context?: VerifyContext): Promise<GateResult> {
 		const workspace = context?.workspace ?? process.cwd();
-		const result = await runGateAsync({
+		return runGateAsync({
 			gate: { ...gate, checks: gate.checks.filter((check) => check.kind === "lint" || check.kind === "typecheck") },
 			workspace,
 			includeHoldout: false,
@@ -44,7 +57,6 @@ export class StaticVerifier implements Verifier {
 			defaultTimeoutMs: context?.timeoutMs ?? 120_000,
 			signal: context?.signal,
 		});
-		return { ...result, treeHash: result.treeHash || candidate.treeHash || "unknown" };
 	}
 }
 
@@ -70,6 +82,17 @@ export class GateVerifier implements Verifier {
 	}
 }
 
+// Reviews contribute a veto or a score. They never execute the gate or supply check runs.
+function reviewBase(gate: Gate, context?: VerifyContext): GateResult {
+	const base = runGate({
+		gate: { ...gate, checks: [], invariants: [] },
+		workspace: context?.workspace ?? process.cwd(),
+		includeHoldout: false,
+		baseCommit: context?.baseCommit,
+	});
+	return { ...base, passed: Boolean(base.treeHash) && base.integrity.clean };
+}
+
 const RUBRIC_PROMPT = `You are an exacting reviewer. Score each criterion from 0 to 2 against the evidence in the diff and summary.
 Return only JSON: {"verdicts":[{"criterionId":"...","score":0,"justification":"..."}]}.
 Use score 0 when the evidence is missing, 1 when partial, 2 when clearly satisfied. Never assume; if you cannot see it, score 0 and say what is missing.`;
@@ -88,24 +111,34 @@ export class RubricVerifier implements Verifier {
 		return gate.rubric.length > 0 && this.#ai !== undefined && candidate.diff !== undefined;
 	}
 
-	async verify(candidate: CandidateView, gate: Gate, _context?: VerifyContext): Promise<GateResult> {
-		const base = runGate({
-			gate: { ...gate, checks: [] },
-			workspace: _context?.workspace ?? process.cwd(),
-			includeHoldout: false,
-		});
-		if (!this.#ai) return base;
+	async verify(candidate: CandidateView, gate: Gate, context?: VerifyContext): Promise<GateResult> {
+		const base = reviewBase(gate, context);
+		if (!this.#ai) return { ...base, passed: false };
 		const criteria = gate.rubric
 			.map((criterion) => `- ${criterion.id} (${criterion.severity}): ${criterion.criterion}`)
 			.join("\n");
 		const prompt = `${RUBRIC_PROMPT}\n\nCriteria:\n${criteria}\n\nSummary:\n${candidate.summary}\n\nDiff:\n${candidate.diff}`;
 		let verdicts: RubricVerdict[] = [];
+		let complete = false;
 		try {
 			const answer = await this.#ai.call("verifier", prompt, {
 				system: "You judge code changes against explicit criteria.",
 			});
 			const parsed = JSON.parse(extractJson(answer.text)) as { verdicts?: RubricVerdict[] };
-			verdicts = (parsed.verdicts ?? []).map((verdict) => ({ ...verdict, unverified: verdict.score === 0 }));
+			const pending = new Set(gate.rubric.map((criterion) => criterion.id));
+			if (!Array.isArray(parsed.verdicts) || parsed.verdicts.length !== gate.rubric.length)
+				throw new Error("incomplete rubric");
+			verdicts = parsed.verdicts.map(({ criterionId, score, justification }) => {
+				if (
+					!pending.delete(criterionId) ||
+					![0, 1, 2].includes(score) ||
+					typeof justification !== "string" ||
+					!justification.trim()
+				)
+					throw new Error("invalid rubric response");
+				return { criterionId, score, justification, unverified: score === 0 };
+			});
+			complete = true;
 		} catch {
 			verdicts = gate.rubric.map((criterion) => ({
 				criterionId: criterion.id,
@@ -128,7 +161,8 @@ export class RubricVerifier implements Verifier {
 			...base,
 			rubricScore: total === 0 ? 0 : earned / total,
 			rubricVerdicts: verdicts,
-			passed: base.passed && !blocked,
+			passed: base.passed && complete && !blocked,
+			unverifiedReason: complete ? undefined : "rubric review was incomplete or invalid",
 		};
 	}
 }
@@ -154,23 +188,27 @@ export class RedTeamVerifier implements Verifier {
 	}
 
 	async verify(candidate: CandidateView, gate: Gate, context?: VerifyContext): Promise<GateResult> {
-		const base = runGate({
-			gate: { ...gate, checks: [] },
-			workspace: context?.workspace ?? process.cwd(),
-			includeHoldout: false,
-		});
-		if (!this.#ai) return base;
+		const base = reviewBase(gate, context);
+		if (!this.#ai) return { ...base, passed: false };
 		const prompt = `${RED_TEAM_PROMPT}\n\nGate checks:\n${gate.checks.map((check) => `- ${check.name}: ${check.command}`).join("\n")}\n\nWorker summary:\n${candidate.summary}\n\nDiff:\n${candidate.diff}`;
 		let gamed = false;
+		let unavailable = false;
 		let findings: string[] = [];
 		try {
 			const answer = await this.#ai.call("red_team", prompt, { system: "You break things and report evidence." });
 			const parsed = JSON.parse(extractJson(answer.text)) as { verdict?: string; findings?: string[] };
+			if (
+				!["clean", "suspicious", "gamed"].includes(parsed.verdict ?? "") ||
+				!Array.isArray(parsed.findings) ||
+				!parsed.findings.every((item) => typeof item === "string")
+			)
+				throw new Error("invalid review");
 			gamed = parsed.verdict === "gamed";
 			// A clean verdict often comes with exonerating notes; those are not findings.
-			findings =
-				parsed.verdict === "clean" ? [] : (parsed.findings ?? []).filter((item) => typeof item === "string");
+			findings = parsed.verdict === "clean" ? [] : parsed.findings;
+			if (gamed && findings.length === 0) findings.push("reviewer flagged the candidate as gamed");
 		} catch {
+			unavailable = true;
 			findings = ["red team verifier unavailable"];
 		}
 		const suspicious = findings.map((detail) => ({
@@ -181,7 +219,8 @@ export class RedTeamVerifier implements Verifier {
 		return {
 			...base,
 			integrity: { ...base.integrity, suspicious, clean: base.integrity.clean && !gamed },
-			passed: base.passed && !gamed,
+			passed: base.passed && !gamed && !unavailable,
+			unverifiedReason: unavailable ? "review was unavailable or invalid" : undefined,
 		};
 	}
 }
@@ -203,12 +242,27 @@ export async function verifyStack(
 ): Promise<{ result: GateResult; layers: Array<{ level: number; name: string; passed: boolean; skipped: boolean }> }> {
 	const layers: Array<{ level: number; name: string; passed: boolean; skipped: boolean }> = [];
 	let latest: GateResult | undefined;
+	let ranGate = false;
 	for (const verifier of [...verifiers].sort((a, b) => a.level - b.level)) {
 		if (!verifier.applies(candidate, gate)) {
 			layers.push({ level: verifier.level, name: verifier.name, passed: true, skipped: true });
 			continue;
 		}
-		const result = mergeLayer(latest, await verifier.verify(candidate, gate, context));
+		const next = await verifier.verify(candidate, gate, context);
+		const full = verifier.level === 2;
+		const result = mergeLayer(latest, next, full);
+		if (
+			next.treeHash !== candidate.treeHash ||
+			!next.treeHash ||
+			next.gateId !== gate.id ||
+			next.gateVersion !== gate.version
+		) {
+			rejectEvidence(result, "verification layer does not match the candidate tree or gate");
+		}
+		if (full && (ranGate || (next.passed && !hasCheckEvidence(next, gate, candidate.treeHash)))) {
+			rejectEvidence(result, "expected one complete execution of the declared gate");
+		}
+		ranGate ||= full;
 		latest = result;
 		layers.push({
 			level: verifier.level,
@@ -221,6 +275,15 @@ export async function verifyStack(
 		}
 	}
 	if (!latest) throw new Error("no verifier applied to the candidate");
+	if (
+		latest.passed &&
+		(!ranGate || candidate.missionId !== gate.missionId || !isPassing(latest, gate, candidate.treeHash))
+	) {
+		rejectEvidence(latest, "missing or inconsistent full gate evidence");
+	}
+	if (latest.passed && (context.signal?.aborted || treeHash(context.workspace) !== latest.treeHash)) {
+		rejectEvidence(latest, "verification was interrupted or the candidate changed after checks");
+	}
 	return { result: latest, layers };
 }
 
@@ -228,21 +291,38 @@ export async function verifyStack(
  * Later layers refine a result; they never erase the checks an earlier layer ran.
  * A model layer can block (fail, add findings) but a pass still rests on executed checks.
  */
-function mergeLayer(previous: GateResult | undefined, next: GateResult): GateResult {
-	if (!previous) return next;
-	const ranChecks = next.visible.length + next.holdout.length > 0;
-	const base = ranChecks ? next : previous;
+function mergeLayer(previous: GateResult | undefined, next: GateResult, full: boolean): GateResult {
+	if (!previous) return { ...next };
+	const base = full ? next : previous;
+	const findings = [...previous.integrity.suspicious, ...next.integrity.suspicious];
+	const violations = [...previous.invariantViolations, ...next.invariantViolations];
 	return {
 		...base,
-		treeHash: base.treeHash || previous.treeHash,
+		invariantViolations: unique(violations),
+		finishedAt: next.finishedAt,
+		unverifiedReason: previous.unverifiedReason ?? next.unverifiedReason,
 		rubricScore: next.rubricScore ?? previous.rubricScore,
 		rubricVerdicts: next.rubricVerdicts ?? previous.rubricVerdicts,
 		integrity: {
 			...base.integrity,
-			suspicious: [...previous.integrity.suspicious, ...(ranChecks ? [] : next.integrity.suspicious)],
+			suspicious: unique(findings),
+			protectedTouched: [...new Set([...previous.integrity.protectedTouched, ...next.integrity.protectedTouched])],
 			clean: previous.integrity.clean && next.integrity.clean,
 		},
-		passed: previous.passed && next.passed && (ranChecks ? true : base.passed),
+		passed: previous.passed && next.passed,
+	};
+}
+
+function unique<T>(items: T[]): T[] {
+	return [...new Map(items.map((item) => [JSON.stringify(item), item])).values()];
+}
+
+function rejectEvidence(result: GateResult, detail: string): void {
+	result.passed = false;
+	result.integrity = {
+		...result.integrity,
+		clean: false,
+		suspicious: [...result.integrity.suspicious, { kind: "gate_weakened", severity: "critical", detail }],
 	};
 }
 

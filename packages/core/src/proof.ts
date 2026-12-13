@@ -16,14 +16,25 @@ export function renderProofMarkdown(proof: ProofOfWork, goal: string): string {
 		"## Change",
 		`${proof.diffStat.files} files, +${proof.diffStat.additions} -${proof.diffStat.deletions}`,
 	];
+	if (proof.delivery) {
+		const { branch, commit, prUrl, detail } = proof.delivery;
+		lines.push("", "## Delivery", `Branch \`${branch}\``, "", detail);
+		if (commit) lines.push(`Commit \`${commit}\``);
+		if (prUrl) lines.push(`[Pull request](${prUrl})`);
+	}
 	if (proof.gate) {
-		lines.push("", `## Gate (tree ${proof.gate.treeHash.slice(0, 12)})`);
+		lines.push("", "## Gate", `Tree \`${proof.gate.treeHash || "unavailable"}\``);
+		if (proof.gate.gateDigest) lines.push(`Definition \`${proof.gate.gateDigest}\``);
+		if (proof.gate.commit) lines.push(`Verified commit \`${proof.gate.commit}\``);
+		if (proof.gate.unverifiedReason) lines.push(proof.gate.unverifiedReason);
+		lines.push("");
 		for (const run of proof.gate.visible)
 			lines.push(
-				`- ${run.status === "passed" ? "PASS" : "FAIL"} ${run.name}${run.failureReason ? ` (${run.failureReason})` : ""}`,
+				`- ${run.status.toUpperCase()} ${run.name} (exit ${run.exitCode ?? "n/a"}, ${run.durationMs} ms)${run.failureReason ? ` (${run.failureReason})` : ""}`,
 			);
 		for (const run of proof.gate.holdout)
-			lines.push(`- ${run.status === "passed" ? "PASS" : "FAIL"} ${run.name} (holdout)`);
+			lines.push(`- ${run.status.toUpperCase()} holdout check (exit ${run.exitCode ?? "n/a"})`);
+		for (const path of proof.gate.integrity.protectedTouched) lines.push(`- PROTECTED ${path}`);
 		for (const violation of proof.gate.invariantViolations) lines.push(`- INVARIANT ${violation.detail}`);
 		for (const finding of proof.gate.integrity.suspicious)
 			lines.push(`- INTEGRITY ${finding.severity}: ${finding.detail}`);

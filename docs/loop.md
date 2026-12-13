@@ -65,8 +65,9 @@ harness measures them on every candidate.
 next-round parents via a UCT + quality-diversity score (balancing pass ratio, milestones, rare-check
 novelty, and child-count exploration penalties), detects complementary pairs covering disjoint checks so
 workers can inspect and synthesize sibling diffs, and forces clean restarts from base after consecutive
-stagnant rounds. After every round, `.bedrock/chest/checkpoint.json` is written atomically so `--resume`
-can continue across crashes or restarts.
+stagnant rounds. After an unsuccessful round, Bedrock writes `.bedrock/chest/checkpoint.json` atomically.
+`--resume` restores the archive and refinement brief when the starting tree, goal, gate, guidance and
+context match and Git still has every archived commit. Otherwise it starts fresh and reports why.
 
 `--hours N` sets the wall-clock budget to N hours, raises the worker turn cap to 400 and lifts the attempt
 limit. `--relentless` enables full autonomous mode (no human prompts, higher finish/stuck persistence,

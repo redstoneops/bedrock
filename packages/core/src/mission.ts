@@ -9,24 +9,26 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore, EventLog } from "@bedrock/context";
-import { compileGate, runGateAsync, treeHash, validateAcceptanceChecks } from "@bedrock/gate";
+import { changedFiles, compileGate, runGateAsync, treeHash, validateAcceptanceChecks } from "@bedrock/gate";
 import {
 	applyCandidate,
 	commitAll,
 	createWorktree,
+	deliverMission,
 	diffBetween,
 	diffStatBetween,
 	headCommit,
 	isGitRepo,
 	linkDependencyDirs,
+	prepareDeliveryBranch,
 	removeWorktree,
 	snapshotCommit,
 	type Worktree,
+	workspaceMatchesCommit,
 } from "@bedrock/isolation";
 import { Kernel } from "@bedrock/kernel";
 import {
@@ -45,6 +47,7 @@ import {
 	type Gate,
 	type GateResult,
 	type Id,
+	isPassing,
 	type LedgerEntry,
 	type LedgerQuery,
 	type LedgerSummary,
@@ -70,6 +73,7 @@ import { advise } from "./advisor.ts";
 import { CandidateArchive } from "./archive.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
 import type { MissionController } from "./controller.ts";
+import { type BedrockExtension, extensionHooks } from "./extensions.ts";
 import { draftAcceptanceChecks, filterVacuousDraftedChecks, withDraftedChecks } from "./gate-draft.ts";
 import { type Milestone, measureMilestones, milestoneText, planMilestones } from "./milestones.ts";
 import { refineBriefText, workerBrief } from "./prompts.ts";
@@ -88,6 +92,8 @@ export type MissionLedger = LedgerSink & {
 };
 
 export interface MissionOptions {
+	extensions?: BedrockExtension[];
+	delivery?: "commit" | "pr" | "auto-merge";
 	mission: Mission;
 	ai: Ai;
 	sandbox: Sandbox;
@@ -188,9 +194,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const { mission, ai, artifacts, ledger, controller } = options;
 	const startedAt = Date.now();
 	const primary = mission.workspace;
+	const hooks = extensionHooks(options.extensions ?? []);
 	const emit = (event: BedrockEvent) => {
 		options.onEvent?.(event);
 		options.eventLog?.append(event);
+		hooks.emit(event);
 	};
 	const now = () => new Date().toISOString();
 	const phase = (next: MissionPhase) => {
@@ -231,6 +239,9 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const git = isGitRepo(primary);
 	const useWorktrees =
 		(options.isolation ?? (mission.spec.isolation === "worktree" ? "worktree" : "inplace")) === "worktree" && git;
+	if (options.delivery && !useWorktrees)
+		throw new Error("Git delivery requires worktree isolation in a Git repository");
+	const initialTree = treeHash(primary);
 	let base = mission.baseCommit ?? (git ? headCommit(primary) : undefined) ?? "";
 	if (useWorktrees) {
 		try {
@@ -247,7 +258,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 
 	// 3. Gate: the definition of done, compiled before any solving.
 	phase("gate");
-	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands });
+	let gate = compileGate(mission, report, { userCommands: mission.spec.gateCommands, extraChecks: hooks.checks });
 	if (gate.checks.length === 0 && (options.draftGate ?? options.modelPlanning ?? false)) {
 		notice("no project checks found; drafting acceptance checks from the goal");
 		const drafted = await draftAcceptanceChecks({
@@ -267,11 +278,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			});
 			const { kept, dropped } = filterVacuousDraftedChecks(drafted.checks, baseline);
 			if (kept.length === 0) {
-				notice("the drafted checks already pass before any work, so they were discarded as vacuous", "warning");
+				notice("the drafted checks showed no baseline failure and were discarded", "warning");
 				drafted.checks = [];
 			} else if (dropped.length > 0) {
 				notice(
-					`dropped ${dropped.length} vacuous drafted check(s) that already passed on baseline; keeping ${kept.length}`,
+					`dropped ${dropped.length} drafted check(s) without a baseline failure; keeping ${kept.length}`,
 					"warning",
 				);
 				drafted.checks = kept;
@@ -285,9 +296,34 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				`drafted ${drafted.checks.length} acceptance check(s): ${drafted.checks.map((check) => check.command).join(" · ")}`,
 			);
 	}
-	if (options.validateAcceptance && git && base)
-		validateAcceptanceChecks(gate.checks, { workspace: primary, baseCommit: base });
-	gate = options.approveGate ? await options.approveGate(gate) : { ...gate, approved: true, approvedBy: "policy" };
+	if (options.validateAcceptance && gate.checks.some((check) => check.origin !== "existing")) {
+		if (!git || !base) throw new Error("acceptance validation requires a Git baseline");
+		const outcomes = validateAcceptanceChecks(gate.checks, { workspace: primary, baseCommit: base });
+		if (outcomes.some((outcome) => !outcome.valid))
+			throw new Error("could not establish a stable acceptance baseline");
+	}
+	const required = gate.checks.filter((check) => check.origin !== "existing");
+	gate = options.approveGate
+		? structuredClone(await options.approveGate(structuredClone(gate)))
+		: { ...gate, approved: true, approvedBy: "policy" };
+	if (!gate.approved) throw new Error("gate was declined, no workers started");
+	if (
+		gate.missionId !== mission.id ||
+		required.some(
+			(check) =>
+				!gate.checks.some(
+					(item) =>
+						item.id === check.id &&
+						item.command === check.command &&
+						item.visibility === check.visibility &&
+						item.expect.kind === "exit_code" &&
+						item.expect.code === 0 &&
+						item.cwd === check.cwd &&
+						!item.env,
+				),
+		)
+	)
+		throw new Error("approved gate must retain every user command unchanged");
 	emit({
 		type: "gate_compiled",
 		missionId: mission.id,
@@ -366,7 +402,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const projectSkills = discoverProjectSkills(primary);
 	const projectSkillsSection =
 		projectSkills.length > 0
-			? `## Project skills (.agents/skills/)\nRead any relevant skill before inventing a workflow; use \`save_skill\` to record new reusable workflows/tactics:\n${projectSkills.map((skill) => `- ${skill.name} (\`${skill.path}\`): ${skill.description || "project skill"}`).join("\n")}`
+			? `## Project skills (.agents/skills/ and .bedrock/skills/)\nRead any relevant skill before inventing a workflow; use \`save_skill\` to record new reusable workflows/tactics:\n${projectSkills.map((skill) => `- ${skill.name} (\`${skill.path}\`): ${skill.description || "project skill"}`).join("\n")}`
 			: "";
 	const policy =
 		options.policy ??
@@ -418,6 +454,22 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	let bestPrevious = 0;
 	let exhausted = false;
 	let appliedRisk: string | undefined;
+	let delivery: ProofOfWork["delivery"];
+	// Random execution IDs change between sessions. Inputs that affect solving and verification must not.
+	const resumeKey = createHash("sha256")
+		.update(
+			JSON.stringify({
+				initialTree,
+				workspace: primary,
+				goal: mission.spec.goal,
+				checks: gate.checks.map(({ id: _id, ...check }) => check),
+				invariants: gate.invariants,
+				integrity: gate.integrity,
+				rubric: gate.rubric,
+				guidance: [contextFiles, options.workerGuidance, hooks.context],
+			}),
+		)
+		.digest("hex");
 	// Evolutionary archive of all verified non-empty candidates across rounds.
 	let archive = new CandidateArchive(base);
 	let furthest: { commit: string; score: number; title: string } | undefined;
@@ -428,6 +480,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		const commitsValid =
 			saved !== undefined &&
 			saved.goal === mission.spec.goal &&
+			saved.resumeKey === resumeKey &&
+			Boolean(initialTree) &&
 			(!git ||
 				saved.archive.every(
 					(entry) =>
@@ -437,6 +491,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			archive = CandidateArchive.fromSnapshots(base || saved.baseCommit, saved.archive);
 			archive.setStagnantRounds(saved.stagnantRounds);
 			round = saved.round;
+			refine = saved.brief;
+			if (refine) briefs.push(refine);
 			workersUsed = saved.workersUsed;
 			turns = saved.turns;
 			parallelism = Math.max(1, Math.min(maxParallel, saved.parallelism));
@@ -445,7 +501,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				milestones.push(...saved.milestones);
 			}
 			notice(`resumed from checkpoint at round ${round} (${archive.entries.length} archived candidate(s))`);
-		}
+		} else if (saved)
+			notice("checkpoint does not match this checkout, gate or context. Starting a fresh mission.", "warning");
 	}
 
 	while (!winner && workersUsed < maxWorkers && !controller?.cancelled) {
@@ -591,6 +648,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						projectSkillsSection,
 						contextFiles ? `## Repository instructions\n${contextFiles}` : "",
 						options.workerGuidance ?? "",
+						hooks.context,
 						milestoneText(milestones),
 						worker.worktree && worker.parentCommit && worker.parentCommit !== base
 							? `## Continuing\nThis workspace starts from "${worker.node.title}" parent (${worker.parentCommit.slice(0, 10)}). Inspect its state (\`git log -n 3\`, \`git diff ${base.slice(0, 10)}..HEAD\`) and build on what already works rather than starting over.`
@@ -740,6 +798,14 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				ai,
 				signal: controller?.signal,
 			});
+			if (worker.worktree) stack.result.commit = commit;
+			if (
+				stack.result.passed &&
+				(worker.worktree ? candidate.diffStat.files === 0 : !initialTree || initialTree === candidate.treeHash)
+			) {
+				stack.result.passed = false;
+				stack.result.unverifiedReason = "Checks passed on an unchanged workspace. No implementation was verified.";
+			}
 			candidate.gate = stack.result;
 			candidate.rubricScore = stack.result.rubricScore;
 			roundCandidates.push(candidate);
@@ -747,7 +813,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			results.push(stack.result);
 			const entry = allWorktrees.find((item) => item.worktree === worker.worktree);
 			if (entry) entry.candidate = candidate;
-			const passed = stack.result.passed && stack.result.integrity.clean;
+			const passed = isPassing(stack.result, gate, candidate.treeHash);
 			worker.node.status = passed ? "passed" : "failed";
 			emit({ type: "strategy_node", missionId: mission.id, node: worker.node, at: now() });
 			emit({
@@ -837,12 +903,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		bestMilestones = Math.max(bestMilestones, roundMilestones);
 
 		// 6. Select among passing candidates. A pass needs at least one executed check.
-		const passing = roundCandidates.filter(
-			(candidate) =>
-				candidate.gate.passed &&
-				candidate.gate.integrity.clean &&
-				candidate.gate.visible.length + candidate.gate.holdout.length > 0,
-		);
+		const passing = roundCandidates.filter((candidate) => isPassing(candidate.gate, gate, candidate.treeHash));
 		if (passing.length > 0) {
 			phase("select");
 			const selection = await new TournamentSelection(
@@ -867,7 +928,11 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		const failing = bestCandidate
 			? [
 					...bestCandidate.gate.visible,
-					...bestCandidate.gate.holdout.map((run) => ({ ...run, name: "a holdout check" })),
+					...bestCandidate.gate.holdout.map((run) => ({
+						...run,
+						name: "a holdout check",
+						failureReason: "holdout check did not pass",
+					})),
 				]
 					.filter((run) => run.status !== "passed")
 					.map((run) => ({ name: run.name, reason: run.failureReason ?? run.status }))
@@ -889,6 +954,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			recordFailure(options.stateDir, refine);
 			writeCheckpoint(options.stateDir, {
 				version: 1,
+				resumeKey,
+				brief: refine,
 				missionId: mission.id,
 				goal: mission.spec.goal,
 				baseCommit: base,
@@ -973,38 +1040,57 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	}
 
 	// 8. Apply the verified winner to the user's working tree.
-	if (winner && useWorktrees) {
-		const applied = applyCandidate(primary, base, winner.commit);
-		if (applied.ok) {
-			notice(`applied the verified candidate to the workspace (${applied.files.length} files, ${applied.detail})`);
-			// Compare bytes per file: `git diff <commit>` treats new, untracked files as missing.
-			const same = applied.files.every((file) => {
-				const expected = spawnSync("git", ["show", `${winner?.commit}:${file}`], {
-					cwd: primary,
-					maxBuffer: 256 * 1024 * 1024,
-				});
-				const path = join(primary, file);
-				if (expected.status !== 0) return !existsSync(path);
-				return existsSync(path) && readFileSync(path).equals(expected.stdout);
-			});
-			appendEntry({
-				id: createId("entry"),
-				missionId: mission.id,
-				kind: "evidence",
-				author: "harness",
-				createdAt: now(),
-				command: `git diff --quiet ${winner.commit.slice(0, 12)} -- <changed files>`,
-				exitCode: same ? 0 : 1,
-				summary: same
-					? "the workspace matches the verified candidate for every changed file"
-					: "the workspace differs from the verified candidate after applying",
-				tags: ["apply"],
-			});
-			if (!same) appliedRisk = "the applied workspace differs from the verified candidate; re-run the gate";
-		} else {
-			appliedRisk = `the verified result is on branch ${winner.branch}; applying it to your working tree failed: ${applied.detail}`;
+	if (winner && !controller?.cancelled) {
+		const workspace = allWorktrees.find((item) => item.candidate === winner)?.worktree.path ?? primary;
+		if (treeHash(workspace) !== winner.treeHash || (useWorktrees && !matchesCandidate(workspace, winner.commit))) {
+			appliedRisk = "the candidate changed after verification";
+		} else if (useWorktrees && !workspaceMatchesCommit(primary, base)) {
+			appliedRisk = "the checkout changed during the mission, so Bedrock left it untouched";
+		} else if (useWorktrees) {
+			try {
+				const branch = prepareDeliveryBranch(primary, mission.id);
+				const applied = applyCandidate(primary, base, winner.commit);
+				if (!applied.ok) appliedRisk = applied.detail;
+				else if (!workspaceMatchesCommit(primary, winner.commit))
+					appliedRisk = "the applied workspace differs from the verified candidate";
+				else {
+					const detail = `applied ${applied.files.length} verified file(s) on ${branch.branch}`;
+					notice(detail);
+					delivery = { branch: branch.branch, ok: true, detail };
+					if (options.delivery) {
+						const outcome = deliverMission({
+							repo: primary,
+							branch,
+							baseCommit: base,
+							winnerCommit: winner.commit,
+							pullRequest: options.delivery !== "commit",
+							autoMerge: options.delivery === "auto-merge",
+						});
+						delivery = { branch: branch.branch, ...outcome };
+						if (!outcome.ok) appliedRisk = outcome.detail;
+						else notice(outcome.prUrl ?? outcome.detail);
+					}
+				}
+			} catch (error) {
+				appliedRisk = `could not deliver the verified change: ${(error as Error).message}`;
+			}
+		}
+		if (appliedRisk) {
+			if (useWorktrees) appliedRisk += `. Inspect branch ${winner.branch} and run the gate again.`;
 			notice(appliedRisk, "error");
 		}
+		appendEntry({
+			id: createId("entry"),
+			missionId: mission.id,
+			kind: "evidence",
+			author: "harness",
+			createdAt: now(),
+			command: useWorktrees ? "compare workspace tree with candidate commit" : "compare workspace tree hash",
+			exitCode: appliedRisk ? 1 : 0,
+			treeHash: winner.treeHash,
+			summary: appliedRisk ?? "the checkout matches the verified candidate",
+			tags: ["apply"],
+		});
 	}
 
 	// 9. Clean up worktrees. Keep the winner's branch when it could not be applied,
@@ -1027,6 +1113,9 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	// 10. Reflect, then prove.
 	phase("reflect");
 	const finalState = computeFinalState(winner ? [winner.gate] : results, {
+		gate,
+		treeHash: winner?.treeHash,
+		deliveryFailed: Boolean(appliedRisk),
 		cancelled: controller?.cancelled,
 		exhausted: exhausted && !winner,
 	});
@@ -1043,6 +1132,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 		options.playbook.applyAll(deltas);
 		if (deltas.length > 0) notice(`playbook: ${deltas.length} lesson(s) recorded for future missions`);
 	}
+	let postVerificationSkill: string | undefined;
 	if ((options.reflect || options.saveSkills) && !controller?.cancelled) {
 		const skillPath = await reflectSkill({
 			ai,
@@ -1053,6 +1143,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			briefs,
 			force: options.saveSkills,
 		});
+		postVerificationSkill = skillPath;
 		if (skillPath) notice(`saved reusable project skill to ${skillPath}`);
 	}
 	const shown =
@@ -1064,14 +1155,17 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const proof: ProofOfWork = {
 		missionId: mission.id,
 		finalState,
-		summary: explainFinalState(finalState, winner ? [winner.gate] : results),
+		summary: appliedRisk ?? explainFinalState(finalState, winner ? [winner.gate] : results),
 		diffStat: winner?.diffStat ?? { files: 0, additions: 0, deletions: 0 },
 		gate: shown,
+		delivery,
 		evidence: [...evidenceIds].reverse(),
 		unverified: [
+			...(postVerificationSkill ? [`saved after verification: ${postVerificationSkill}`] : []),
 			...new Set(winner ? (unverifiedByWorker.get(winner.workerId) ?? []) : [...unverifiedByWorker.values()].flat()),
 		],
 		risks: [
+			...hooks.warnings,
 			...(shown?.integrity.suspicious.map((finding) => finding.detail) ?? []),
 			...(appliedRisk ? [appliedRisk] : []),
 			...(gate.checks.length === 0 ? ["no checks were run"] : []),
@@ -1190,8 +1284,18 @@ export function describeFailures(result: GateResult): string {
 					.join("\n"),
 			);
 	}
+	for (const finding of result.integrity.suspicious)
+		if (finding.severity === "critical") lines.push(`- integrity: ${finding.detail}`);
 	for (const violation of result.invariantViolations) lines.push(`- invariant: ${JSON.stringify(violation)}`);
 	return lines.join("\n").slice(0, 6000) || "the gate failed without output";
+}
+
+function matchesCandidate(workspace: string, commit: string): boolean {
+	try {
+		return headCommit(workspace) === commit && changedFiles(workspace, commit).length === 0;
+	} catch {
+		return false;
+	}
 }
 
 function workingTreeDiff(workspace: string, base: string): string {

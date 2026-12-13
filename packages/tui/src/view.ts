@@ -20,6 +20,8 @@ import type {
 	WorkerStatus,
 } from "@bedrock/protocol";
 
+import type { LivePanel } from "./live-panel.ts";
+
 export interface WorkerRow {
 	id: Id<"worker">;
 	status: WorkerStatus;
@@ -154,6 +156,7 @@ export class MissionView {
 		title: string;
 		lines: string[];
 		offset: number;
+		live?: LivePanel;
 		toolsQuery?: string;
 		toolsWidth?: number;
 		progress?: boolean;

@@ -110,3 +110,49 @@ describe("panel width", () => {
 		expect(redraw()).toContain("1–2/2");
 	});
 });
+
+describe("live panels", () => {
+	it("updates a checklist without requiring another /tasks", ({ onTestFinished }) => {
+		const { app, send, redraw } = setup(80, 20);
+		onTestFinished(() => app.stop());
+		app.view.todos = [{ text: "Review the sum", status: "in_progress" }];
+		expect(send("/tasks")).toContain("TASKS CHECKLIST (0/1)");
+		app.apply({
+			type: "tool_call",
+			missionId: createId("mission"),
+			at: "t",
+			card: {
+				toolCallId: "checklist",
+				workerId: createId("worker"),
+				name: "todo",
+				args: { items: [{ text: "Review the sum", status: "completed" }] },
+				label: "todo",
+				status: "ok",
+				startedAt: "t",
+			},
+		});
+		const screen = redraw();
+		expect(screen).toContain("TASKS CHECKLIST (1/1)");
+		expect(screen).toContain("Review the sum [completed]");
+	});
+
+	it("reflects cost, state and check changes while inspecting the run", ({ onTestFinished }) => {
+		const { app, send, redraw } = setup(80, 20);
+		onTestFinished(() => app.stop());
+		expect(send("/cost")).toContain("$0.0000");
+		app.setCost(0.12, 1);
+		expect(redraw()).toContain("$0.1200");
+		expect(send("/status")).toContain("State: idle");
+		app.setBusy(true);
+		expect(redraw()).toContain("State: busy");
+		expect(send("/checks")).toContain("No automated checks");
+		app.view.gate = [
+			{ name: "test", status: "passed", durationMs: 3, holdout: false },
+			{ name: "nested-hidden-test", status: "failed", holdout: true },
+		];
+		const screen = redraw();
+		expect(screen).toContain("[passed] test · 3 ms");
+		expect(screen).toContain("[failed] holdout");
+		expect(screen).not.toContain("nested-hidden-test");
+	});
+});

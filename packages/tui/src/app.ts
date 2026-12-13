@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { commandHelp, commandsFor, shortcuts } from "./commands.ts";
 import { InterruptConfirmation } from "./interrupt.ts";
+import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
 import { toolDetails } from "./tool-cards.ts";
@@ -186,6 +187,7 @@ export class MissionApp {
 	setCost(usd: number, budgetUsd?: number): void {
 		this.view.costUsd = usd;
 		if (budgetUsd !== undefined) this.view.budgetUsd = budgetUsd;
+		if (this.view.panel?.live === "cost") this.tui.requestRender();
 	}
 
 	/** Shows longer command output without truncating the transcript. */
@@ -450,33 +452,11 @@ export class MissionApp {
 					toolsWidth: this.terminal.columns,
 				};
 				break;
-			case "checks":
-				this.showPanel(
-					"VERIFICATION CHECKS",
-					this.view.gate.length
-						? this.view.gate.map(
-								(row) =>
-									`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
-							)
-						: ["No automated checks recorded."],
-				);
-				break;
-			case "status":
-				this.showPanel("SESSION STATUS", [
-					`Mode: ${this.view.layout === "chat" ? "quick (no gate)" : this.view.proof?.review ? "mission (for review)" : "mission"}`,
-					`Access: ${this.view.access ?? "unknown"}`,
-					`State: ${this.view.busy ? "busy" : "idle"} · ${this.view.phase}`,
-					`Goal: ${this.view.goal || "not set"}`,
-					`Workspace: ${this.view.workspace || "not reported"}`,
-					`Workers observed: ${this.view.workers.size}`,
-				]);
-				break;
+			case "tasks":
 			case "cost":
-				this.showPanel("COST ESTIMATE", [
-					`Estimated spend: $${this.view.costUsd.toFixed(4)}`,
-					`Mission budget: ${this.view.budgetUsd === undefined ? "not set" : `$${this.view.budgetUsd.toFixed(2)}`}`,
-					"Provider billing and subscription limits may differ.",
-				]);
+			case "status":
+			case "checks":
+				this.view.panel = { ...livePanel(this.view, command), live: command, offset: 0 };
 				break;
 			case "agents":
 				this.view.expanded = this.view.expanded === "agents" ? "none" : "agents";
@@ -492,27 +472,6 @@ export class MissionApp {
 				for (const row of this.view.gate)
 					this.view.note(`${row.status === "passed" ? "✓" : "✗"} ${row.name}${row.holdout ? " (holdout)" : ""}`);
 				break;
-			case "tasks": {
-				const items = this.view.todos;
-				const done = items.filter((item) => item.status === "completed").length;
-				this.showPanel(
-					`TASKS CHECKLIST (${done}/${items.length})`,
-					items.length === 0
-						? ["No task checklist items recorded yet."]
-						: items.map((item, idx) => {
-								const icon =
-									item.status === "completed"
-										? "✓"
-										: item.status === "in_progress"
-											? "▸"
-											: item.status === "cancelled"
-												? "×"
-												: "○";
-								return `${icon} ${idx + 1}. ${item.text} [${item.status}]`;
-							}),
-				);
-				break;
-			}
 			case "clear":
 				this.view.conversation = [];
 				break;

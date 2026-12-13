@@ -6,6 +6,7 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
 	BLUE,
@@ -671,6 +672,7 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number, no
 	const body: string[] = [];
 	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
+		if (view.panel.live) Object.assign(view.panel, livePanel(view, view.panel.live));
 		const { title, offset, progress, toolsQuery } = view.panel;
 		if (progress) view.panel.lines = progressPanel(view, width);
 		if (toolsQuery !== undefined && view.panel.toolsWidth !== width) {

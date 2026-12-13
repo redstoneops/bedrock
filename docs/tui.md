@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `live-panel.ts` | Current status, task, cost and verification details |
 | `progress.ts` | current action, check feedback and the live `/progress` panel |
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
 | `virtual-terminal.ts` | an in-memory `Terminal` that replays pi-tui output into a screen buffer, for tests |
@@ -172,6 +173,7 @@ For missions with checks, the area above the transcript lists milestones and the
 The footer shows ledger counts, the access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and key hints.
 In a command panel, arrows move one row and Page Up/Down moves by the visible page, even with
 Side Chat open. Home and End jump to the first and last page. Esc closes the panel.
+Keep `/tasks`, `/cost`, `/status` or `/checks` open to follow changes while the agent works.
 Long descriptions wrap inside panels. Resizing a terminal reflows expanded tool
 calls from the stored previews. The page counter counts display rows.
 Menus do not require a search

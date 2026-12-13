@@ -41,8 +41,11 @@ own PR or invokes an administrator override. A successful request can leave a PR
 Bedrock constructs the delivery commit from the starting HEAD and the verified files changed
 by the mission. A temporary index keeps unrelated edits and staged files out of the commit.
 Overlapping prior edits or staged changes on a mission path stop automatic delivery for manual
-review. The mission was tested with the initial local edits present. Run CI on the published
-branch to check the result without those edits.
+review. Bedrock compares the complete Git tree of the delivery commit with the verified candidate.
+For example, a test can pass only because an untracked module exists locally. If these trees
+differ, `--commit` records that only the full workspace was verified. With `--pr`, Bedrock
+keeps the local commit for review and blocks publication before any push, PR or auto-merge
+request. Verify the commit in a clean checkout before publishing.
 
 If a requested delivery step fails, the mission reports `unverified`. Check `proof.delivery`
 in the mission record before retrying. Earlier steps may already have succeeded. A failed

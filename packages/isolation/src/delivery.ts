@@ -62,6 +62,8 @@ function run(repo: string, command: "git" | "gh", args: string[], options: Comma
 
 const currentBranch = (repo: string) => run(repo, "git", ["branch", "--show-current"]).trim();
 const head = (repo: string) => run(repo, "git", ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+const tree = (repo: string, commit: string) =>
+	run(repo, "git", ["rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`]).trim();
 const originBase = (repo: string) =>
 	run(repo, "git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { optionalRef: true })
 		.trim()
@@ -223,7 +225,12 @@ export function deliverMission(options: DeliveryOptions): DeliveryResult {
 		)
 			throw new Error("post-commit verification failed, inspect the local branch");
 		stagePaths(repo, commit, files);
-		if (options.pullRequest) publish(options, result, commit, title);
+		// The verified snapshot can include local dependencies excluded from the mission's commit.
+		if (tree(repo, commit) !== tree(repo, winnerCommit)) {
+			const detail = "only the full workspace was verified. Recheck the local commit in a clean checkout.";
+			if (options.pullRequest) throw new Error(`publication blocked because ${detail}`);
+			result.detail = detail;
+		} else if (options.pullRequest) publish(options, result, commit, title);
 		result.ok = true;
 	} catch (error) {
 		result.detail = (error as Error).message;

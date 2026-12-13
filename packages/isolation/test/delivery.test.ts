@@ -93,6 +93,7 @@ describe("opt-in delivery", () => {
 		const winnerCommit = snapshotCommit(repo);
 		const result = deliverMission({ repo, branch, baseCommit, winnerCommit });
 		expect(result).toMatchObject({ ok: true, commit: git(repo, "rev-parse", "HEAD") });
+		expect(result.detail).toContain("only the full workspace was verified");
 		expect(git(repo, "rev-parse", "main")).toBe(branch.head);
 		expect(git(repo, "show", "HEAD:other")).toBe("original");
 		expect(git(repo, "show", ":other")).toBe("staged");
@@ -101,6 +102,24 @@ describe("opt-in delivery", () => {
 		expect(git(repo, "ls-files", "--others", "--exclude-standard")).toBe("notes");
 		expect(git(repo, "ls-tree", "--name-only", "HEAD", "--", "task")).toBe("");
 		expect(execFileSync("git", ["show", `HEAD:${path}`], { cwd: repo })).toEqual(Buffer.from([0, 255, 1]));
+		expect(remote.calls).toEqual([]);
+	});
+
+	it.each([false, true])("withholds a PR that depends on an uncommitted file (auto-merge %s)", (autoMerge) => {
+		const repo = fixture();
+		git(repo, "remote", "add", "origin", "https://github.com/example/project.git");
+		writeFileSync(join(repo, "local.cjs"), "module.exports = 42;");
+		const baseCommit = snapshotCommit(repo);
+		const branch = prepareDeliveryBranch(repo, "mis_3");
+		writeFileSync(join(repo, "task"), "require('node:assert').strictEqual(require('./local.cjs'), 42);");
+		const winnerCommit = snapshotCommit(repo);
+		execFileSync(process.execPath, ["task"], { cwd: repo });
+		const result = deliverMission({ repo, branch, baseCommit, winnerCommit, pullRequest: true, autoMerge });
+		expect(result.ok).toBe(false);
+		expect(result.detail).toContain("publication blocked");
+		expect(result.commit).toBe(git(repo, "rev-parse", "HEAD"));
+		expect(git(repo, "ls-tree", "--name-only", "HEAD", "--", "local.cjs")).toBe("");
+		expect(git(repo, "ls-files", "--others", "--exclude-standard")).toBe("local.cjs");
 		expect(remote.calls).toEqual([]);
 	});
 

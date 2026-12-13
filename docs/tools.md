@@ -31,6 +31,12 @@ generated state. Project settings, skills and other custom files keep the direct
 Broad searches skip `.bedrock`, Git internals, dependencies and common build directories,
 even with `glob: "**/*"`. Set `path` to a specific directory to inspect it directly.
 
+For `find`, a filename pattern such as `*.ts` searches every directory. Use `./*.ts` to
+restrict the search to one level or `src/**/*.ts` for a path pattern. Set `hidden: true` to
+include project dotfiles. A page ends at `maxResults` (500 by default) or about 40 KB. Keep
+the filters and pass the suggested `offset` to continue. An invalid search root returns an
+error. An incomplete scan reports skipped directories.
+
 ## Editing with `code`
 
 The default registry exposes `code`. Each call names one file and explains the intended change

@@ -2,7 +2,8 @@
 
 import { spawnSync } from "node:child_process";
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { truncateOutput } from "@bedrock/context";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
@@ -24,34 +25,49 @@ const SKIP_DIRS = new Set([
 	"target",
 ]);
 
-/** Content patterns for the JS fallback (ripgrep is preferred when installed). */
-export function walkFiles(root: string, options: { limit?: number; includeHidden?: boolean } = {}): string[] {
-	const found: string[] = [];
-	const limit = options.limit ?? 20_000;
-	const visit = (dir: string) => {
-		if (found.length >= limit) return;
+// Enumerate only as far as the caller needs. A sparse query must not stop after
+// scanning an arbitrary number of unrelated source files.
+function* filePaths(root: string, hidden: boolean, skipped: { count: number }): Generator<string> {
+	const info = statSync(root);
+	if (info.isFile()) {
+		yield root;
+		return;
+	}
+	if (!info.isDirectory()) throw new Error("expected a directory or regular file");
+	function* visit(dir: string): Generator<string> {
 		let entries: Dirent[];
 		try {
 			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
+		} catch (error) {
+			if (dir === root) throw error;
+			skipped.count++;
 			return;
 		}
+		entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 		for (const entry of entries) {
-			if (found.length >= limit) return;
-			if (entry.name.startsWith(".") && !options.includeHidden && entry.name !== ".") {
-				if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) continue;
-				if (!entry.isDirectory()) continue;
-			}
+			if (!hidden && entry.name.startsWith(".")) continue;
 			const absolute = join(dir, entry.name);
 			if (entry.isDirectory()) {
-				if (SKIP_DIRS.has(entry.name)) continue;
-				visit(absolute);
-			} else if (entry.isFile()) {
-				found.push(absolute);
-			}
+				if (!SKIP_DIRS.has(entry.name)) yield* visit(absolute);
+			} else if (entry.isFile()) yield absolute;
 		}
-	};
-	visit(root);
+	}
+	yield* visit(root);
+}
+
+/** Collects a bounded sample for callers that need an array. */
+export function walkFiles(root: string, options: { limit?: number; includeHidden?: boolean } = {}): string[] {
+	const limit = options.limit ?? 20_000;
+	const found: string[] = [];
+	if (limit <= 0) return found;
+	try {
+		for (const file of filePaths(root, options.includeHidden ?? false, { count: 0 })) {
+			found.push(file);
+			if (found.length >= limit) break;
+		}
+	} catch {
+		return found;
+	}
 	return found;
 }
 
@@ -184,42 +200,78 @@ function fallbackGrep(
 }
 
 const findParameters = obj({
-	pattern: opt(str({ description: "Glob applied to the path, e.g. **/*.test.ts." })),
-	path: opt(str({ description: "Directory to search, relative to the workspace (default: workspace root)." })),
+	pattern: opt(str({ description: "Filename glob anywhere (e.g. *.test.ts), or path glob (e.g. src/**/*.ts)." })),
+	path: opt(str({ description: "File or directory to search relative to the workspace (default: workspace root)." })),
 	contains: opt(str({ description: "Only paths containing this substring." })),
 	maxResults: opt(int({ description: "Maximum paths to return (default 500).", minimum: 1, maximum: 5000 })),
+	offset: opt(int({ description: "Skip this many matching paths (default 0).", minimum: 0 })),
+	hidden: opt(bool({ description: "Include hidden project files and directories (default false)." })),
 });
 
 export function createFindTool(ctx: ToolContext): AgentTool<typeof findParameters, JsonValue | undefined> {
 	return {
 		name: "find",
 		label: "Find",
-		description: `Find files by glob and/or substring in the path. Returns paths relative to the workspace. Skips node_modules, .git, dist and similar build directories.`,
+		description:
+			"Find workspace files by glob and/or path substring. Results are sorted by directory. Use ./ for the current level, offset for the next page. Skips dependencies, build trees and tool state.",
 		parameters: findParameters,
 		execute: async (
 			_toolCallId,
 			params: AgentToolParams<typeof findParameters>,
+			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
 			const root = resolveInside(ctx.workspace, params.path ?? ".");
 			if (!root.ok) return failure(root.error);
+			const request = { tool: "find", paths: [root.absolute] };
+			const permission = ctx.sandbox.check(request);
+			if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
+				return failure(`not approved: ${permission.reason}`);
+			if (signal?.aborted) return failure("find cancelled");
 			const maxResults = params.maxResults ?? 500;
-			const glob = params.pattern ? globMatch(params.pattern.replace(/^\.\//, "")) : undefined;
-			const files = walkFiles(root.absolute);
+			const offset = params.offset ?? 0;
 			const matches: string[] = [];
-			for (const file of files) {
-				const rel = relative(ctx.workspace, file).split("\\").join("/");
-				const searchable = relative(root.absolute, file).split("\\").join("/");
-				if (glob && !(glob.test(searchable) || glob.test(rel))) continue;
-				if (params.contains && !rel.includes(params.contains)) continue;
-				matches.push(rel);
-				if (matches.length >= maxResults) break;
+			const skipped = { count: 0 };
+			let seen = 0;
+			let scanned = 0;
+			let bytes = 0;
+			let more = false;
+			try {
+				const glob = params.pattern ? globMatch(params.pattern.replace(/^\.\//, "")) : undefined;
+				const filename = !params.pattern?.includes("/");
+				for (const file of filePaths(root.absolute, params.hidden ?? false, skipped)) {
+					if (++scanned % 256 === 0) await yieldToLoop();
+					if (signal?.aborted) return failure("find cancelled");
+					const rel = relative(ctx.workspace, file).split(sep).join("/");
+					if (glob) {
+						const searchable = filename ? basename(file) : relative(root.absolute, file).split(sep).join("/");
+						if (!glob.test(searchable) && !glob.test(rel)) continue;
+					}
+					if (params.contains && !rel.includes(params.contains)) continue;
+					if (seen++ < offset) continue;
+					bytes += Buffer.byteLength(rel) + 1;
+					if (matches.length >= maxResults || bytes > 39_800) {
+						more = true;
+						break;
+					}
+					matches.push(rel);
+				}
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				return failure(`find failed in ${root.relative || "."}: ${code ?? (error as Error).message}`);
 			}
-			if (matches.length === 0)
-				return { content: [{ type: "text", text: "no files matched" }], details: toDetails({ count: 0 }) };
-			const truncated = truncateOutput(matches.join("\n"), { maxLines: 500, maxBytes: 40_000 });
+			const nextOffset = offset + matches.length;
+			const notes: string[] = [];
+			if (more) notes.push(`... more files available, continue with offset ${nextOffset}`);
+			if (skipped.count) notes.push(`Incomplete scan. Could not list ${skipped.count} directories.`);
+			const output = [...matches, ...notes].join("\n");
 			return {
-				content: [{ type: "text", text: truncated.text }],
-				details: toDetails({ count: matches.length, truncated: truncated.truncated }),
+				content: [{ type: "text", text: output || (offset > 0 ? "no more files" : "no files matched") }],
+				details: toDetails({
+					count: matches.length,
+					truncated: more || skipped.count > 0,
+					...(more ? { nextOffset } : {}),
+				}),
 			};
 		},
 	};

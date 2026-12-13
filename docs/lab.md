@@ -108,6 +108,12 @@ relative to the manifest. Unknown tags that select no tasks and attempt counts o
 positive integers stop the run before any task is attempted. A failed preflight never
 produces a zero-task score.
 
+`--turns N` limits each worker. `--attempts K` repeats the complete task with a fresh
+workspace. When `BEDROCK_SCRIPT` is set, every attempt replays the same script from
+step one. The run records the scripted model and disabled advisor and red team, as
+well as the actual turn cap and web setting. Replays test the harness without
+measuring a real model.
+
 ## Small integration tasks
 
 [Bedrock SWE](../evals/bedrock-swe/README.md) has two search tasks and one reserved task.

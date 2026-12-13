@@ -1,0 +1,73 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { type BenchTask, listRuns } from "../src/index.ts";
+
+const cli = join(import.meta.dirname, "../../cli/src/main.ts");
+function lab(task: Partial<BenchTask>, ...flags: string[]) {
+	const root = mkdtempSync(join(tmpdir(), "bedrock-lab-cli-"));
+	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+	const cwd = join(root, "project");
+	mkdirSync(cwd);
+	const script = join(root, "script.json");
+	const steps = [
+		{ tools: [{ name: "ls", args: { path: "." } }] },
+		{ tools: [{ name: "write", args: { path: "sum.txt", content: "42\n" } }] },
+		{ tools: [{ name: "finish", args: { summary: "Stored the sum", checks: [], unverified: [] } }] },
+	];
+	writeFileSync(script, JSON.stringify(steps));
+	const job = {
+		id: "add",
+		goal: "Store the sum of 20 and 22 in sum.txt",
+		gate: ["test -f sum.txt"],
+		holdout: ["grep -qx 42 sum.txt"],
+		...task,
+	};
+	writeFileSync(join(cwd, "tasks.json"), JSON.stringify({ name: "demo", description: "Add", tasks: [job] }));
+	const result = spawnSync(
+		process.execPath,
+		[
+			"--conditions=bedrock-source",
+			cli,
+			"lab",
+			"run",
+			"tasks.json",
+			"--max-attempts",
+			"1",
+			"--parallel",
+			"1",
+			"--no-web",
+			...flags,
+		],
+		{
+			cwd,
+			encoding: "utf8",
+			env: { ...process.env, HOME: root, BEDROCK_HOME: join(root, ".bedrock"), BEDROCK_SCRIPT: script },
+		},
+	);
+	expect(result.error).toBeUndefined();
+	const runs = listRuns(join(cwd, ".bedrock/lab/runs"));
+	expect(runs, result.stderr).toHaveLength(1);
+	return { ...result, run: runs[0] };
+}
+
+describe("lab command", () => {
+	it("stops at the requested turn cap and records the effective model and features", () => {
+		const { run } = lab({}, "--turns", "1");
+		expect(run.attempts[0].turns).toBe(1);
+		expect(run.metrics.solved).toBe(0);
+		expect(run.config.loop.workerTurnCap).toBe(1);
+		expect(run.config.web).toBe("off");
+		expect(run.config.roles.default).toBe("script/scripted");
+		expect(run.config.loop.advisor).toBe(false);
+		expect(run.config.loop.redTeam).toBe(false);
+	});
+	it("starts each repeated attempt with a fresh scripted provider", () => {
+		const { run, status, stderr } = lab({}, "--turns", "5", "--attempts", "2");
+		expect(status, stderr).toBe(0);
+		expect(run.attempts.map((a) => a.holdoutPassed)).toEqual([true, true]);
+		expect(stderr).not.toContain("No more faux responses");
+	});
+});

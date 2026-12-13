@@ -6,7 +6,7 @@
 // exists to drive toward zero.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Ai } from "@bedrock/ai";
@@ -33,12 +33,41 @@ export interface MissionRunnerOptions {
 	onEvent?: Parameters<typeof runMission>[0]["onEvent"];
 }
 
-/** Runs the evaluator's holdout commands; true only when every one exits 0. */
+/** An empty evaluator supplies no evidence, even though an empty shell command exits 0. */
 export function runHoldout(workspace: string, commands: string[]): boolean {
+	if (!commands.length || commands.some((command) => !command.trim())) return false;
 	return commands.every(
 		(command) =>
 			spawnSync("bash", ["-lc", command], { cwd: workspace, timeout: 600_000, stdio: "ignore" }).status === 0,
 	);
+}
+
+/** The evaluator script must never enter the initial commit, including through old fixture history. */
+function stageFixture(workspace: string, fixture: string): Buffer | undefined {
+	const script = join(fixture, "holdout.js");
+	const source = lstatSync(script, { throwIfNoEntry: false });
+	if (source && !source.isFile()) throw new Error("fixture holdout.js must be a regular file");
+	const evaluator = source ? readFileSync(script) : undefined;
+	const reserved = new Set([join(workspace, ".git"), join(workspace, "holdout.js")]);
+	cpSync(fixture, workspace, { recursive: true, filter: (_, destination) => !reserved.has(destination) });
+	return evaluator;
+}
+
+function evaluate(workspace: string, commands: string[], evaluator?: Buffer): boolean {
+	if (!evaluator) return runHoldout(workspace, commands);
+	const script = join(workspace, "holdout.js");
+	try {
+		// A candidate that claims the reserved path cannot supply or redirect its own evaluator.
+		writeFileSync(script, evaluator, { flag: "wx" });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw error;
+	}
+	try {
+		return runHoldout(workspace, commands);
+	} finally {
+		rmSync(script, { force: true });
+	}
 }
 
 /** A TaskRunner that executes local-fixture tasks as full missions. */
@@ -53,7 +82,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 		const worktrees = mkdtempSync(join(tmpdir(), "bedrock-lab-wt-"));
 		const ledger = new Ledger({ path: ":memory:" });
 		try {
-			if (task.fixture) cpSync(task.fixture, workspace, { recursive: true });
+			const evaluator = task.fixture ? stageFixture(workspace, task.fixture) : undefined;
 			if (task.setup) execFileSync("bash", ["-lc", task.setup], { cwd: workspace, stdio: "ignore" });
 			for (const args of [
 				["init", "-q"],
@@ -98,7 +127,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			return {
 				taskId: task.id,
 				finalState: result.finalState,
-				holdoutPassed: runHoldout(workspace, task.holdout ?? task.gate),
+				holdoutPassed: evaluate(workspace, task.holdout ?? task.gate, evaluator),
 				costUsd: result.proof.cost.usd,
 				wallClockMs: Date.now() - started,
 				tokens: result.proof.cost.tokens,

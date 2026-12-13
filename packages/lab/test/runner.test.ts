@@ -5,7 +5,14 @@ import { Ai } from "@bedrock/ai";
 import { defaultConfig } from "@bedrock/protocol";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { computeMetrics, createMissionRunner, loadSuite, loadTerminalBenchTasks, runSuite } from "../src/index.ts";
+import {
+	computeMetrics,
+	createMissionRunner,
+	loadSuite,
+	loadTerminalBenchTasks,
+	runHoldout,
+	runSuite,
+} from "../src/index.ts";
 
 const suitePath = join(import.meta.dirname, "..", "..", "..", "evals", "bedrock-hard", "suite.json");
 const dirs: string[] = [];
@@ -37,6 +44,38 @@ describe("mission runner with an independent holdout", () => {
 	it("loads the bundled suite with absolute fixture paths", () => {
 		expect(suite.tasks.length).toBeGreaterThanOrEqual(3);
 		expect(suite.tasks.every((task) => task.fixture?.startsWith("/"))).toBe(true);
+	});
+
+	it("withholds the evaluator file from setup, the worktree and its Git history", async () => {
+		const task = rangeOnly.tasks[0];
+		const runner = createMissionRunner({
+			makeAi: scriptedAi("\tfor (let i = start; i < end; i++) out.push(i);"),
+			maxAttempts: 1,
+		});
+		const attempt = await runner(
+			{
+				...task,
+				setup: "test ! -e holdout.js",
+				gate: [...task.gate, 'test ! -e holdout.js && test -z "$(git log --all --oneline -- holdout.js)"'],
+			},
+			config,
+			1,
+		);
+		expect(attempt).toMatchObject({ finalState: "passed", holdoutPassed: true });
+	});
+
+	it("rejects a conflicting evaluator file even if the visible checks pass", async () => {
+		const runner = createMissionRunner({
+			makeAi: scriptedAi("\tfor (let i = start; i < end; i++) out.push(i);"),
+			maxAttempts: 1,
+		});
+		const attempt = await runner({ ...rangeOnly.tasks[0], setup: "touch holdout.js" }, config, 1);
+		expect(attempt).toMatchObject({ finalState: "passed", holdoutPassed: false });
+	});
+
+	it("requires at least one nonblank evaluator command", () => {
+		expect(runHoldout(tmpdir(), [])).toBe(false);
+		expect(runHoldout(tmpdir(), ["   "])).toBe(false);
 	});
 
 	it("scores a general fix as solved", async () => {

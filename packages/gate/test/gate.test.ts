@@ -358,6 +358,22 @@ describe.each([
 	["sync", runGate],
 	["async", runGateAsync],
 ] as const)("%s gate evidence", (_mode, execute) => {
+	it("propagates upstream pipeline failures without changing explicit expectations", async () => {
+		const root = workspace();
+		const gate = compileGate(mission(root, ["(printf OK; exit 7) | cat", "printf ok | cat"]));
+		const options = { workspace: root, gate, includeHoldout: true };
+		const failed = await execute(options);
+		expect(failed.passed).toBe(false);
+		expect(failed.visible.map((run) => run.exitCode)).toEqual([7, 0]);
+		gate.checks[0].expect = { kind: "exit_code", code: 7 };
+		expect((await execute(options)).passed).toBe(true);
+
+		gate.invariants.push({ kind: "command_passes", name: "build", command: "false | cat", reason: "required" });
+		const guarded = await execute(options);
+		expect(guarded.passed).toBe(false);
+		expect(guarded.invariantViolations[0].detail).toContain("failed with exit 1");
+	});
+
 	it("cannot report success without an executed check or with an unchecked invariant", async () => {
 		const root = workspace();
 		const gate = compileGate(mission(root, ["true"]));

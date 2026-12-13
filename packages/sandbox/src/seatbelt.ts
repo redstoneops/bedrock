@@ -7,7 +7,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export type FilesystemAccess = "read_only" | "workspace_write" | "danger_full_access";
 export type NetworkAccess = "none" | "allowlist" | "all";
@@ -174,6 +174,11 @@ export interface SandboxCommand {
 	cwd: string;
 }
 
+/** Match the verifier's pipeline semantics without requiring Bash options on custom shells. */
+export function shellArgs(shell: string, command: string): string[] {
+	return basename(shell) === "bash" ? ["-o", "pipefail", "-lc", command] : ["-lc", command];
+}
+
 /** Wraps a shell command in `sandbox-exec` for macOS. Returns null when unavailable. */
 export function wrapWithSeatbelt(
 	command: string,
@@ -187,7 +192,7 @@ export function wrapWithSeatbelt(
 	for (const [key, value] of Object.entries(params)) {
 		args.push("-D", `${key}=${value}`);
 	}
-	args.push("-p", profile, "--", shell, "-lc", command);
+	args.push("-p", profile, "--", shell, ...shellArgs(shell, command));
 	return { command: SEATBELT_EXECUTABLE, args, cwd };
 }
 

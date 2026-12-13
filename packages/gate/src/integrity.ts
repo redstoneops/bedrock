@@ -156,7 +156,7 @@ export function checkInvariants(gate: Gate, workspace: string, baseCommit?: stri
 				violations.push({ invariant, detail: "missing command or tree identity" });
 				continue;
 			}
-			const result = spawnSync("bash", ["-lc", invariant.command], {
+			const result = spawnSync("bash", ["-o", "pipefail", "-lc", invariant.command], {
 				cwd: workspace,
 				encoding: "utf8",
 				timeout: 300_000,

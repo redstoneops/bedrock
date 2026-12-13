@@ -27,7 +27,15 @@ export interface MissionRunnerOptions {
 	/** Harness features, so the lab measures the same configuration users run. */
 	features?: Pick<
 		Parameters<typeof runMission>[0],
-		"modelPlanning" | "advisor" | "redTeam" | "web" | "milestones" | "draftGate" | "guardFinish" | "edits"
+		| "modelPlanning"
+		| "pinnedModel"
+		| "advisor"
+		| "redTeam"
+		| "web"
+		| "milestones"
+		| "draftGate"
+		| "guardFinish"
+		| "edits"
 	>;
 	/** Called with each mission event, for progress output. */
 	onEvent?: Parameters<typeof runMission>[0]["onEvent"];
@@ -38,7 +46,8 @@ export function runHoldout(workspace: string, commands: string[]): boolean {
 	if (!commands.length || commands.some((command) => !command.trim())) return false;
 	return commands.every(
 		(command) =>
-			spawnSync("bash", ["-lc", command], { cwd: workspace, timeout: 600_000, stdio: "ignore" }).status === 0,
+			spawnSync("bash", ["-o", "pipefail", "-lc", command], { cwd: workspace, timeout: 600_000, stdio: "ignore" })
+				.status === 0,
 	);
 }
 
@@ -70,6 +79,12 @@ function evaluate(workspace: string, commands: string[], evaluator?: Buffer): bo
 	}
 }
 
+// The project scout emits "npm run test", even when the user writes "npm test".
+function checkKey(command: string): string {
+	const value = command.trim();
+	return /^npm[ \t]+(?:test|tst|t|(?:run|run-script)[ \t]+test)$/.test(value) ? "npm test" : value;
+}
+
 /** A TaskRunner that executes local-fixture tasks as full missions. */
 export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 	return async (task: BenchTask, config: BedrockConfig): Promise<AttemptResult> => {
@@ -83,7 +98,8 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 		const ledger = new Ledger({ path: ":memory:" });
 		try {
 			const evaluator = task.fixture ? stageFixture(workspace, task.fixture) : undefined;
-			if (task.setup) execFileSync("bash", ["-lc", task.setup], { cwd: workspace, stdio: "ignore" });
+			if (task.setup)
+				execFileSync("bash", ["-o", "pipefail", "-lc", task.setup], { cwd: workspace, stdio: "ignore" });
 			for (const args of [
 				["init", "-q"],
 				["add", "-A"],
@@ -91,14 +107,16 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			]) {
 				execFileSync("git", args, { cwd: workspace });
 			}
-			const ai = options.makeAi(config);
+			const budget = { ...config.budget };
+			if (task.maxUsd !== undefined) budget.usd = Math.min(task.maxUsd, budget.usd ?? task.maxUsd);
+			const ai = options.makeAi({ ...config, budget: { ...budget } });
 			const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
 			const mission: Mission = {
 				id: createId("mission"),
 				spec: {
 					goal: task.goal,
 					mode: "run",
-					budget: { ...config.budget, usd: task.maxUsd ?? config.budget.usd },
+					budget,
 					isolation: "worktree",
 					gateCommands: task.gate,
 				},
@@ -125,10 +143,18 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				...options.features,
 				strictGate: true,
 			});
+			const visible = new Set(
+				result.gate.checks
+					.filter((check) => check.visibility === "visible")
+					.map((check) => checkKey(check.command)),
+			);
+			const independent = task.holdout?.some((command) => !visible.has(checkKey(command))) === true;
+			const passed = evaluate(workspace, task.holdout ?? task.gate, independent ? evaluator : undefined);
 			return {
 				taskId: task.id,
 				finalState: result.finalState,
-				holdoutPassed: evaluate(workspace, task.holdout ?? task.gate, evaluator),
+				holdoutPassed: independent && passed,
+				evaluation: { kind: independent ? "holdout" : "visible-replay", passed },
 				costUsd: result.proof.cost.usd,
 				wallClockMs: Date.now() - started,
 				tokens: result.proof.cost.tokens,

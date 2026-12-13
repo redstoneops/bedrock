@@ -1288,7 +1288,17 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 		return 2;
 	}
 	const suite = loadSuite(suitePath);
-	const probe = createRuntime({ config, workspace, autonomous: true });
+	const turnCap = number(cli.values.turns) ?? config.loop.workerTurnCap;
+	if (!Number.isSafeInteger(turnCap) || turnCap <= 0) throw new Error("--turns expects a positive integer");
+	const probe = createRuntime({
+		config: {
+			...config,
+			web: cli.values.web === false ? "off" : cli.values.web === true ? "full" : config.web,
+			loop: { ...config.loop, workerTurnCap: turnCap },
+		},
+		workspace,
+		autonomous: true,
+	});
 	const models = probe.ai.models;
 	const scripted = probe.scripted;
 	probe.close();
@@ -1296,22 +1306,30 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 		? ["script"]
 		: await prepareCatalog(probe.ai, (text) => process.stderr.write(`${text}\n`));
 	if (!scripted) probe.ai.resolve("worker");
+	const effective = probe.config;
+	if (scripted) {
+		effective.loop.advisor = false;
+		effective.loop.redTeam = false;
+	}
 	const run = await runSuite({
 		suite,
-		config,
+		config: effective,
 		attempts: number(cli.values.attempts) ?? 1,
 		tags: str(cli.values.tags)?.split(","),
 		runner: createMissionRunner({
 			makeAi: (taskConfig) => {
-				const ai = new Ai({ config: scripted ? { ...taskConfig, roles: probe.config.roles } : taskConfig, models });
+				// Each replay starts at step one, including repeat attempts of the same task.
+				if (scripted) return createAi(taskConfig, providerModels(), scripted);
+				const ai = new Ai({ config: taskConfig, models });
 				ai.setAvailableProviders(available);
 				return ai;
 			},
 			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
 			features: {
 				modelPlanning: !scripted,
-				advisor: config.loop.advisor && !scripted,
-				redTeam: config.loop.redTeam && !scripted,
+				pinnedModel: Boolean(str(cli.values.model) || effective.roles.roles.worker?.model),
+				advisor: effective.loop.advisor,
+				redTeam: effective.loop.redTeam,
 				web: cli.web,
 				edits: [config.edits.default],
 			},
@@ -1322,14 +1340,20 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 					);
 			},
 		}),
-		onAttempt: (attempt) =>
+		onAttempt: (attempt) => {
+			const evaluation = attempt.evaluation;
+			const kind = evaluation?.kind === "visible-replay" ? "visible replay" : "holdout";
+			const verdict = (evaluation?.passed ?? attempt.holdoutPassed) ? "pass" : "FAIL";
+			const result = attempt.error === undefined ? `${kind} ${verdict}` : `runner error: ${attempt.error}`;
 			process.stdout.write(
-				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} holdout ${attempt.holdoutPassed ? "pass" : "FAIL"}  $${attempt.costUsd.toFixed(3)}${attempt.error ? `  error: ${attempt.error}` : ""}\n`,
-			),
+				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} ${result}  $${attempt.costUsd.toFixed(3)}\n`,
+			);
+		},
 	});
 	const dir = saveRun(runsDir, run);
 	process.stdout.write(`\n${reportRun(run)}\nsaved: ${dir}\n`);
-	return run.metrics.falseCompletionRate === 0 ? 0 : 1;
+	if (run.attempts.some((result) => result.error !== undefined) || run.observerErrors?.length) return 2;
+	return run.metrics.solved === run.metrics.tasks && run.metrics.falseCompletionRate === 0 ? 0 : 1;
 }
 
 main()

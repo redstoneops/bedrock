@@ -22,6 +22,7 @@ are cited in a comment at the point of adaptation.
 | Project | License | Ideas |
 | --- | --- | --- |
 | [oh-my-pi](https://github.com/can1357/oh-my-pi) | MIT | Hashline edit anchors with stale-anchor rejection; advisor notes tagged aside/concern/blocker; subagents in isolated git worktrees returning schema-validated results; model roles and fallback chains; TUI tool cards |
+| [OpenCode](https://github.com/anomalyco/opencode/blob/14776945/packages/core/src/tool/plugin/grep.ts) | MIT | Search result presentation and scoped queries inspired the grep tool's handling of matching lines and context |
 | [Prime Intellect prime-agent](https://github.com/PrimeIntellect-ai/prime-agent) | see upstream | Persistent kernel as the primary tool; async `rlm()` sub-agents with handles and messaging; Continual Harness state with `/refine` and rollback; daemon-owned sessions with crash recovery; goal + gate autonomous runs |
 | [OpenAI Codex](https://github.com/openai/codex) | Apache-2.0 | Sandbox modes (read-only / workspace-write / full access) and Seatbelt/Landlock wrapping; approval policies and safe-command classification; `apply_patch` grammar; long-running-agent instructions on planning, persistence and verification; auto-compaction; AGENTS.md discovery |
 | [ACE](https://github.com/ace-agent/ace) | see upstream | Generator/Reflector/Curator playbook with incremental deltas rather than rewrites |

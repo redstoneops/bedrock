@@ -78,6 +78,74 @@ describe("mission runner with an independent holdout", () => {
 		expect(runHoldout(tmpdir(), ["   "])).toBe(false);
 	});
 
+	it("fails the holdout when a formatter hides a failing check in a pipeline", () => {
+		expect(runHoldout(tmpdir(), ["printf '42' | cat"])).toBe(true);
+		expect(runHoldout(tmpdir(), ["printf '42' | (cat && exit 7) | cat"])).toBe(false);
+	});
+
+	it("stops a failed setup pipeline before creating the worker", async () => {
+		let created = false;
+		const runner = createMissionRunner({
+			makeAi: () => {
+				created = true;
+				throw new Error("worker started");
+			},
+		});
+		await expect(runner({ ...rangeOnly.tasks[0], setup: "(exit 7) | cat" }, config, 1)).rejects.toMatchObject({
+			status: 7,
+		});
+		expect(created).toBe(false);
+	});
+
+	it.each([
+		[0.1, 2, 0.1],
+		[3, 0.4, 0.4],
+		[undefined, 1, 1],
+		[0, 9, 0],
+	])("keeps the smaller of the configured %s and task %s dollar limits", async (cap, maxUsd, expected) => {
+		const settings = defaultConfig();
+		settings.budget.usd = cap;
+		const runner = createMissionRunner({
+			makeAi: (config) => {
+				expect(config.budget.usd).toBe(expected);
+				throw new Error("checked before a model request");
+			},
+		});
+		await expect(runner({ id: "cap", goal: "add test", gate: ["true"], maxUsd }, settings, 1)).rejects.toThrow(
+			"checked before",
+		);
+		expect(settings.budget.usd).toBe(cap);
+	});
+
+	it("keeps a pinned benchmark worker on its provider after a rejection", async () => {
+		const selected = fauxProvider({ provider: "fixed", models: [{ id: "flash" }] });
+		const alternate = fauxProvider({ provider: "other", models: [{ id: "pro" }] });
+		const models = createModels();
+		models.setProvider(selected.provider);
+		models.setProvider(alternate.provider);
+		selected.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "model_not_found: flash" }),
+		]);
+		alternate.setResponses([fauxAssistantMessage("unrequested fallback")]);
+		const settings = defaultConfig();
+		settings.roles.default = "fixed/flash";
+		settings.roles.roles.worker = { model: "fixed/flash", fallback: ["other/pro"] };
+		settings.loop.maxParallelWorkers = 1;
+		const runner = createMissionRunner({
+			makeAi: (config) => new Ai({ config, models }),
+			maxAttempts: 1,
+			features: { pinnedModel: true },
+		});
+		const attempt = await runner(
+			{ id: "pinned", goal: "write the result", gate: ["test -e answer.txt"] },
+			settings,
+			1,
+		);
+		expect(attempt.finalState).not.toBe("passed");
+		expect(selected.state.callCount).toBe(1);
+		expect(alternate.state.callCount).toBe(0);
+	});
+
 	it("scores a general fix as solved", async () => {
 		const run = await runSuite({
 			suite: rangeOnly,
@@ -89,6 +157,19 @@ describe("mission runner with an independent holdout", () => {
 		});
 		expect(run.attempts[0]).toMatchObject({ taskId: "range-off-by-one", finalState: "passed", holdoutPassed: true });
 		expect(run.metrics.falseCompletionRate).toBe(0);
+	});
+
+	it("does not rebrand an automatically detected gate command as a holdout", async () => {
+		const runner = createMissionRunner({
+			makeAi: scriptedAi("\tfor (let i = start; i < end; i++) out.push(i);"),
+			maxAttempts: 1,
+		});
+		const result = await runner({ ...rangeOnly.tasks[0], gate: [], holdout: ["npm test"] }, config, 1);
+		expect(result).toMatchObject({
+			finalState: "passed",
+			holdoutPassed: false,
+			evaluation: { kind: "visible-replay", passed: true },
+		});
 	});
 
 	it("counts a special-cased fix as a false completion", async () => {

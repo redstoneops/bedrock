@@ -29,6 +29,12 @@ reject it for `stdout_contains: "OK"`. Only an explicit expectation of exit code
 | `max_duration_ms` | A zero exit within the time limit |
 | Manual review | Pending human approval. The runner leaves it unexecuted |
 
+Checks and command invariants use Bash with [`pipefail`](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html).
+For example, `node --test | tail -20` fails if the tests fail, even when `tail` succeeds.
+The pipeline reports its rightmost nonzero exit. A consumer that stops early, such as `head`,
+may close the pipe on a producer and fail the check. Use a consumer that reads the entire
+stream when checking for success. A nested script controls its own shell options.
+
 Standard error stays in the diagnostics. When an artifact store is available, long outputs are stored
 there and the result includes excerpts. A timeout, signal, cancellation, launch error or invalid pattern
 cannot satisfy a check. An empty selection cannot pass.

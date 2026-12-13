@@ -21,7 +21,9 @@ const bashParameters = obj({
 			description: "Short public purpose of the command in the user's language, e.g. Check the parser regression.",
 		}),
 	),
-	command: str({ description: "The command line to run with bash -lc." }),
+	command: str({
+		description: "Run with bash -o pipefail -lc. Run tests directly so their exit status and output are visible.",
+	}),
 	timeoutMs: opt(
 		int({ description: "Timeout in milliseconds (default 120000, max 600000).", minimum: 1000, maximum: 600_000 }),
 	),

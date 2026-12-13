@@ -48,7 +48,7 @@ import type {
 } from "@bedrock/protocol";
 import { createId, shortId } from "@bedrock/protocol";
 import { Sandbox, validateWebHost } from "@bedrock/sandbox";
-import { MissionApp } from "@bedrock/tui";
+import { MissionApp, plainToolCall, resultLabel, reviewDetails } from "@bedrock/tui";
 import { btwCommand } from "./btw.ts";
 import { applyGlobalModel, applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
@@ -81,7 +81,8 @@ delete process.env.BRAVE_SEARCH_API_KEY;
 const HELP = `bedrock — agents that stand on verified ground
 
 Usage:
-  bedrock                                  Mission Control (TUI): type a goal, watch it get verified
+  bedrock                                  Mission Control (TUI): enter a goal
+  bedrock "describe a task"                start working in the current folder, even without project checks
   bedrock run --goal "..." [--gate "cmd"]  autonomous mission (TUI on a terminal, prose/JSONL otherwise)
   bedrock quick [prompt...]                plain agent loop, no gate (chat TUI on a terminal)
   bedrock scout                            print the scout report for this repo
@@ -101,7 +102,8 @@ Usage:
   bedrock --version | --help
 
 Options:
-  --goal <text>        the mission goal (run)
+  --goal <text>        the mission goal (with or without run)
+  --strict-gate        require verification even when the project has no checks
   --gate <cmd>         a gate command; repeatable, always included, never weakened
   --model <ref>        global model for all roles (provider/model); --role targets a single role
   --skill <name>       activate an installed skill (run or quick; repeat up to three)
@@ -130,7 +132,7 @@ Options:
   --[no-]red-team      adversarial L4 review of passing candidates (default from config)
   --kernel             give workers a persistent Python kernel
   --no-tui             plain output even on a terminal
-  --json               JSONL event stream (implies --no-tui)
+  --json               JSONL event stream. Exit zero only for a verified pass (implies --no-tui)
   --yes                approve the compiled gate without asking
 
 In Mission Control, type /cheering-goal <goal> for a mission with advisor updates.
@@ -156,6 +158,7 @@ function parseCli(): Cli {
 		allowNegative: true,
 		options: {
 			goal: { type: "string" },
+			"strict-gate": { type: "boolean" },
 			gate: { type: "string", multiple: true },
 			model: { type: "string" },
 			skill: { type: "string", multiple: true },
@@ -192,6 +195,11 @@ function parseCli(): Cli {
 			version: { type: "boolean", short: "v" },
 		},
 	});
+	// A single quoted phrase is unambiguous. Keep single words reserved for commands so a typo
+	// such as "modles" never silently starts a mission that can write to the current directory.
+	if (positionals.length === 0 && values.goal !== undefined) return { command: "run", positionals, values };
+	if (positionals.length === 1 && /\S\s+\S/.test(positionals[0]) && values.goal === undefined)
+		return { command: "run", positionals, values };
 	return { command: positionals[0] ?? "", positionals: positionals.slice(1), values };
 }
 
@@ -217,26 +225,36 @@ function jsonEmitter(): (event: BedrockEvent) => void {
 
 /** Human-readable stream of mission events, for pipes and logs. */
 function proseEmitter(): (event: BedrockEvent) => void {
+	let streamed = "";
+	let hasChecks = false;
 	return (event) => {
 		switch (event.type) {
 			case "mission_phase":
+				// Empty phases are noise in a pipe. The check count and final result have their own records.
+				if (event.phase === "gate" || event.phase === "done") break;
+				if (!hasChecks && (event.phase === "plan" || event.phase === "verify")) break;
 				process.stdout.write(`\n[${event.phase}]\n`);
 				break;
 			case "gate_compiled":
-				process.stdout.write(`gate: ${event.checks} checks\n`);
+				hasChecks = event.checks > 0;
+				if (hasChecks) process.stdout.write(`gate: ${event.checks} checks\n`);
 				break;
 			case "assistant_delta":
+				streamed = event.append ? streamed + event.text : event.text;
 				process.stdout.write(event.text);
 				break;
 			case "tool_call":
-				if (event.card.status !== "running")
-					process.stdout.write(`\n  ${event.card.status === "ok" ? "✓" : "✗"} ${event.card.label}\n`);
+				// Open tasks print the complete response once on mission_finish.
+				if (!hasChecks && event.card.name === "finish" && event.card.status !== "error") break;
+				if (event.card.status !== "running" || event.card.reason || event.card.name === "bash")
+					process.stdout.write(`\n${plainToolCall(event.card)}\n`);
 				break;
 			case "advisor_note":
 				process.stdout.write(`\n  advisor ${event.note.tag}: ${event.note.text}\n`);
 				break;
 			case "verification":
-				process.stdout.write(`\n${describeResult(event.result)}\n`);
+				if (event.result.visible.length || event.result.holdout.length)
+					process.stdout.write(`\n${describeResult(event.result)}\n`);
 				break;
 			case "budget_decision":
 				process.stdout.write(`\nbudget: ${event.decision.action} (${event.decision.reason})\n`);
@@ -244,9 +262,18 @@ function proseEmitter(): (event: BedrockEvent) => void {
 			case "notice":
 				process.stdout.write(`\n${event.level === "info" ? "" : `${event.level}: `}${event.text}\n`);
 				break;
-			case "mission_finish":
-				process.stdout.write(`\n== ${event.finalState.toUpperCase()} ==\n${event.proof.summary}\n`);
+			case "mission_finish": {
+				const proof = event.proof;
+				const lines = [`== ${resultLabel(proof)} ==`];
+				if (proof.review) {
+					if (proof.review.summary.trim() !== streamed.trim()) lines.push(proof.review.summary);
+					lines.push(...reviewDetails(proof.review), proof.summary);
+					for (const item of proof.unverified) lines.push(`Unverified: ${item}`);
+					for (const risk of proof.risks) lines.push(`Risk: ${risk}`);
+				} else lines.push(proof.summary);
+				process.stdout.write(`\n${lines.join("\n")}\n`);
 				break;
+			}
 		}
 	};
 }
@@ -454,7 +481,10 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 		else if (event.type === "mission_phase") transcript.push(`[${event.phase}]`);
 		else if (event.type === "budget_decision")
 			transcript.push(`budget: ${event.decision.action} (${event.decision.reason})`);
-		else if (event.type === "mission_finish") transcript.push(`== ${event.finalState.toUpperCase()} ==`);
+		else if (event.type === "mission_finish") {
+			transcript.push(`== ${resultLabel(event.proof)} ==`);
+			if (event.proof.review) transcript.push(event.proof.review.summary);
+		}
 		if (transcript.length > 80) transcript.splice(0, transcript.length - 80);
 	};
 	const saveMissionSession = (status: GlobalSessionStatus, turns: number, costUsd: number) => {
@@ -503,6 +533,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 		try {
 			const outcome = await runMission({
 				cheeringGoal: hooks.cheeringGoal,
+				strictGate: cli.values["strict-gate"] === true,
 				extensions: await loadExtensions(list(cli.values.extension) ?? [], workspace),
 				delivery: cli.values["auto-merge"]
 					? "auto-merge"
@@ -579,7 +610,7 @@ async function missionMode(
 				controller,
 				workerGuidance: skillContext(list(cli.values.skill) ?? [], undefined, workspace),
 				approveGate: async (gate) => {
-					if (config.permissions === "yolo" || cli.values.yes || !isInteractive())
+					if (!gate.checks.length || config.permissions === "yolo" || cli.values.yes || !isInteractive())
 						return { ...gate, approved: true, approvedBy: "policy" };
 					process.stdout.write(
 						`\nGate: ${gate.rationale}\n${gate.checks.map((check) => `- ${check.name}: ${check.command}`).join("\n")}\n`,
@@ -594,10 +625,12 @@ async function missionMode(
 			});
 			if (cli.values.json)
 				process.stdout.write(
-					`${JSON.stringify({ type: "result", finalState: result.finalState, cost: result.proof.cost, proof: result.proofPath })}\n`,
+					`${JSON.stringify({ type: "result", finalState: result.finalState, review: result.proof.review, cost: result.proof.cost, proof: result.proofPath })}\n`,
 				);
 			else if (result.proofPath) process.stdout.write(`proof: ${result.proofPath}\n`);
-			return controller.cancelled ? 130 : result.finalState === "passed" ? 0 : 1;
+			if (controller.cancelled) return 130;
+			// Prose reports whether we returned the requested work. JSON callers depend on verified exit codes.
+			return result.finalState === "passed" || (result.proof.review && !cli.values.json) ? 0 : 1;
 		} catch (error) {
 			if (controller.cancelled) return 130;
 			process.stderr.write(`bedrock: ${(error as Error).message}\n`);
@@ -672,6 +705,10 @@ async function missionMode(
 			if (sessions.command(command, args)) return true;
 			return missionCommand(app, command, args, {
 				workspace,
+				strictGate: Boolean(
+					cli.values["strict-gate"] || cli.values.commit || cli.values.pr || cli.values["auto-merge"],
+				),
+				checks: list(cli.values.gate),
 				proof: lastProof,
 				start: (text, cheering) => void start(text, cheering),
 			});
@@ -745,8 +782,8 @@ async function missionMode(
 			});
 			lastProof = result.proofPath ? relative(workspace, result.proofPath) : undefined;
 			app.setCost(result.proof.cost.usd);
-			exitCode = result.finalState === "passed" ? 0 : 1;
-			if (lastProof) app.note(`/proof · ${lastProof}`);
+			exitCode = result.finalState === "passed" || result.proof.review ? 0 : 1;
+			if (lastProof && !result.proof.review) app.note(`/proof · ${lastProof}`);
 		} catch (error) {
 			app.setBusy(false, `error: ${(error as Error).message}`);
 			app.note(`mission failed to run: ${(error as Error).message}`);
@@ -917,6 +954,10 @@ async function quickMode(
 				sessions.command(command, args) ||
 				missionCommand(app, command, args, {
 					workspace,
+					strictGate: Boolean(
+						cli.values["strict-gate"] || cli.values.commit || cli.values.pr || cli.values["auto-merge"],
+					),
+					checks: list(cli.values.gate),
 					start:
 						command === "cheering-goal"
 							? (goal) => {

@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
 | `virtual-terminal.ts` | an in-memory `Terminal` that replays pi-tui output into a screen buffer, for tests |
 
 ## First session
@@ -34,29 +35,57 @@ Use `/proof` to review the notes. This scripted example shows a working fix with
 
 ![A mission after one verified fix and a Portuguese advisor note](assets/cheering-goal.png)
 
+## Starting with just a prompt
+
+In Mission Control, paste a task and press Enter. From the shell, use a quoted phrase or `--goal`.
+A single word on its own is reserved for commands, so a typo cannot start work.
+
+```sh
+bedrock "Compare the two approaches and write a brief in PROGRESS.md"
+bedrock --goal "Explain"
+bedrock run --goal "Check the Lean proof" --gate "lake build"
+```
+
+Use `/plan <task>` to preview the local checks and workflow without calling a model.
+If there are no project checks, Bedrock starts work and returns an **ANSWER** or **FOR REVIEW**
+with the changed paths. In a folder without Git, edits happen directly in the folder.
+Open `/proof` to read the full response, any recorded check commands and exit codes, and known
+limitations. A command the worker ran is an observation. Only independent verification can
+produce a **PASSED** verdict.
+
+Detected project checks and every explicit `--gate` still apply. To require independent checks
+even when none are detected, pass `--strict-gate`. Publishing with `--commit`, `--pr` or
+`--auto-merge` also requires verification.
+
+An answer returned for review has exit code 0 in Mission Control and plain text mode. Its saved
+`finalState` remains `unverified`. For automation, `--json` includes the `review` object in
+the result and exits with code 1 for these responses. Only a verified pass returns 0 in JSON mode.
+
 ## Layout
 
-Mission Control keeps one unified full-width layout from the welcome screen through active execution and
-proof of work (never jumping to a cramped split sidebar):
+Mission Control keeps the main transcript at full width. The activity row stays directly below the
+header while the mission runs. Side Chat opens a second pane on demand.
 
 ```
-⠴ Bedrock · execute · <goal>                                        $0.42 / $20.00 · 1m12s
-status line (live activity, milestone bar, round, workers, turn, pending question)
+◆ Bedrock · execute · <goal>                                    ◆ auto · ▰▱▱▱▱▱ $0.42/$20.00
+◑ Running bash · 1m12s  ▰▰▱▱▱ M 1/2 · round 2 · 1 worker · turn 4
 MILESTONES ▰▰▱▱▱ 1/2  ✓ M1 lexer  ○ M2 parser
 APPROACHES (2)  ✗ 1.1 direct fix  ◐ 2.1 reproduce first
 GATE 3/4  ✓ build 0.1s  ✗ test_unicode  ✓ holdout 🔒
 ──────────────────────────────────────────────────────────────────────────────────────────
   ▌ <your prompt>
   Reading the lexer first…
-  ● $ npm test +0 -0
-  ✔ verification · PASSED (3/3 visible, 1 holdout)
+  ✓ code  edit src/lexer.ts · 1 change                                          +1 -1 · 8ms
+    │ -  return text.length
+    │ +  return Array.from(text).length
+  ◌ bash  $ npm test                                                                  2.3s
 LEDGER  facts 4 · hyp 1 open · evidence 9 · risks 0 · next: widen
 ┌ editor ─────────────────────────────────────────────────────────────────────────────────┐
 ```
 
-After a mission finishes, the proof of work card renders inline at the bottom of the transcript and stays
-in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` agents, `Ctrl+L` ledger,
-`Ctrl+B` strategy/gate sidebar).
+When the mission finishes, a result card appears below the transcript. Small terminals prioritize
+the last lines of the response. Use `/proof` for the complete result. Press Ctrl+K for agents, Ctrl+L
+for the ledger or Ctrl+B for strategy and gate details.
 
 ## Keys
 
@@ -72,8 +101,9 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | Tab | complete a slash command |
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
+| `/tools [filter]` | inspect tool calls, live output, timing and edit previews, newest first |
 | `/checks` | inspect status and duration of recorded verification checks |
-| `/goal <task>` | start a verified mission; not available in quick mode |
+| `/goal <task>` | start a mission in Mission Control |
 | `/plan [task]` | without an argument, inspect the latest recorded strategy; with a task, preview the local workflow without running a model or editing files |
 | `/login [provider] [oauth\|api-key]` | open the provider/method pickers or connect directly; secrets are entered without echo |
 | `/logout [provider]` | pick or name a saved credential to remove |
@@ -90,7 +120,7 @@ in scrollback. Detail drawers open cleanly below the HUD on demand (`Ctrl+K` age
 | `/sandbox [on\|off\|status]` | enable protection, save local access or report the active policy. No argument enables protection |
 | `/network [on\|off]` | show or change shell network access when OS isolation is active |
 | `/status` `/cost` `/tasks` | session information, estimated model spend, and live `todo` checklist panel |
-| `/proof` | open the latest proof, its relative path and any advisor notes |
+| `/proof` | read the latest answer, changes, checks, saved proof path and any advisor notes |
 | `/gate` `/agents` `/ledger` `/clear` `/quit` | inspect the mission, clear the transcript or leave |
 
 Editor history, paste handling and line editing come from pi-tui's `Editor`. Prompts persist across sessions in
@@ -98,15 +128,30 @@ Editor history, paste handling and line editing come from pi-tui's `Editor`. Pro
 questions and secrets are never recorded.
 
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
-In the transcript, your prompts and steering appear as highlighted `▌` blocks; tool calls are compact cards
-(`●` status, a glyph per tool type, red exit codes, the first output line); with several workers each line
-carries a colored `w1`/`w2` badge. Verification results stand out in green or red, and the proof of work is
-a framed card.
+Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
+status, time, exit code when available and a short explanation when the model provides one.
+Running commands show up to four recent lines. A completed shell call shows the end of its
+recorded output. Edits highlight added and removed lines. A `preview` label marks a dry run.
+For multiple workers, a colored `w1` or `w2` badge identifies each call.
 
-The header shows phase, goal, worker model, a spend bar and elapsed time. The line below shows live activity:
-milestone progress, round, running workers and turn, and the tool running right now with its duration. The
-left pane lists milestones with a progress bar and the approaches tried; the footer shows ledger counts, the
-access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and context-sensitive key hints.
+With `--no-tui`, logs show the purpose of a command when provided, its exit status and a short
+preview of the output or changed lines.
+
+Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
+`/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the
+panel. Esc returns to the transcript. Each result contains at most 80 preview lines. The panel
+uses public labels and output previews and never expands raw argument objects.
+
+The header shows phase, goal, worker model and spend. The line below reserves space for a rotating
+indicator and total elapsed time, even during a long pause before the first token. **Thinking** means
+Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
+the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new
+attempt. Private reasoning stays out of the indicator.
+Set `BEDROCK_NO_ANIMATION=1` to keep a static dot and an updating clock. This is automatic for
+`TERM=dumb`.
+
+For missions with checks, the area above the transcript lists milestones and the approaches tried.
+The footer shows ledger counts, the access mode (`LOCAL`, `SANDBOX`, or `POLICY ONLY`) and key hints.
 Command panels scroll with arrows or Page Up/Down and close with Esc. Menus do not require a search
 query: arrows and Enter suffice. A Quick chat starts a fresh model conversation when its selected
 model changes. Changes to skills or sandbox policy keep the same conversation.
@@ -120,8 +165,8 @@ SIGINT cancels a non-interactive command.
 
 - Every line is clipped with pi-tui's ANSI-aware `truncateToWidth`; tests assert no line exceeds the width.
 - The transcript renders from the end until the pane is full, so long missions stay cheap.
-- Tool cards are updated in place by `toolCallId` (running → done), never duplicated.
-- The spinner ticks every 250 ms only while busy; differential rendering rewrites only changed lines.
+- Tool cards update in place using the pair of `workerId` and `toolCallId`. Late progress after completion is ignored.
+- The spinner ticks every 125 ms while busy. Timers stop on interruption, completion or exit.
 
 ## Testing
 

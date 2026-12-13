@@ -191,7 +191,11 @@ its holdout. Execution requires the task's Docker image. The runner refuses to r
 
 `evolve.ts` runs proposer rounds over harness variants (config plus an opaque patch), keeps a Pareto archive
 on success versus cost, and promotes a variant only when it meets the threshold on held-out tasks. The
-proposer can be a person, a script or a model.
+proposer can be a person, a script or a model. The archive records the proposed
+variant ID even when the runner labels all trials `default`. The evaluator gets a
+copy of each variant. The proposer gets a snapshot of the archive. Return new
+variants with distinct IDs and structured-cloneable patches. Editing a snapshot
+cannot revise an earlier score or policy. Each entry keeps its original run ID.
 
 ## Status
 

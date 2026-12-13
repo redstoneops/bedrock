@@ -182,6 +182,22 @@ It exercises incremental parsing, a release CLI and an asynchronous queue. Each 
 a broken baseline, a narrow fix and a general control. Use `--tags search` during
 development. Check the controls offline with `npm test -- packages/lab/test/swe.test.ts`.
 
+## Stateful services
+
+[Bedrock Stateful v1](../evals/bedrock-stateful-v1/README.md) adds six short
+tasks across async APIs, SQLite and file persistence. Three tasks are for
+search. Three are reserved for a frozen comparison. Each ships with a public
+contract, a broken implementation and a separate evaluator. The suite pins
+the inputs and tests 64 targeted mutations against the graders offline.
+
+```sh
+node --conditions=bedrock-source packages/lab/test/stateful.ts
+```
+
+Use `--tags search` to try an agent on development cases. Keep the reserved
+outcomes out of the proposal process. The [replay plan](#offline-research-replay)
+links a baseline and one finalist to their matched runs.
+
 ## Terminal-Bench
 
 `terminal-bench.ts` maps a task directory (`task.yaml`, `run-tests.sh`) to a task judged entirely by

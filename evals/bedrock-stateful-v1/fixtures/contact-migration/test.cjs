@@ -1,0 +1,10 @@
+const assert = require("node:assert/strict");
+const { DatabaseSync } = require("node:sqlite");
+const migrate = require("./migrate.cjs");
+const db = new DatabaseSync(":memory:");
+db.exec(require("node:fs").readFileSync("schema.sql", "utf8"));
+db.exec("INSERT INTO imports VALUES (1,'red',' Customer@Mail.Test ',10,1)");
+migrate(db);
+assert.equal(db.prepare("SELECT email FROM contacts").get().email, "customer@mail.test");
+assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+db.close();

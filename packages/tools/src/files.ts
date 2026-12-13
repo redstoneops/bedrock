@@ -67,7 +67,7 @@ const WRITE_DESCRIPTION = `Write a file. For a new file use the header ¶path (n
 ¶src/new.ts
 export const x = 1;
 
-To replace an existing file you must first read it and keep its tag in the header; a mismatch is rejected. Prefer edit for changes to existing files.`;
+For an existing file, use the header from read or your latest successful edit or write. A mismatch is rejected. Returns the saved header. Prefer edit for changes to existing files.`;
 
 const writeParameters = obj({
 	path: str({ description: "Path relative to the workspace." }),
@@ -120,19 +120,24 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 			const next = body.endsWith("\n") ? body : `${body}\n`;
 			mkdirSync(dirname(resolved.absolute), { recursive: true });
 			writeFileSync(resolved.absolute, next, "utf8");
+			// Reusable post-write headers follow the idea in oh-my-pi tools/write.ts (MIT).
+			const savedTag = contentTag(next);
 			const stat = diffStat(oldText, next);
 			const diff = unifiedDiff(oldText, next, resolved.relative, resolved.relative);
 			return {
 				content: [
-					{ type: "text", text: `wrote ${resolved.relative} (+${stat.additions} -${stat.deletions})\n${diff}` },
+					{
+						type: "text",
+						text: `${sectionHeader(resolved.relative, savedTag)}\nwrote ${resolved.relative} (+${stat.additions} -${stat.deletions})\n${diff}`,
+					},
 				],
-				details: toDetails({ path: resolved.relative, ...stat, created: oldText.length === 0 }),
+				details: toDetails({ path: resolved.relative, tag: savedTag, ...stat, created: oldText.length === 0 }),
 			};
 		},
 	};
 }
 
-const EDIT_DESCRIPTION = `Edit files with hashline operations. Start with a section header carrying the tag from read, then operations against the original line numbers:
+const EDIT_DESCRIPTION = `Edit files with hashline operations. Start with a section header carrying the tag from read or your latest saved change, then operations against the original line numbers:
 
 ¶src/app.ts#A3F1
 PUT 12
@@ -206,7 +211,10 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 				});
 			}
 
-			let report = "";
+			// Keep all headers above the diffs so a long first patch cannot hide another saved tag.
+			const tags = Object.fromEntries(planned.map((plan) => [plan.relative, contentTag(plan.after)]));
+			const headers = Object.entries(tags).map(([path, tag]) => sectionHeader(path, tag));
+			let report = `${headers.join("\n")}\n`;
 			for (const plan of planned) {
 				writeFileSync(plan.absolute, plan.after, "utf8");
 				const diff = unifiedDiff(plan.before, plan.after, plan.relative, plan.relative);
@@ -218,7 +226,12 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			);
 			return {
 				content: [{ type: "text", text: report.trimEnd() }],
-				details: toDetails({ files: planned.map((plan) => plan.relative), ...totals }),
+				details: toDetails({
+					files: planned.map((plan) => plan.relative),
+					tags,
+					...(planned.length === 1 ? { tag: tags[planned[0].relative] } : {}),
+					...totals,
+				}),
 			};
 		},
 	};

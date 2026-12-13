@@ -14,7 +14,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `compute` | `compute.ts` | sandboxed Python (`math`, `fractions`, `decimal`, `itertools`, `statistics`, `heapq`, `bisect`, `re`) or Node `BigInt` evaluator |
 | `save_skill` | `skill-tool.ts` | writes validated kebab-case `SKILL.md` into `<workspace>/.agents/skills/<name>/SKILL.md` and preserves existing [skills](skills.md) unless `overwrite: true` |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
-| `grep` / `find` / `ls` | `search.ts` | ripgrep when installed, built-in walker otherwise; skip build dirs |
+| `grep` / `find` / `ls` | `grep.ts`, `search.ts` | grep streams ripgrep JSON with a built-in fallback. File discovery uses a directory walker |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, surfaces key compiler/test errors above truncated output with artifact handle |
 | `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
@@ -23,6 +23,28 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true`, `--kernel`, or auto in `--hours`/`--relentless` when `python3` exists) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
+
+## Searching a project
+
+A new run creates a local ledger. The root `ls` omits `.bedrock/` when it contains only
+generated state. Project settings, skills and other custom files keep the directory visible.
+Broad searches skip `.bedrock`, Git internals, dependencies and common build directories,
+even with `glob: "**/*"`. Set `path` to a specific directory to inspect it directly.
+
+For `find`, a filename pattern such as `*.ts` searches every directory. Use `./*.ts` to
+restrict the search to one level or `src/**/*.ts` for a path pattern. Set `hidden: true` to
+include project dotfiles. A page ends at `maxResults` (500 by default) or about 40 KB. Keep
+the filters and pass the suggested `offset` to continue. An invalid search root returns an
+error. An incomplete scan reports skipped directories.
+
+For `grep`, `maxResults` counts matching lines or distinct files in `filesOnly` mode.
+Matches use `path:line:text`. Context uses `path-line-text`. A long line shows an
+800-character window around its first match. Narrow the path or pattern when the
+response reaches its 40 KB or 400 line limit. Bedrock reads [ripgrep JSON
+events](https://docs.rs/grep-printer/latest/grep_printer/struct.JSON.html) until the
+result budget is full. The built-in fallback uses JavaScript regular expressions,
+skips hidden paths when walking directories and reports skipped files over 10 MiB.
+It does not implement Git ignore rules or all ripgrep patterns.
 
 ## Reading command results
 
@@ -34,6 +56,12 @@ A command cancelled before launch returns 130 and the audit records it as unexec
 A process terminated by a signal reports the signal and a nonzero result.
 
 ## Editing with `code`
+
+A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.
+Use that header for your next change to the same file. Each single-file result carries
+`details.tag`. For a batch, `edit` includes a `details.tags` map keyed by workspace path.
+A preview leaves the previous tag in effect. If another tool changes the file, read it
+again before applying another edit.
 
 The default registry exposes `code`. Each call names one file and explains the intended change
 in `reason`. For a new file, supply its exact contents, including the final newline if needed.

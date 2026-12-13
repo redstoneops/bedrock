@@ -61,10 +61,12 @@ export function describeToolCall(name: string, args: unknown): string {
 			return clip(`web fetch ${str(record.url) ?? "?"}`);
 		case "grep":
 			return clip(`grep ${str(record.pattern) ?? "?"}${str(record.path) ? ` in ${record.path}` : ""}`);
-		case "find":
+		case "find": {
+			const offset = typeof record.offset === "number" ? ` @${record.offset}` : "";
 			return clip(
-				`find ${str(record.pattern) ?? str(record.contains) ?? "*"}${str(record.path) ? ` in ${record.path}` : ""}`,
+				`find ${str(record.pattern) ?? str(record.contains) ?? "*"}${str(record.path) ? ` in ${record.path}` : ""}${offset}`,
 			);
+		}
 		case "ls":
 			return clip(`ls ${str(record.path) ?? "."}`);
 		case "todo":

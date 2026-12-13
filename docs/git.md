@@ -2,8 +2,10 @@
 
 In a Git worktree mission, Bedrock verifies a worker commit before it applies the patch.
 It checks the primary checkout against the original snapshot, including non-ignored untracked
-files. If that checkout changed during the mission, Bedrock leaves it alone and reports the
-candidate branch for inspection.
+files. A snapshot keeps versioned `.bedrock/CONTEXT.md` and `.bedrock/skills/` files, including
+local edits to tracked files. New files under `.bedrock/` stay out of snapshots and candidate
+commits so runtime state stays local. If the checkout changed during the mission, Bedrock leaves
+it alone and reports the candidate branch for inspection.
 
 For a nonempty patch on `main`, `master`, the locally known default branch
 (`origin/HEAD`) or a detached HEAD, Bedrock creates and switches to `bedrock/<mission-id>`.

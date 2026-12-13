@@ -114,6 +114,47 @@ describe("snapshots and candidates", () => {
 		expect(execFileSync("git", ["show", `${snap}:a.txt`], { cwd: dir, encoding: "utf8" })).toBe("dirty\n");
 	});
 
+	it("keeps versioned .bedrock guidance on clean and dirty branches without capturing runtime state", () => {
+		const dir = repo();
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+		const context = join(dir, ".bedrock", "CONTEXT.md");
+		const skill = join(dir, ".bedrock", "skills", "test");
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(context, "shared");
+		writeFileSync(join(skill, "SKILL.md"), "guide");
+		git("add", ".bedrock");
+		git("commit", "-qm", "project guidance");
+		const clean = snapshotCommit(dir);
+		expect(workspaceMatchesCommit(dir, clean)).toBe(true);
+		writeFileSync(context, "staged");
+		git("add", ".bedrock/CONTEXT.md");
+		writeFileSync(context, "working");
+		writeFileSync(join(dir, ".bedrock", "state.json"), "{}");
+		writeFileSync(join(dir, ".git", "info", "exclude"), "/.bedrock/\n");
+		const dirty = snapshotCommit(dir);
+		expect(git("show", `${dirty}:.bedrock/CONTEXT.md`)).toBe("working");
+		expect(git("show", `${dirty}:.bedrock/skills/test/SKILL.md`)).toBe("guide");
+		expect(git("show", ":.bedrock/CONTEXT.md")).toBe("staged");
+		expect(git("ls-tree", "-r", "--name-only", dirty)).not.toContain("state.json");
+		expect(workspaceMatchesCommit(dir, dirty)).toBe(true);
+		expect(workspaceMatchesCommit(dir, clean)).toBe(false);
+		rmSync(context);
+		expect(workspaceMatchesCommit(dir, dirty)).toBe(false);
+	});
+
+	it("omits new runtime state from candidate commits", () => {
+		const dir = repo();
+		mkdirSync(join(dir, ".bedrock"));
+		writeFileSync(join(dir, ".bedrock", "state.json"), "{}");
+		execFileSync("git", ["add", ".bedrock/state.json"], { cwd: dir });
+		writeFileSync(join(dir, ".bedrock", "progress.log"), "running");
+		writeFileSync(join(dir, "a.txt"), "fixed");
+		const commit = commitAll(dir, "candidate");
+		const files = execFileSync("git", ["ls-tree", "-r", "--name-only", commit], { cwd: dir, encoding: "utf8" });
+		expect(files).not.toContain(".bedrock");
+		expect(workspaceMatchesCommit(dir, commit)).toBe(true);
+	});
+
 	it("links dependency dirs, commits a candidate without them, and applies it back", () => {
 		const dir = repo();
 		mkdirSync(join(dir, "node_modules", "dep"), { recursive: true });

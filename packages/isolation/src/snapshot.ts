@@ -29,6 +29,24 @@ function git(cwd: string, args: string[], env: Record<string, string> = {}, inpu
 	};
 }
 
+/** The CLI writes runtime files alongside versioned context. Only refresh existing .bedrock entries. */
+function stageProject(repo: string, env: Record<string, string> = {}) {
+	const config = ["-c", "core.fileMode=true", "-c", "core.symlinks=true"];
+	const add = git(
+		repo,
+		[...config, "add", "-A", "--", ":/", ":(top,exclude,glob)[.]bedrock", ":(top,exclude,glob)[.]bedrock/**"],
+		env,
+	);
+	if (!add.ok) throw new Error(`add failed in ${repo}: ${add.stderr}`);
+	if (!env.GIT_INDEX_FILE) {
+		// A worker may already have staged a new runtime file. Restore just that directory in its index.
+		const restore = git(repo, ["reset", "-q", "HEAD", "--", ":(top).bedrock"]);
+		if (!restore.ok) throw new Error(`cannot exclude harness state: ${restore.stderr}`);
+	}
+	const tracked = git(repo, [...config, "add", "-u", "--", ":/"], env);
+	if (!tracked.ok) throw new Error(`cannot update tracked files: ${tracked.stderr}`);
+}
+
 /** Rebuild the complete project tree without reading staged content or changing the user's index. */
 function workspaceTree(repo: string, base: string): string {
 	const scratch = mkdtempSync(join(tmpdir(), "bedrock-index-"));
@@ -36,25 +54,7 @@ function workspaceTree(repo: string, base: string): string {
 	try {
 		const read = git(repo, ["read-tree", base], env);
 		if (!read.ok) throw new Error(`read-tree failed: ${read.stderr}`);
-		// A literal .bedrock pathspec makes Git reject the add when the CLI has ignored it locally.
-		const add = git(
-			repo,
-			[
-				"-c",
-				"core.fileMode=true",
-				"-c",
-				"core.symlinks=true",
-				"add",
-				"-A",
-				"--",
-				":/",
-				":(top,exclude,glob)[.]bedrock/**",
-			],
-			env,
-		);
-		if (!add.ok) throw new Error(`add failed: ${add.stderr}`);
-		const remove = git(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ":(top).bedrock"], env);
-		if (!remove.ok) throw new Error(`cannot exclude harness state: ${remove.stderr}`);
+		stageProject(repo, env);
 		const tree = git(repo, ["write-tree"], env);
 		if (!tree.ok) throw new Error(`write-tree failed: ${tree.stderr}`);
 		return tree.stdout;
@@ -128,10 +128,9 @@ export function linkDependencyDirs(primary: string, worktree: string): string[] 
 	return linked;
 }
 
-/** Commits everything in a worktree (including untracked files) and returns the commit. */
+/** Commit the worker project, excluding new harness state and shared dependency links. */
 export function commitAll(worktree: string, message: string): string {
-	const add = git(worktree, ["add", "-A"]);
-	if (!add.ok) throw new Error(`add failed in ${worktree}: ${add.stderr}`);
+	stageProject(worktree);
 	// A directory-only ignore rule does not cover a symlink to a shared dependency directory.
 	const dependencies = DEPENDENCY_DIRS.flatMap((dir) => [`:(top,glob)**/${dir}`, `:(top,glob)**/${dir}/**`]);
 	const reset = git(worktree, ["reset", "-q", "HEAD", "--", ...dependencies]);

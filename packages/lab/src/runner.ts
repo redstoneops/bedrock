@@ -79,6 +79,12 @@ function evaluate(workspace: string, commands: string[], evaluator?: Buffer): bo
 	}
 }
 
+// The project scout emits "npm run test", even when the user writes "npm test".
+function checkKey(command: string): string {
+	const value = command.trim();
+	return /^npm[ \t]+(?:test|tst|t|(?:run|run-script)[ \t]+test)$/.test(value) ? "npm test" : value;
+}
+
 /** A TaskRunner that executes local-fixture tasks as full missions. */
 export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 	return async (task: BenchTask, config: BedrockConfig): Promise<AttemptResult> => {
@@ -137,10 +143,18 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				...options.features,
 				strictGate: true,
 			});
+			const visible = new Set(
+				result.gate.checks
+					.filter((check) => check.visibility === "visible")
+					.map((check) => checkKey(check.command)),
+			);
+			const independent = task.holdout?.some((command) => !visible.has(checkKey(command))) === true;
+			const passed = evaluate(workspace, task.holdout ?? task.gate, independent ? evaluator : undefined);
 			return {
 				taskId: task.id,
 				finalState: result.finalState,
-				holdoutPassed: evaluate(workspace, task.holdout ?? task.gate, evaluator),
+				holdoutPassed: independent && passed,
+				evaluation: { kind: independent ? "holdout" : "visible-replay", passed },
 				costUsd: result.proof.cost.usd,
 				wallClockMs: Date.now() - started,
 				tokens: result.proof.cost.tokens,

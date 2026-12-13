@@ -1340,15 +1340,20 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 					);
 			},
 		}),
-		onAttempt: (attempt) =>
+		onAttempt: (attempt) => {
+			const evaluation = attempt.evaluation;
+			const kind = evaluation?.kind === "visible-replay" ? "visible replay" : "holdout";
+			const verdict = (evaluation?.passed ?? attempt.holdoutPassed) ? "pass" : "FAIL";
+			const result = attempt.error === undefined ? `${kind} ${verdict}` : `runner error: ${attempt.error}`;
 			process.stdout.write(
-				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} holdout ${attempt.holdoutPassed ? "pass" : "FAIL"}  $${attempt.costUsd.toFixed(3)}${attempt.error ? `  error: ${attempt.error}` : ""}\n`,
-			),
+				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} ${result}  $${attempt.costUsd.toFixed(3)}\n`,
+			);
+		},
 	});
 	const dir = saveRun(runsDir, run);
 	process.stdout.write(`\n${reportRun(run)}\nsaved: ${dir}\n`);
 	if (run.attempts.some((result) => result.error !== undefined) || run.observerErrors?.length) return 2;
-	return run.metrics.falseCompletionRate === 0 ? 0 : 1;
+	return run.metrics.solved === run.metrics.tasks && run.metrics.falseCompletionRate === 0 ? 0 : 1;
 }
 
 main()

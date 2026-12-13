@@ -79,8 +79,13 @@ npm test -- packages/lab/test/runner.test.ts
 
 For local fixtures, the runner keeps the root `holdout.js` in memory, outside setup and the initial
 Git snapshot, and restores it exclusively for evaluation after the mission. A conflicting path, an
-empty command list or a blank command fails evaluation. Omitting `holdout` reruns the visible gate
-and adds no independent coverage. The worker and evaluator share a host.
+empty command list or a blank command fails evaluation. Omitting `holdout` or providing
+only repeats of visible commands gives a **visible replay**. Its exit status is
+recorded separately. Such attempts stay in the task denominator and cannot earn a solve.
+The lab compares trimmed commands, including automatically detected checks, and
+recognizes [npm test aliases](https://docs.npmjs.com/cli/v11/commands/npm-test).
+An author still needs to check that distinct
+commands really exercise different behavior. The worker and evaluator share a host.
 See [ADR 0016](adr/0016-isolate-holdout.md).
 
 Setup and evaluator commands run in Bash with [`pipefail`](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html).
@@ -90,7 +95,13 @@ its final exit status still determines the result.
 
 [Suite metrics](../packages/lab/src/bench.ts) include pass@1 and best@k with holdouts, cost per
 solved task, elapsed time, and tokens. The false-completion rate divides false completions by
-attempts reporting `passed`. Inspect the number of passes too. The rate is zero when none pass.
+attempts reporting `passed` with an independent evaluation. A visible replay has no
+independent verdict and is excluded from that fraction. The rate is zero if there were no
+claims to assess.
+
+The CLI exits zero when every selected task has at least one solve and no attempt
+falsely claimed success. It exits 1 for incomplete scores or false completions, and 2
+for runner or reporting errors.
 
 ```sh
 bedrock lab run                                  # evals/bedrock-hard/suite.json

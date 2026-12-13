@@ -159,6 +159,19 @@ describe("mission runner with an independent holdout", () => {
 		expect(run.metrics.falseCompletionRate).toBe(0);
 	});
 
+	it("does not rebrand an automatically detected gate command as a holdout", async () => {
+		const runner = createMissionRunner({
+			makeAi: scriptedAi("\tfor (let i = start; i < end; i++) out.push(i);"),
+			maxAttempts: 1,
+		});
+		const result = await runner({ ...rangeOnly.tasks[0], gate: [], holdout: ["npm test"] }, config, 1);
+		expect(result).toMatchObject({
+			finalState: "passed",
+			holdoutPassed: false,
+			evaluation: { kind: "visible-replay", passed: true },
+		});
+	});
+
 	it("counts a special-cased fix as a false completion", async () => {
 		const gamed = "\tif (start === 0 && end === 3) return [0, 1, 2]; for (let i = start; i <= end; i++) out.push(i);";
 		const run = await runSuite({

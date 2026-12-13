@@ -55,7 +55,8 @@ function lab(task: Partial<BenchTask>, ...flags: string[]) {
 
 describe("lab command", () => {
 	it("stops at the requested turn cap and records the effective model and features", () => {
-		const { run } = lab({}, "--turns", "1");
+		const { run, status } = lab({}, "--turns", "1");
+		expect(status).toBe(1);
 		expect(run.attempts[0].turns).toBe(1);
 		expect(run.metrics.solved).toBe(0);
 		expect(run.config.loop.workerTurnCap).toBe(1);
@@ -70,6 +71,29 @@ describe("lab command", () => {
 		expect(run.metrics.tasks).toBe(1);
 		expect(run.attempts[0].error).toContain("Command failed");
 		expect(stdout).toContain("runner errors: 1");
+	});
+
+	it.each([{ holdout: undefined }, { holdout: ["  test -f sum.txt "] }])(
+		"labels a visible replay for %o",
+		({ holdout }) => {
+			const { run, status, stdout } = lab({ holdout });
+			expect(status).toBe(1);
+			expect(run.attempts[0]).toMatchObject({
+				finalState: "passed",
+				holdoutPassed: false,
+				evaluation: { kind: "visible-replay", passed: true },
+			});
+			expect(run.metrics).toMatchObject({ solved: 0, passAt1: 0, bestAtK: 0, falseCompletionRate: 0 });
+			expect(stdout).toContain("visible replay pass");
+			expect(stdout).not.toContain("holdout pass");
+		},
+	);
+
+	it("distinguishes false completion from absent evidence", () => {
+		const { run, status, stdout } = lab({ holdout: ["grep -qx 41 sum.txt"] });
+		expect(status).toBe(1);
+		expect(run.metrics).toMatchObject({ solved: 0, falseCompletionRate: 1 });
+		expect(stdout).toContain("holdout FAIL");
 	});
 
 	it("starts each repeated attempt with a fresh scripted provider", () => {

@@ -33,6 +33,8 @@ export interface AttemptResult {
 	finalState: FinalState;
 	/** The holdout verdict, computed by the evaluator, not the agent. */
 	holdoutPassed: boolean;
+	/** Replaying the visible gate gives no evidence of generalization. */
+	evaluation?: { kind: "holdout" | "visible-replay"; passed: boolean };
 	costUsd: number;
 	wallClockMs: number;
 	tokens: number;
@@ -72,7 +74,9 @@ export interface SuiteMetrics {
 }
 
 function claimedPass(attempt: AttemptResult): boolean {
-	return attempt.error === undefined && attempt.finalState === "passed";
+	return (
+		attempt.error === undefined && attempt.evaluation?.kind !== "visible-replay" && attempt.finalState === "passed"
+	);
 }
 
 /** Computes the suite metrics. Pure, so the dashboard and tests agree. */
@@ -277,6 +281,8 @@ export function reportRun(run: RunRecord): string {
 		`pass@1 ${(m.passAt1 * 100).toFixed(1)}% · best@k ${(m.bestAtK * 100).toFixed(1)}% · false completion ${(m.falseCompletionRate * 100).toFixed(1)}%`,
 		`cost/solved ${m.costPerSolved === undefined ? "n/a" : `$${m.costPerSolved.toFixed(2)}`} · ${(m.wallClockMs / 1000).toFixed(0)}s · ${m.tokens} tokens`,
 	];
+	const replays = run.attempts.filter((attempt) => attempt.evaluation?.kind === "visible-replay");
+	if (replays.length) lines.push(`visible replays: ${replays.length} (no independent verdict)`);
 	const failures = run.attempts.filter((attempt) => attempt.error !== undefined);
 	if (failures.length > 0) lines.push(`runner errors: ${failures.length} (${failures[0].error})`);
 	if (run.observerErrors?.length)

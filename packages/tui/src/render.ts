@@ -6,6 +6,7 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { activityLabel } from "./activity.ts";
 import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
@@ -76,27 +77,6 @@ function spinner(view: MissionView, now: number): string {
 	return paint(view.animate ? SPINNER[frame] : "●", CYAN);
 }
 
-const MODEL_LABEL = {
-	coding: "Composing code",
-	waiting: "Thinking",
-	thinking: "Thinking",
-	responding: "Responding",
-	retrying: "Retrying",
-};
-
-const PHASE_LABEL: Record<MissionView["phase"], string> = {
-	bootstrap: "Thinking",
-	scout: "Inspecting project",
-	gate: "Preparing checks",
-	plan: "Planning",
-	execute: "Thinking",
-	verify: "Checking",
-	select: "Comparing results",
-	refine: "Refining",
-	reflect: "Reviewing",
-	done: "Finishing",
-};
-
 /** A compact progress bar: `▰▰▰▱▱`. */
 export function bar(fraction: number, cells = 8, color = CYAN): string {
 	const filled = Math.max(0, Math.min(cells, Math.round(fraction * cells)));
@@ -155,11 +135,7 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 	if (!view.busy || view.accountPending) return fit(paint(view.status, DIM), width);
 	if (view.interrupted) return fit(paint("Stopping…", YELLOW), width);
 	const tool = toolText(view.activity()?.name ?? "");
-	const phase = tool
-		? `Running ${tool}`
-		: view.modelActivity
-			? MODEL_LABEL[view.modelActivity]
-			: PHASE_LABEL[view.phase];
+	const phase = activityLabel(view, tool);
 	const elapsed = duration(view.elapsedMs(now));
 	const room = Math.max(1, width - visibleWidth(elapsed) - 5);
 	const label = tool && room < visibleWidth(phase) ? tool : phase;

@@ -8,6 +8,7 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
+| `activity.ts` | Public model, tool and phase labels for the status row and Quick session panel |
 | `live-panel.ts` | Current status, task, cost and verification details |
 | `progress.ts` | current action, check feedback and the live `/progress` panel |
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
@@ -170,6 +171,9 @@ After `/clear`, new text appears without restoring the cleared transcript.
 
 With `--no-tui`, logs show the purpose of a command when provided, its exit status and a short
 preview of the output or changed lines.
+
+In Quick, `/status` shows the active model, access, session and current activity.
+The latest input appears only when a user message is present in the transcript.
 
 Use `/tools` for expanded output in Quick or Mission Control. Try `/tools code`, `/tools calc.js` or
 `/tools error` to filter by tool, target, purpose or status. Arrow keys and PgUp/PgDn scroll the

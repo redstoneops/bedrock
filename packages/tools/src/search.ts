@@ -11,6 +11,7 @@ import { failure, resolveInside, type ToolContext, toDetails } from "./types.ts"
 
 /** Directory names never worth walking. */
 const SKIP_DIRS = new Set([
+	".bedrock",
 	".git",
 	"node_modules",
 	"dist",
@@ -117,6 +118,12 @@ export function createGrepTool(ctx: ToolContext): AgentTool<typeof grepParameter
 				const args = ["--line-number", "--no-heading", "--color", "never", "--max-count", "5000"];
 				if (params.ignoreCase) args.push("--ignore-case");
 				if (params.glob) args.push("--glob", params.glob);
+				// A positive rg glob can include hidden or ignored files. Keep generated trees
+				// out of broad searches, but honor an explicit search rooted inside one.
+				const scope = new Set(root.relative.split("/"));
+				for (const dir of SKIP_DIRS) {
+					if (!scope.has(dir)) args.push("--glob", `!**/${dir}/**`);
+				}
 				if (params.filesOnly) args.push("--files-with-matches");
 				if (params.context) args.push("--context", String(params.context));
 				args.push("--", params.pattern, root.absolute);
@@ -218,6 +225,32 @@ export function createFindTool(ctx: ToolContext): AgentTool<typeof findParameter
 	};
 }
 
+// A first run creates a ledger even in an empty folder. Keep project-owned
+// context and skills discoverable when they share that directory.
+const generatedState = new Set([
+	"artifacts",
+	"audit.jsonl",
+	"chest",
+	"kernel",
+	"lab",
+	"ledger.sqlite",
+	"ledger.sqlite-shm",
+	"ledger.sqlite-wal",
+	"missions",
+	"playbook",
+	"sessions",
+	"worktrees",
+]);
+
+function onlyRuntimeState(root: string): boolean {
+	try {
+		const names = readdirSync(join(root, ".bedrock"));
+		return names.includes("ledger.sqlite") && names.every((name) => generatedState.has(name));
+	} catch {
+		return false;
+	}
+}
+
 /** Directory listing with sizes, for orientation. */
 const listParameters = obj({
 	path: opt(str({ description: "Directory relative to the workspace (default: workspace root)." })),
@@ -227,7 +260,8 @@ export function createListTool(ctx: ToolContext): AgentTool<typeof listParameter
 	return {
 		name: "ls",
 		label: "List",
-		description: "List a directory: names, types and sizes, one per line. Hidden files are included.",
+		description:
+			"List a directory: names, types and sizes, one per line. Includes hidden files except a runtime-only state directory.",
 		parameters: listParameters,
 		execute: async (
 			_toolCallId,
@@ -238,6 +272,11 @@ export function createListTool(ctx: ToolContext): AgentTool<typeof listParameter
 			let entries: Dirent[];
 			try {
 				entries = readdirSync(dir.absolute, { withFileTypes: true });
+				if (!dir.relative) {
+					entries = entries.filter(
+						(entry) => entry.name !== ".bedrock" || !entry.isDirectory() || !onlyRuntimeState(dir.absolute),
+					);
+				}
 			} catch {
 				return failure(`cannot list ${dir.relative}`);
 			}

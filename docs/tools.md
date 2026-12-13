@@ -24,6 +24,13 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
 
+## Searching a project
+
+A new run creates a local ledger. The root `ls` omits `.bedrock/` when it contains only
+generated state. Project settings, skills and other custom files keep the directory visible.
+Broad searches skip `.bedrock`, Git internals, dependencies and common build directories,
+even with `glob: "**/*"`. Set `path` to a specific directory to inspect it directly.
+
 ## Editing with `code`
 
 The default registry exposes `code`. Each call names one file and explains the intended change

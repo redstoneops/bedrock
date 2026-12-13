@@ -11,6 +11,12 @@ It can also read project files directly. Every `--gate` command becomes an accep
 `gate.userSupplied`. Constraints become rubric criteria for a configured reviewer. If Bedrock cannot
 find a command, the empty gate yields no proof.
 
+In a normal mission this starts an [open task](adr/0021-open-tasks.md). A setup-only
+install command cannot verify a deliverable. The worker can return a response for review
+without a JSON planning call. Use `--strict-gate` to require verification in such folders.
+With model planning enabled, strict mode can draft checks and discard those that already
+pass before work starts. If drafting fails, the user can provide `--gate` explicitly.
+
 ## What a check proves
 
 Consider a test command that prints `OK` and then exits with code 3. Both `runCheck` and `runCheckAsync`

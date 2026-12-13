@@ -8,12 +8,13 @@ globalThis.fetch = async (url, init) => {
 		process.stderr.write(`Unexpected request: ${url}\n`);
 		process.exit(2);
 	}
+	if (process.env.BEDROCK_TEST_TRACE) process.stderr.write(body.tools?.length ? "worker call\n" : "auxiliary call\n");
 	const call = wrote
 		? { name: "finish", arguments: JSON.stringify({ summary: "added answer", checks: [], unverified: [] }) }
 		: { name: "write", arguments: JSON.stringify({ path: "answer.txt", content: "42\n" }) };
 	const delta = body.tools?.length
 		? { tool_calls: [{ index: 0, id: call.name, type: "function", function: call }] }
-		: { content: "{}" };
+		: { content: process.env.BEDROCK_TEST_TRACE ? "I can investigate this." : "{}" };
 	if (body.tools?.length) wrote = true;
 	const event = {
 		id: "local",

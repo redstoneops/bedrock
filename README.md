@@ -12,7 +12,9 @@
   <a href="https://github.com/redstoneops/bedrock/actions/workflows/ci.yml">CI</a>
 </p>
 
-![Bedrock Mission Control with the sign-in options, offline preview and active access mode](docs/assets/mission-control.png)
+![Bedrock showing a failed test, a sum function edit and a successful rerun in /progress](docs/assets/code-session.gif)
+
+*Recorded in a terminal with a scripted provider. The same Node.js checks pass 1 of 3 cases before the edit and 3 of 3 after it.*
 
 ## Quick start
 
@@ -35,20 +37,42 @@ Press **Ctrl+P** to search commands. Try `/plan Fix the failing test` offline. F
 `/login` and pick a model. For a local model, start Ollama, LM Studio or llama.cpp and select it
 with `/providers local`. Use a model that supports tool calls. See [provider setup](docs/configuration.md).
 
-To work in another repository, run the launcher from that repository's root. From the Bedrock checkout,
-save the path in your current shell first.
+Start in the folder where you want the result. A new directory works too. From the Bedrock
+checkout, save the launcher path in your current shell.
 
 ```sh
 bedrock="$PWD/packages/cli/bin/bedrock.js"
 cd /path/to/your-project
-node "$bedrock"
+node "$bedrock" "Explore the recurrence and save partial results in PROGRESS.md"
 ```
+
+You can also open Bedrock with no arguments, paste a multiline request and press Enter.
+The activity row shows elapsed time and the current step. While a command runs, its card
+shows live output. A [`code` edit](docs/tools.md#editing-with-code) shows its purpose, the
+changed lines and the actual counts. Use `/tools code` to inspect the diff.
+
+Open [`/progress`](docs/tui.md) during a run to see recent actions and pending tests.
+When a recognized check fails, Bedrock prompts the worker to find the cause. A file
+change marks the check **Recheck**. **Recovered** appears only after the same command
+succeeds. The panel lists independent checks separately.
+
+**In a folder without tests**, the first model call starts the task. Bedrock returns an
+**ANSWER** or files **FOR REVIEW**. The saved verdict stays `unverified`. In an empty folder,
+a newly initialized Git repository or a subfolder, changes stay in that folder. At a Git root
+with a commit, a local draft can be applied on a feature branch.
+
+**Requiring a check** is useful when the result must pass a specific test. Add
+`--gate "lake build"` to require a build, or use `--strict-gate` to require evidence when no
+project command is detected. Existing project checks still run. For automation use `--json`,
+which returns zero only for a verified pass. [How open tasks work](docs/adr/0021-open-tasks.md).
 
 | Type in Mission Control | What happens |
 | --- | --- |
 | `/skill test-first` | Load the bundled guide for reproducing a failure and testing the fix. |
-| `/goal Fix the parser when the last field is empty` | Start a mission with a verification gate. |
-| `/cheering-goal Fix the parser when the last field is empty` | Add feedback in Brazilian Portuguese after each verified attempt. |
+| `/goal Fix the parser when the last field is empty` | Start a mission using available project checks. |
+| `/cheering-goal Fix the parser when the last field is empty` | Get feedback in Brazilian Portuguese after each attempt. |
+| `/progress` | Follow current work, test failures, retries and pending items. |
+| `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |
 | `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
 | `/resume` · `/fork` | Reopen saved work or branch from a session. |
 | `/shortcuts` · `/help model` | Find shortcuts or search the command catalog. |
@@ -87,6 +111,7 @@ separate evaluator finds a case the mission missed.
 ### Feedback between attempts
 
 `/cheering-goal` asks the configured advisor model for one measured strength and one next step.
+On an open task it sees file counts and observed check results.
 The next round receives the latest suggestion. The last note stays in the proof. This costs one
 extra model request per attempt. If the response is missing or invalid, Bedrock generates a short
 local note from the counts. Feedback has no vote in selection.

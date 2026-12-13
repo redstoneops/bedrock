@@ -296,6 +296,7 @@ describe("registry and helpers", () => {
 		const names = createTools(ctx).map((tool) => tool.name);
 		expect(names).toEqual([
 			"read",
+			"code",
 			"write",
 			"edit",
 			"artifact",

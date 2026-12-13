@@ -15,9 +15,11 @@ const groups: Record<string, Command[]> = {
 	],
 	WORK: [
 		{ name: "cheering-goal", description: "Start a mission with advisor updates", argumentHint: "<goal>" },
-		{ name: "goal", description: "Start a verified mission", argumentHint: "<goal>", missionOnly: true },
+		{ name: "goal", description: "Start a mission", argumentHint: "<goal>", missionOnly: true },
 		{ name: "plan", description: "Inspect the plan or preview a task offline", argumentHint: "[goal]" },
 		{ name: "tasks", description: "Show the live checklist" },
+		{ name: "progress", description: "Track work, checks and next steps" },
+		{ name: "tools", description: "Inspect calls, output and diffs", argumentHint: "[filter]" },
 		{ name: "btw", description: "Ask a question without steering", argumentHint: "<question>" },
 		{ name: "sidechat", description: "Open a parallel chat", argumentHint: "[question|close|clear]" },
 		{ name: "relentless", description: "Toggle autonomous mode", missionOnly: true },
@@ -25,7 +27,7 @@ const groups: Record<string, Command[]> = {
 	VERIFICATION: [
 		{ name: "checks", description: "Inspect check status and duration", missionOnly: true },
 		{ name: "gate", description: "Show check results", missionOnly: true },
-		{ name: "proof", description: "Show the latest proof path", missionOnly: true },
+		{ name: "proof", description: "Review the answer, files and checks", missionOnly: true },
 		{ name: "agents", description: "Toggle the agent hub (Ctrl+K)", missionOnly: true },
 		{ name: "ledger", description: "Toggle evidence (Ctrl+L)", missionOnly: true },
 		{ name: "sidebar", description: "Toggle plan and gate details (Ctrl+B)", missionOnly: true },

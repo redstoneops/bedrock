@@ -2,6 +2,9 @@
 
 import type { Gate, Mission, RefineBrief } from "@bedrock/protocol";
 
+export const CODE_GUIDANCE =
+	"Prefer the code tool to create a source file or apply exact replacements to one file. For changes, read the file first and provide its tag. Use dryRun for a preview when useful. Give code and bash a short public reason in the user’s language describing the intended change or check. After editing, run the relevant checks.";
+
 /** Renders the gate the way a worker should see it: visible checks only. */
 export function gateText(gate: Gate): string {
 	const visible = gate.checks.filter((check) => check.visibility === "visible");
@@ -38,8 +41,10 @@ export function workerBrief(input: {
 	title: string;
 	hypothesis: string;
 	risks: string[];
+	openTask?: boolean;
 }): string {
 	const { mission, gate, title, hypothesis } = input;
+	const open = input.openTask && !gate.checks.length;
 	const constraints = mission.spec.constraints?.length
 		? `\nConstraints:\n${mission.spec.constraints.map((line) => `- ${line}`).join("\n")}`
 		: "";
@@ -51,9 +56,11 @@ export function workerBrief(input: {
 		input.risks.length > 0 ? `Risks to watch:\n${input.risks.map((risk) => `- ${risk}`).join("\n")}` : "",
 		constraints,
 		"",
-		`## Definition of done\n${gateText(gate)}`,
+		open ? `## Project rules\n${gateText(gate)}` : `## Definition of done\n${gateText(gate)}`,
 		"",
-		"Start by reading the files the task points at. Then make the smallest change that makes the checks pass, run them, and call finish with the commands you ran.",
+		open
+			? "Carry out the request now. Create the requested files, test your work and keep improving it while useful steps remain. Give the user the result and the limits of the evidence."
+			: "Start by reading the files the task points at. Then make the smallest change that makes the checks pass, run them, and call finish with the commands you ran.",
 	];
 	return lines.filter((line, index, all) => !(line === "" && all[index - 1] === "")).join("\n");
 }

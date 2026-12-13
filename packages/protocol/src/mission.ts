@@ -56,6 +56,12 @@ export interface Mission {
 
 /** Everything a reviewer needs to trust or reject the result. */
 export interface ProofOfWork {
+	/** A response and observed workspace changes, separate from a verified solution. */
+	review?: {
+		summary: string;
+		files: string[];
+		commands?: { command: string; exitCode: number; attempts?: number }[];
+	};
 	/** Optional advisor commentary. Never used as verification evidence. */
 	coaching?: string[];
 	missionId: Id<"mission">;
@@ -76,7 +82,7 @@ export interface ProofOfWork {
 	createdAt: Timestamp;
 }
 
-export type StrategyStatus = "planned" | "running" | "passed" | "failed" | "pruned" | "abandoned";
+export type StrategyStatus = "review" | "planned" | "running" | "passed" | "failed" | "pruned" | "abandoned";
 
 /** One node of the strategy tree: root = mission, children = distinct approaches. */
 export interface StrategyNode {
@@ -120,7 +126,7 @@ export interface WorkerSpec {
 	kernel: boolean;
 }
 
-export type WorkerStatus = "starting" | "running" | "idle" | "passed" | "failed" | "killed" | "crashed";
+export type WorkerStatus = "review" | "starting" | "running" | "idle" | "passed" | "failed" | "killed" | "crashed";
 
 export interface WorkerState {
 	id: Id<"worker">;

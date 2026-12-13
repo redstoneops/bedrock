@@ -61,11 +61,22 @@ export function monitorIntegrity(gate: Gate, workspace: string, baseCommit: stri
 	}
 }
 
+function protectedChanges(gate: Gate, files: string[]) {
+	const patterns = gate.integrity.protectedPaths.map(globToRegExp);
+	return files.filter((file) => patterns.some((pattern) => pattern.test(file)));
+}
+
+/** Include changes measured from the launch-time snapshot even when Git has no baseline.
+ * A local inventory can add findings but must never clear an existing integrity failure. */
+export function withLocalChanges(gate: Gate, report: IntegrityReport, files: string[]): IntegrityReport {
+	const protectedTouched = [...new Set([...report.protectedTouched, ...protectedChanges(gate, files)])];
+	return { ...report, changedPaths: files, protectedTouched, clean: report.clean && !protectedTouched.length };
+}
+
 function reportChanges(gate: Gate, workspace: string, changes: Changes): IntegrityReport {
 	const files = changes.files;
-	const protectedPatterns = gate.integrity.protectedPaths.map(globToRegExp);
 	const testPatterns = gate.integrity.testGlobs.map(globToRegExp);
-	const protectedTouched = files.filter((file) => protectedPatterns.some((pattern) => pattern.test(file)));
+	const protectedTouched = protectedChanges(gate, files);
 	const unjustified = files.filter((file) =>
 		gate.integrity.justifyPaths.some((glob) => globToRegExp(glob).test(file)),
 	);

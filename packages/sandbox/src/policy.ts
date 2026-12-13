@@ -14,7 +14,7 @@ import type {
 } from "@bedrock/protocol";
 import { classifyCommand } from "./classify.ts";
 
-const WRITE_TOOLS = new Set(["write", "edit", "str_replace", "apply_patch", "ast_edit", "todo", "save_skill"]);
+const WRITE_TOOLS = new Set(["write", "code", "edit", "str_replace", "apply_patch", "ast_edit", "todo", "save_skill"]);
 const READ_TOOLS = new Set([
 	"read",
 	"outline",
@@ -139,7 +139,7 @@ export function presetRules(preset: PermissionPreset): Rule[] {
 		test: (request) =>
 			WRITE_TOOLS.has(request.tool) &&
 			(request.paths ?? []).some((path) =>
-				/(^|\/)(\.bedrock\/(gate|holdout)|\.git)\//.test(path.replaceAll("\\", "/")),
+				/(^|\/)(\.bedrock\/(gate|holdout)|\.git)(\/|$)/.test(path.replaceAll("\\", "/")),
 			),
 	};
 

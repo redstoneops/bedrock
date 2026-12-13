@@ -1,11 +1,6 @@
-// @bedrock/core: drafting acceptance checks when the repository advertises none.
-//
-// A mission without checks can only end UNVERIFIED, which in practice means the
-// worker's word. For goals like "write X.lean and make it compile" or "add a CLI
-// flag that prints Y", the goal itself implies shell checks. A model drafts them
-// once, before any solving, from the goal and the scout report; the human approves
-// them with the rest of the gate. Drafted checks are gate material: workers cannot
-// edit them, and they are never relaxed later.
+// Optional acceptance checks for strict missions and callers that request a draft.
+// Open tasks normally skip this call so a provider can start working immediately.
+// Once approved, a drafted check has the same force as a user command.
 
 import type { Ai } from "@bedrock/ai";
 import type { CommandCheck, Gate, GateResult, Id, RubricCriterion, ScoutReport } from "@bedrock/protocol";
@@ -49,6 +44,7 @@ export async function draftAcceptanceChecks(input: {
 	let lastError = "no answer";
 	// The strategist may be a model the account cannot use; the worker model is the fallback.
 	for (const role of ["strategist", "worker"] as const) {
+		if (input.signal?.aborted) break;
 		const drafted = await draftWith(input, role, context).catch((error: Error) => ({
 			checks: [],
 			error: error.message,
@@ -65,7 +61,10 @@ async function draftWith(
 	context: string,
 ): Promise<DraftedGate> {
 	{
-		const answer = await input.ai.call(role, `${DRAFT_PROMPT}\n\n${context}`, { maxTokens: 2000 });
+		const answer = await input.ai.call(role, `${DRAFT_PROMPT}\n\n${context}`, {
+			maxTokens: 2000,
+			signal: input.signal,
+		});
 		const start = answer.text.indexOf("{");
 		const end = answer.text.lastIndexOf("}");
 		if (start < 0 || end <= start) return { checks: [], error: "the answer had no JSON" };

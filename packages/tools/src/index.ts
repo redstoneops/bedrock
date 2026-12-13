@@ -3,6 +3,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createArtifactTool } from "./artifact-tool.ts";
 import { createBashTool } from "./bash.ts";
+import { createCodeTool } from "./code.ts";
 import { createComputeTool } from "./compute.ts";
 import { createEditTool, createReadTool, createWriteTool } from "./files.ts";
 import { createOutlineTool } from "./outline.ts";
@@ -24,11 +25,12 @@ export interface ToolRegistryOptions {
 	web?: WebToolsOptions;
 }
 
-/** The default tool set for a worker: read, write, hashline edit, grep, find, ls, bash, todo, ask. */
+/** The single-file code tool is available alongside the selected patch formats. */
 export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {}): AgentTool[] {
 	const edits = options.edits ?? ["hashline"];
 	const tools: AgentTool[] = [
 		createReadTool(ctx),
+		createCodeTool(ctx) as AgentTool,
 		createWriteTool(ctx),
 		...(edits.includes("hashline") ? [createEditTool(ctx) as AgentTool] : []),
 		...(edits.includes("str_replace") ? [createStrReplaceTool(ctx) as AgentTool] : []),
@@ -52,6 +54,7 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 
 export { createArtifactTool } from "./artifact-tool.ts";
 export { createBashTool, extractErrorDigest, looksLikeNetworkDenial } from "./bash.ts";
+export { createCodeTool } from "./code.ts";
 export { createComputeTool } from "./compute.ts";
 export { describeToolCall, patchPaths, patchPathsFromApplyPatch } from "./describe.ts";
 export { createEditTool, createReadTool, createWriteTool, currentHeader, removeForTest } from "./files.ts";

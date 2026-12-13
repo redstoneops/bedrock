@@ -37,7 +37,7 @@ interface StepRecord {
 	checkPassed?: boolean;
 }
 
-const EDIT_TOOLS = new Set(["edit", "write", "str_replace", "apply_patch"]);
+const EDIT_TOOLS = new Set(["code", "edit", "write", "str_replace", "apply_patch"]);
 
 /** Normalizes volatile numbers/hashes/paths out of an error line so repeated failures match. */
 export function normalizeError(output: string): string {
@@ -59,6 +59,7 @@ export function normalizeError(output: string): string {
 function extractEditedPath(tool: string, args: unknown): string | undefined {
 	if (!EDIT_TOOLS.has(tool) || !args || typeof args !== "object") return undefined;
 	const record = args as Record<string, unknown>;
+	if (tool === "code" && record.dryRun === true) return undefined;
 	if (typeof record.path === "string" && record.path.length > 0) return record.path;
 	if (typeof record.file === "string" && record.file.length > 0) return record.file;
 	if (typeof record.patch === "string") {

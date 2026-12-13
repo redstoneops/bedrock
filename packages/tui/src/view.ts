@@ -8,6 +8,7 @@ import type {
 	AdvisorNote,
 	BedrockEvent,
 	BudgetAction,
+	CheckFeedback,
 	CheckRun,
 	Id,
 	LedgerSummary,
@@ -15,6 +16,7 @@ import type {
 	ProofOfWork,
 	StrategyNode,
 	ToolCallCard,
+	WorkerActivity,
 	WorkerStatus,
 } from "@bedrock/protocol";
 
@@ -59,7 +61,47 @@ export interface TodoRow {
 	status: "pending" | "in_progress" | "completed" | "cancelled";
 }
 
+/** A returned answer and a verified pass are separate outcomes. Keep both text surfaces consistent. */
+export function resultLabel(proof: ProofOfWork): string {
+	if (proof.review) return proof.review.files.length ? "FOR REVIEW" : "ANSWER";
+	return proof.finalState.toUpperCase();
+}
+
+export function reviewDetails(review: NonNullable<ProofOfWork["review"]>): string[] {
+	const lines: string[] = [];
+	if (review.files.length) lines.push("Changed files", ...review.files.map((file) => `  ${file}`));
+	if (review.commands?.length)
+		lines.push(
+			"Commands run",
+			...review.commands.map(
+				({ command, exitCode, attempts }) =>
+					`  [exit ${exitCode}] ${command}${attempts && attempts > 1 ? ` · ${attempts} runs` : ""}`,
+			),
+		);
+	return lines;
+}
+
+type Action = Pick<ToolCallCard, "name" | "label" | "reason" | "status" | "exitCode" | "durationMs">;
+
+function newProgress() {
+	return {
+		calls: 0,
+		edits: 0,
+		errors: 0,
+		updatedAt: Date.now(),
+		recent: [] as Action[],
+		checks: new Map<string, CheckFeedback>(),
+	};
+}
+
+const editing = new Set(["code", "edit", "apply_patch", "str_replace", "write"]);
+
 export class MissionView {
+	progress = newProgress();
+	/** Only public activity states and tool names belong in the status bar. */
+	animate = true;
+	modelActivity?: WorkerActivity;
+	#runningTools = new Map<string, ToolCallCard>();
 	missionId?: Id<"mission">;
 	goal = "";
 	workspace = "";
@@ -75,6 +117,7 @@ export class MissionView {
 	workers = new Map<string, WorkerRow>();
 	conversation: ConversationLine[] = [];
 	gate: GateRow[] = [];
+	emptyGate = false;
 	gatePassRatio = 0;
 	holdoutHidden = true;
 	ledger: LedgerSummary = {
@@ -107,7 +150,7 @@ export class MissionView {
 	layout: "mission" | "chat" = "mission";
 	/** A one-line status under the header, e.g. "waiting for your mission". */
 	status = "";
-	panel?: { title: string; lines: string[]; offset: number };
+	panel?: { title: string; lines: string[]; offset: number; toolsQuery?: string; progress?: boolean };
 	/** Lines scrolled up from the bottom of the transcript; 0 follows the live end. */
 	scroll = 0;
 	/** Web research summary for the welcome screen, e.g. "search + fetch any host". */
@@ -138,29 +181,71 @@ export class MissionView {
 	/** Rolling count of streamed deltas for the current message. */
 	#streamingWorker?: Id<"worker">;
 
+	/** Keep prior transcripts, never an earlier turn's spinner, tool or timestamp. */
+	beginWork(): void {
+		if (!this.busy) {
+			this.startedAt = Date.now();
+			this.interrupted = false;
+		}
+		if (!this.accountPending) {
+			this.progress = newProgress();
+			if (this.layout === "chat") this.todos = [];
+		}
+		this.busy = true;
+		this.modelActivity = undefined;
+		this.#streamingWorker = undefined;
+		this.#runningTools.clear();
+	}
+
+	endWork(): void {
+		this.busy = false;
+		this.#runningTools.clear();
+	}
+
 	apply(event: BedrockEvent): this {
+		// Heartbeats signal liveness. Only visible work resets the quiet interval.
+		switch (event.type) {
+			case "mission_phase":
+			case "worker_activity":
+			case "worker_turn":
+			case "assistant_delta":
+			case "tool_call":
+			case "tool_progress":
+			case "verification":
+			case "check_feedback":
+				this.progress.updatedAt = Date.now();
+		}
 		switch (event.type) {
 			case "mission_start":
-				this.busy = true;
+				this.beginWork();
 				this.proof = undefined;
 				this.missionId = event.missionId;
 				this.goal = event.goal;
 				this.workspace = event.workspace;
-				this.startedAt = Date.now();
 				this.scroll = 0;
 				this.#pushUserIfNew(event.goal);
 				break;
 			case "mission_phase":
 				this.phase = event.phase;
+				this.modelActivity = undefined;
 				this.phaseStart = Date.now();
 				break;
 			case "mission_finish":
 				this.proof = event.proof;
 				this.phase = "done";
-				this.busy = false;
-				this.status = `${event.finalState.toUpperCase()} · type a new mission, or /quit`;
+				this.endWork();
+				this.status = event.proof.review
+					? `${resultLabel(event.proof)} · /proof for details · enter a new task or /quit`
+					: `${resultLabel(event.proof)} · type a new mission, or /quit`;
+				if (event.proof.review) {
+					const summary = event.proof.review.summary;
+					// Text-only workers already streamed their answer. A finish tool may carry it instead.
+					const last = this.conversation.findLast((line) => line.kind === "text" || line.kind === "user");
+					if (last?.kind !== "text" || last.text.trim() !== summary.trim()) this.note(summary, "text");
+				}
 				break;
 			case "gate_compiled":
+				this.emptyGate = event.checks === 0;
 				this.phase = "gate";
 				this.gate = (event.checkList ?? []).map((check) => ({
 					name: check.name,
@@ -187,6 +272,7 @@ export class MissionView {
 					lastAction: "spawned",
 					costUsd: 0,
 				});
+				if (this.emptyGate && this.workers.size === 1) break;
 				const node = this.strategy.nodes[event.spec.strategyId];
 				this.#push({
 					kind: "notice",
@@ -199,7 +285,11 @@ export class MissionView {
 				if (worker) worker.status = event.status;
 				break;
 			}
+			case "worker_activity":
+				this.modelActivity = event.activity;
+				break;
 			case "worker_turn": {
+				this.modelActivity = "waiting";
 				const worker = this.workers.get(event.workerId);
 				if (worker) worker.turns = event.turn;
 				break;
@@ -213,6 +303,7 @@ export class MissionView {
 				}${event.report.commands.test ? ` · tests: ${event.report.commands.test}` : ""}`;
 				break;
 			case "assistant_delta": {
+				if (event.text) this.modelActivity = "responding";
 				if (!event.append || this.#streamingWorker !== event.workerId) {
 					this.conversation.push({ kind: "text", workerId: event.workerId, text: event.text });
 					this.#streamingWorker = event.workerId;
@@ -222,16 +313,58 @@ export class MissionView {
 				}
 				break;
 			}
+			case "check_feedback": {
+				const key = `${event.workerId}:${event.feedback.command}`;
+				this.progress.checks.delete(key);
+				this.progress.checks.set(key, event.feedback);
+				break;
+			}
+			case "tool_progress": {
+				const key = `${event.workerId}:${event.toolCallId}`;
+				const active = this.#runningTools.get(key);
+				if (!active) break;
+				const updated = { ...active, preview: event.preview };
+				this.#runningTools.set(key, updated);
+				const line = this.conversation.findLast((item) => item.card === active);
+				if (line) line.card = updated;
+				break;
+			}
 			case "tool_call": {
-				// A card is emitted when the call starts and again when it ends; update it in place.
-				const existing = this.conversation.findLast(
-					(line) => line.kind === "tool" && line.card?.toolCallId === event.card.toolCallId,
-				);
+				const key = `${event.card.workerId}:${event.card.toolCallId}`;
+				const previous = this.#runningTools.get(key);
+				const card = previous
+					? {
+							...event.card,
+							startedAt: previous.startedAt,
+							reason: event.card.reason ?? previous.reason,
+							preview: event.card.preview ?? (event.card.head ? undefined : previous.preview),
+						}
+					: event.card;
+				if (!previous) this.progress.calls++;
+				if (card.status === "running") this.#runningTools.set(key, card);
+				else {
+					this.#runningTools.delete(key);
+					const { name, label, reason, status, exitCode, durationMs, diffStat } = card;
+					const failed = status === "error" || (exitCode !== undefined && exitCode !== 0);
+					if (failed) this.progress.errors++;
+					else if (
+						editing.has(name) &&
+						card.args?.dryRun !== true &&
+						(!diffStat || diffStat.additions + diffStat.deletions > 0)
+					)
+						this.progress.edits++;
+					if (name !== "finish") {
+						this.progress.recent.unshift({ name, label, reason, status, exitCode, durationMs });
+						if (this.progress.recent.length > 6) this.progress.recent.pop();
+					}
+				}
+				this.modelActivity = "waiting";
+				// Call IDs are local to each worker. Update only its matching in-flight card.
+				const existing = previous && this.conversation.findLast((line) => line.card === previous);
 				if (existing) {
-					existing.card = event.card;
-					existing.text = event.card.label;
-				} else
-					this.#push({ kind: "tool", workerId: event.card.workerId, text: event.card.label, card: event.card });
+					existing.card = card;
+					existing.text = card.label;
+				} else this.#push({ kind: "tool", workerId: card.workerId, text: card.label, card });
 				if (event.card.name === "todo") {
 					const items = (event.card.args as { items?: unknown } | undefined)?.items;
 					if (Array.isArray(items)) {
@@ -276,9 +409,10 @@ export class MissionView {
 				}));
 				this.gatePassRatio = event.result.passRatio;
 				this.holdoutHidden = event.result.holdout.length === 0;
+				if (!this.gate.length) break;
 				this.#push({
 					kind: "verification",
-					text: `${event.result.visible.length + event.result.holdout.length === 0 ? "NO CHECKS RAN — unverified" : event.result.passed ? "PASSED" : "FAILED"} (${event.result.visible.filter((run) => run.status === "passed").length}/${event.result.visible.length} visible, ${event.result.holdout.length} holdout)`,
+					text: `${event.result.passed ? "PASSED" : "FAILED"} (${event.result.visible.filter((run) => run.status === "passed").length}/${event.result.visible.length} visible, ${event.result.holdout.length} holdout)`,
 				});
 				break;
 			case "suspicion":
@@ -330,9 +464,12 @@ export class MissionView {
 	/** Clears per-mission state so the same view can show the next mission. */
 	reset(): void {
 		this.panel = undefined;
+		this.progress = newProgress();
+		this.#runningTools.clear();
 		this.strategy = { rootId: "" as Id<"strategy">, nodes: {} };
 		this.workers.clear();
 		this.gate = [];
+		this.emptyGate = false;
 		this.gatePassRatio = 0;
 		this.holdoutHidden = true;
 		this.proof = undefined;
@@ -401,14 +538,17 @@ export class MissionView {
 		return "none";
 	}
 
-	/** The tool card currently running, newest first: what the agent is doing right now. */
-	activity(): { label: string; since: number } | undefined {
-		for (let index = this.conversation.length - 1; index >= 0; index--) {
-			const line = this.conversation[index];
-			if (line.kind === "tool" && line.card?.status === "running")
-				return { label: line.text, since: Date.parse(line.card.startedAt) || Date.now() };
-		}
-		return undefined;
+	/** The newest running tool, falling back to older parallel calls as each finishes. */
+	activity(): { name: string; label: string; reason?: string; since: number } | undefined {
+		const card = Array.from(this.#runningTools.values()).at(-1);
+		return card
+			? {
+					name: card.name,
+					label: card.label,
+					reason: card.reason,
+					since: Date.parse(card.startedAt) || this.startedAt,
+				}
+			: undefined;
 	}
 
 	/** Milestone nodes (titles `M1 …`) and how many have passed. */

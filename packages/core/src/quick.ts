@@ -10,14 +10,17 @@ import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import { createCheckFeedback } from "./feedback.ts";
 import { forwardWorkerEvent } from "./mission.ts";
+import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { createSubagentTool } from "./subagent.ts";
-import { toWorkerEvent } from "./worker.ts";
+import { workerEventStream } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
 	"You are Bedrock in quick mode: a careful coding and mathematical reasoning agent working directly in the user's workspace.",
 	"Orient fast with `outline` before reading huge files. Make the smallest change that solves the request. Read before you edit: reads return tagged lines and edit patches must carry the tag; a stale tag is rejected, so re-read and retry.",
+	CODE_GUIDANCE,
 	"Verify non-trivial arithmetic, combinatorics, recurrences, bigints, and edge cases with `compute` instead of mental math, and adversarially check boundary cases before claiming completion.",
 	"After changing code, run the command that proves it (tests, build, or the reproduction) and report its exit code. Never claim a command passed unless you ran it.",
 	"Need the user to perform a manual action or pick an option before you continue? Call `ask(question, options)` — execution waits cleanly for their selected choice or custom text reply and continues right after.",
@@ -86,13 +89,15 @@ export class QuickSession {
 			streamFn: options.ai.models.streamSimple.bind(options.ai.models),
 		});
 		this.agent.sessionId = this.sessionId;
+		const stream = workerEventStream((mapped) => {
+			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);
+			forwardWorkerEvent(mapped, this.workerId, this.#args, options.onEvent, this.missionId);
+			if (mapped.type === "tool_end") this.#args.delete(mapped.toolCallId);
+		});
 		this.agent.subscribe((event) => {
 			if (event.type === "message_end" && event.message.role === "assistant")
 				options.ai.cost.add("worker", event.message.usage);
-			const mapped = toWorkerEvent(event);
-			if (!mapped) return;
-			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);
-			forwardWorkerEvent(mapped, this.workerId, this.#args, options.onEvent, this.missionId);
+			stream(event);
 		});
 	}
 
@@ -106,6 +111,16 @@ export class QuickSession {
 			this.agent.steer({ role: "user", content: text, timestamp: Date.now() });
 			return;
 		}
+		// Steering belongs to the current run. A new prompt gets its own check history.
+		this.agent.afterToolCall = createCheckFeedback((feedback) =>
+			this.#options.onEvent({
+				type: "check_feedback",
+				missionId: this.missionId,
+				workerId: this.workerId,
+				feedback,
+				at: new Date().toISOString(),
+			}),
+		);
 		this.#options.onEvent({
 			type: "notice",
 			missionId: this.missionId,

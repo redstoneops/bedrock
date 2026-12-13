@@ -6,27 +6,28 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { type ConversationLine, MissionView } from "./view.ts";
+import { progressDetail, progressHint, progressPanel } from "./progress.ts";
+import {
+	BLUE,
+	BOLD,
+	CYAN,
+	DIM,
+	GRAY,
+	GREEN,
+	ITALIC,
+	MAGENTA,
+	paint,
+	RED,
+	REDSTONE,
+	RESET,
+	STRIKE,
+	UNDERLINE,
+	YELLOW,
+} from "./style.ts";
+import { renderToolCard, toolText } from "./tool-cards.ts";
+import { type ConversationLine, MissionView, resultLabel, reviewDetails } from "./view.ts";
 
-const RESET = "\u001b[0m";
-const DIM = "\u001b[2m";
-const BOLD = "\u001b[1m";
-const ITALIC = "\u001b[3m";
-const UNDERLINE = "\u001b[4m";
-const STRIKE = "\u001b[9m";
-const RED = "\u001b[31m";
-const GREEN = "\u001b[32m";
-const YELLOW = "\u001b[33m";
-const BLUE = "\u001b[34m";
-const MAGENTA = "\u001b[35m";
-const CYAN = "\u001b[36m";
-export const REDSTONE = "\u001b[38;5;203m";
-const GRAY = "\u001b[90m";
-
-/** Wraps text in an SGR color and resets it. */
-export function paint(text: string, color: string): string {
-	return `${color}${text}${RESET}`;
-}
+export { paint, REDSTONE } from "./style.ts";
 
 /** The Markdown theme for assistant messages. */
 export const MARKDOWN_THEME: MarkdownTheme = {
@@ -66,7 +67,34 @@ function duration(ms: number): string {
 	return `${seconds}s`;
 }
 
-const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER = ["◐", "◓", "◑", "◒"];
+export const FRAME_MS = 125;
+
+function spinner(view: MissionView, now: number): string {
+	const frame = Math.floor(view.elapsedMs(now) / FRAME_MS) % SPINNER.length;
+	return paint(view.animate ? SPINNER[frame] : "●", CYAN);
+}
+
+const MODEL_LABEL = {
+	coding: "Composing code",
+	waiting: "Thinking",
+	thinking: "Thinking",
+	responding: "Responding",
+	retrying: "Retrying",
+};
+
+const PHASE_LABEL: Record<MissionView["phase"], string> = {
+	bootstrap: "Thinking",
+	scout: "Inspecting project",
+	gate: "Preparing checks",
+	plan: "Planning",
+	execute: "Thinking",
+	verify: "Checking",
+	select: "Comparing results",
+	refine: "Refining",
+	reflect: "Reviewing",
+	done: "Finishing",
+};
 
 /** A compact progress bar: `▰▰▰▱▱`. */
 export function bar(fraction: number, cells = 8, color = CYAN): string {
@@ -74,11 +102,12 @@ export function bar(fraction: number, cells = 8, color = CYAN): string {
 	return `${paint("▰".repeat(filled), color)}${paint("▱".repeat(cells - filled), GRAY)}`;
 }
 
-/** The header: spinner, phase, goal on the left; model pill, spend bar and elapsed time on the right. */
-export function renderHeader(view: MissionView, width: number, now = Date.now()): string {
-	const spin = view.busy
-		? paint(SPINNER[Math.floor(now / 100) % SPINNER.length] ?? "·", CYAN)
-		: paint("◆", view.proof?.finalState === "passed" ? GREEN : view.proof ? YELLOW : CYAN);
+/** Keep the header stable. Active work has its own row, independent of goal and model length. */
+export function renderHeader(view: MissionView, width: number): string {
+	const mark = paint(
+		"◆",
+		view.proof?.finalState === "passed" ? GREEN : view.proof && !view.proof.review ? YELLOW : CYAN,
+	);
 	const spend = view.budgetUsd
 		? `${bar(view.costUsd / view.budgetUsd, 6, view.costUsd / view.budgetUsd > 0.8 ? RED : GREEN)} ${money(view.costUsd)}/${money(view.budgetUsd)}`
 		: money(view.costUsd);
@@ -105,48 +134,67 @@ export function renderHeader(view: MissionView, width: number, now = Date.now())
 					DIM,
 				)}`;
 	}
-	const left = `${spin} ${paint("Bedrock", `${BOLD}${CYAN}`)} ${DIM}·${RESET} ${paint(phase, BOLD)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal : paint(view.layout === "chat" ? "chat" : "ready", DIM)}`;
-	const right = `${model}${spend} ${DIM}·${RESET} ${view.busy || view.proof ? duration(view.proof?.cost.wallClockMs ?? view.elapsedMs(now)) : "--"}`;
-	const leftWidth = Math.max(10, width - visibleWidth(right) - 2);
-	return `${fit(left, leftWidth)}  ${right}`;
+	const left = `${mark} ${paint("Bedrock", `${BOLD}${CYAN}`)} ${DIM}·${RESET} ${paint(phase, BOLD)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal.replace(/\s+/g, " ") : paint(view.layout === "chat" ? "chat" : "ready", DIM)}`;
+	const total = !view.busy && view.proof ? ` ${DIM}·${RESET} ${duration(view.proof.cost.wallClockMs)}` : "";
+	const right = `${model}${spend}${total}`;
+	const leftWidth = width - visibleWidth(right) - 2;
+	return leftWidth < 10 ? fit(left, width) : `${fit(left, leftWidth)}  ${right}`;
 }
 
 /** The line under the header: live activity while busy, otherwise the status or the pending question. */
 export function renderStatus(view: MissionView, width: number, now = Date.now()): string {
 	if (view.interruptHint) return fit(paint(view.interruptHint, `${BOLD}${YELLOW}`), width);
 	if (view.question) return fit(paint(`? ${view.question}`, `${BOLD}${YELLOW}`), width);
-	if (view.sideChat.open && view.sideChat.focus === "sidechat") {
-		const mainState = view.busy ? `main: ${view.phase}` : "main: idle";
+	if (!view.busy && view.sideChat.open && view.sideChat.focus === "sidechat") {
 		return fit(
-			`${paint("SIDE CHAT", `${BOLD}${CYAN}`)} ${DIM}· parallel read-only (${mainState}) · Ctrl+O main · Esc back · /sidechat close${RESET}`,
+			`${paint("SIDE CHAT", `${BOLD}${CYAN}`)} ${DIM}· parallel read-only (main: idle) · Ctrl+O main · Esc back · /sidechat close${RESET}`,
 			width,
 		);
 	}
-	if (!view.busy) return fit(paint(view.status, DIM), width);
+	if (!view.busy || view.accountPending) return fit(paint(view.status, DIM), width);
+	if (view.interrupted) return fit(paint("Stopping…", YELLOW), width);
+	const tool = toolText(view.activity()?.name ?? "");
+	const phase = tool
+		? `Running ${tool}`
+		: view.modelActivity
+			? MODEL_LABEL[view.modelActivity]
+			: PHASE_LABEL[view.phase];
+	const elapsed = duration(view.elapsedMs(now));
+	const room = Math.max(1, width - visibleWidth(elapsed) - 5);
+	const label = tool && room < visibleWidth(phase) ? tool : phase;
+	const title = truncateToWidth(label, room, "…");
+	const accent = tool
+		? YELLOW
+		: view.modelActivity === "responding"
+			? GREEN
+			: view.modelActivity === "coding"
+				? MAGENTA
+				: CYAN;
+	const live = `${spinner(view, now)} ${paint(title, BOLD + accent)} ${paint(`· ${elapsed}`, CYAN)}`;
 	const parts: string[] = [];
+	if (view.sideChat.open && view.sideChat.focus === "sidechat") parts.push("SIDE CHAT · Ctrl+O main");
 	const milestones = view.milestones();
 	if (milestones.length) {
 		const done = milestones.filter((item) => item.status === "passed").length;
 		parts.push(`${bar(done / milestones.length, 5, GREEN)} M ${done}/${milestones.length}`);
 	}
-	const approaches = view.approaches();
+	const approaches = view.emptyGate ? [] : view.approaches();
 	if (approaches.length) parts.push(`round ${approaches.at(-1)?.title.split(".")[0] ?? "1"}`);
 	const running = [...view.workers.values()].filter(
 		(worker) => worker.status === "running" || worker.status === "starting",
 	);
-	if (running.length)
+	if (running.length === 1 && view.emptyGate) {
+		if (running[0].turns) parts.push(`turn ${running[0].turns}`);
+	} else if (running.length)
 		parts.push(
 			`${running.length} worker${running.length > 1 ? "s" : ""} · turn ${Math.max(...running.map((worker) => worker.turns))}`,
 		);
-	const activity = view.activity();
-	const doing = activity
-		? `${paint("▸", CYAN)} ${activity.label} ${paint(duration(Math.max(0, now - activity.since)), DIM)}`
-		: paint(view.status || "thinking…", DIM);
-	const meta = parts.length ? `${paint(parts.join(" · "), DIM)}  ` : "";
-	return fit(`${meta}${doing}`, width);
+	const meta = parts.length ? `  ${paint(parts.join(" · "), DIM)}` : "";
+	return fit(`${live}${meta}`, width);
 }
 
 const STATUS_ICON: Record<string, string> = {
+	review: paint("◇", CYAN),
 	passed: paint("✓", GREEN),
 	failed: paint("✗", RED),
 	running: paint("◐", YELLOW),
@@ -181,8 +229,8 @@ export function renderStrategy(view: MissionView, width: number): string[] {
 /** The gate panel: every check with status, holdout locked. */
 export function renderGate(view: MissionView, width: number): string[] {
 	const passed = view.gate.filter((row) => row.status === "passed").length;
+	if (!view.gate.length) return [fit(paint("No automated checks recorded.", DIM), width)];
 	const lines = [paint(`GATE ${passed}/${view.gate.length}`, BOLD)];
-	if (view.gate.length === 0) lines.push(paint("  (not verified yet)", DIM));
 	for (const row of view.gate.slice(0, 14)) {
 		const label = row.holdout ? `${row.name} ${paint("🔒", DIM)}` : row.name;
 		const time = row.durationMs !== undefined ? paint(` ${(row.durationMs / 1000).toFixed(1)}s`, DIM) : "";
@@ -222,32 +270,8 @@ function badge(view: MissionView, line: ConversationLine): string {
 	return index ? `${paint(`w${index}`, WORKER_COLORS[(index - 1) % WORKER_COLORS.length] ?? CYAN)} ` : "";
 }
 
-const TOOL_GLYPH: Record<string, string> = {
-	bash: "$",
-	read: "◇",
-	outline: "§",
-	write: "✎",
-	edit: "✎",
-	str_replace: "✎",
-	apply_patch: "✎",
-	compute: "∑",
-	python: "π",
-	save_skill: "★",
-	grep: "⌕",
-	find: "⌕",
-	ls: "⌕",
-	web_search: "◎",
-	web_fetch: "◎",
-	subagent: "⑂",
-	checks: "▶",
-	ledger: "≡",
-	finish: "⚑",
-	todo: "☐",
-	ask: "?",
-};
-
 /** Renders one transcript entry. */
-function renderLine(view: MissionView, line: ConversationLine, width: number): string[] {
+function renderLine(view: MissionView, line: ConversationLine, width: number, now: number): string[] {
 	switch (line.kind) {
 		case "user":
 			return [
@@ -268,36 +292,8 @@ function renderLine(view: MissionView, line: ConversationLine, width: number): s
 					];
 		case "tool": {
 			const card = line.card;
-			const status =
-				card?.status === "running"
-					? paint("●", YELLOW)
-					: card?.status === "ok"
-						? paint("●", GREEN)
-						: paint("●", RED);
-			const meta: string[] = [];
-			if (card?.diffStat)
-				meta.push(`${paint(`+${card.diffStat.additions}`, GREEN)} ${paint(`-${card.diffStat.deletions}`, RED)}`);
-			if (card?.exitCode !== undefined && card.exitCode !== 0) meta.push(paint(`exit ${card.exitCode}`, RED));
-			if (card?.durationMs !== undefined && card.durationMs >= 1000)
-				meta.push(paint(`${(card.durationMs / 1000).toFixed(1)}s`, DIM));
-			const glyph = paint(TOOL_GLYPH[card?.name ?? ""] ?? "·", DIM);
-			const label = line.text.replace(/^\$ /, "");
-			const out = [
-				`  ${badge(view, line)}${status} ${glyph} ${paint(label, card?.status === "error" ? RED : CYAN)} ${meta.join(" ")}`,
-			];
-			if (card?.status === "error" && card.head) {
-				for (const row of card.head
-					.split("\n")
-					.filter((item) => item.trim())
-					.slice(0, 3))
-					out.push(paint(`      │ ${row}`, DIM));
-			} else if (card?.head && card.status !== "running") {
-				const first = card.head
-					.split("\n")
-					.find((row) => row.trim().length > 0 && !row.startsWith("¶") && !/^exit \d+ · \d+ms$/.test(row.trim()));
-				if (first) out.push(paint(`      ${first.trim()}`, GRAY));
-			}
-			return out;
+			if (view.proof?.review && card?.name === "finish" && card.status === "ok") return [];
+			return card ? renderToolCard(card, width, badge(view, line), false, now) : [toolText(line.text)];
 		}
 		case "advisor": {
 			const color = line.tag === "blocker" ? RED : line.tag === "concern" ? YELLOW : MAGENTA;
@@ -307,7 +303,7 @@ function renderLine(view: MissionView, line: ConversationLine, width: number): s
 		}
 		case "verification": {
 			const passed = line.text.startsWith("PASSED");
-			const color = passed ? GREEN : line.text.startsWith("NO CHECKS") ? YELLOW : RED;
+			const color = passed ? GREEN : RED;
 			return ["", paint(`  ${passed ? "✔" : "✘"} verification · ${line.text}`, `${BOLD}${color}`), ""];
 		}
 		default: {
@@ -391,7 +387,7 @@ export function renderTasksStrip(view: MissionView, width: number): string[] {
 export function renderMissionHud(view: MissionView, width: number): string[] {
 	const lines: string[] = [];
 	const milestones = view.milestones();
-	const approaches = view.approaches();
+	const approaches = view.emptyGate ? [] : view.approaches();
 	if (milestones.length > 0) {
 		const done = milestones.filter((item) => item.status === "passed").length;
 		const items = milestones
@@ -438,7 +434,7 @@ export function renderMissionHud(view: MissionView, width: number): string[] {
 }
 
 /** The conversation and tool cards, newest at the bottom, clipped to `height`, scrolled by `view.scroll`. */
-export function renderConversation(view: MissionView, width: number, height: number): string[] {
+export function renderConversation(view: MissionView, width: number, height: number, now = Date.now()): string[] {
 	if (view.conversation.length === 0) {
 		if (view.accountPending || view.pickerOpen) return [];
 		const welcome = renderWelcome(view, width, height);
@@ -451,8 +447,10 @@ export function renderConversation(view: MissionView, width: number, height: num
 	const want = height + view.scroll;
 	// Render from the end until the pane plus the scrolled distance is full: cost stays O(visible).
 	for (let index = view.conversation.length - 1; index >= 0 && out.length < want; index--) {
-		out.unshift(...renderLine(view, view.conversation[index], width));
+		out.unshift(...renderLine(view, view.conversation[index], width, now));
 	}
+	// In a short terminal the trailing gap can consume half the transcript.
+	if (view.proof?.review && out.at(-1) === "") out.pop();
 	const maxScroll = Math.max(0, out.length - height);
 	if (view.scroll > maxScroll) view.scroll = maxScroll;
 	const end = out.length - view.scroll;
@@ -534,12 +532,7 @@ export function renderAgents(view: MissionView, width: number): string[] {
 	const lines = [paint("AGENTS", BOLD)];
 	if (view.workers.size === 0) lines.push(paint("  (none)", DIM));
 	for (const worker of view.workers.values()) {
-		const icon =
-			worker.status === "passed"
-				? paint("✓", GREEN)
-				: worker.status === "failed" || worker.status === "crashed"
-					? paint("✗", RED)
-					: paint("◐", YELLOW);
+		const icon = STATUS_ICON[worker.status] ?? (worker.status === "crashed" ? paint("✗", RED) : paint("◐", YELLOW));
 		lines.push(`  ${icon} ${worker.id.slice(0, 10)} ${worker.status} · ${worker.turns} turns`);
 	}
 	return lines.map((line) => fit(line, width));
@@ -554,16 +547,29 @@ export function renderInput(view: MissionView, width: number): string {
 }
 
 /** The proof of work, as the last screen of a mission. */
-export function renderProof(view: MissionView, width: number): string[] {
+export function renderProof(view: MissionView, width: number, inline = false): string[] {
 	if (!view.proof) return [];
 	const proof = view.proof;
-	const stateColor = proof.finalState === "passed" ? GREEN : proof.finalState === "partial" ? YELLOW : RED;
-	const lines = [
-		paint(`PROOF OF WORK — ${proof.finalState.toUpperCase()}`, `${BOLD}${stateColor}`),
-		proof.summary,
-		`diff: ${proof.diffStat.files} file${proof.diffStat.files === 1 ? "" : "s"}, ${paint(`+${proof.diffStat.additions}`, GREEN)} ${paint(`-${proof.diffStat.deletions}`, RED)}    cost: ${money(proof.cost.usd)} · ${proof.cost.tokens} tokens · ${duration(proof.cost.wallClockMs)}`,
-	];
-	if (proof.gate) {
+	const stateColor = proof.review
+		? CYAN
+		: proof.finalState === "passed"
+			? GREEN
+			: proof.finalState === "partial"
+				? YELLOW
+				: RED;
+	const title = proof.review ? resultLabel(proof) : `PROOF OF WORK — ${resultLabel(proof)}`;
+	const lines = [paint(title, `${BOLD}${stateColor}`)];
+	if (proof.review) {
+		// The transcript carries the full answer. Include it again only inside the standalone /proof panel.
+		if (!inline) lines.push(proof.review.summary);
+		lines.push(...reviewDetails(proof.review), proof.summary);
+	} else {
+		lines.push(
+			proof.summary,
+			`diff: ${proof.diffStat.files} file${proof.diffStat.files === 1 ? "" : "s"}, ${paint(`+${proof.diffStat.additions}`, GREEN)} ${paint(`-${proof.diffStat.deletions}`, RED)}    cost: ${money(proof.cost.usd)} · ${proof.cost.tokens} tokens · ${duration(proof.cost.wallClockMs)}`,
+		);
+	}
+	if (proof.gate && (proof.gate.visible.length || proof.gate.holdout.length)) {
 		lines.push(
 			`gate: ${proof.gate.visible.filter((run) => run.status === "passed").length}/${proof.gate.visible.length} visible, ${proof.gate.holdout.filter((run) => run.status === "passed").length}/${proof.gate.holdout.length} holdout · tree ${proof.gate.treeHash.slice(0, 12)}`,
 		);
@@ -576,7 +582,7 @@ export function renderProof(view: MissionView, width: number): string[] {
 	if (proof.checkpoints.length > 0)
 		lines.push(paint("branches kept:", DIM), ...proof.checkpoints.map((item) => `- ${item.label}`));
 	const inner = Math.max(10, width - 4);
-	const frame = proof.finalState === "passed" ? GREEN : proof.finalState === "partial" ? YELLOW : RED;
+	const frame = stateColor;
 	return [
 		paint(`╭${"─".repeat(width - 2)}╮`, frame),
 		...lines
@@ -609,7 +615,7 @@ function renderSideChatMarkdown(entry: { text: string }, width: number): string[
 /** Renders the parallel read-only Side Chat pane, newest messages at the bottom. */
 export function renderSideChat(view: MissionView, width: number, height: number, now = Date.now()): string[] {
 	const focused = view.sideChat.focus === "sidechat";
-	const spin = view.sideChat.busy ? `${paint(SPINNER[Math.floor(now / 100) % SPINNER.length] ?? "⠋", CYAN)} ` : "";
+	const spin = view.sideChat.busy ? `${spinner(view, now)} ` : "";
 	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}`;
 	const titleHint = paint("Ctrl+O · Esc · /sidechat close", DIM);
 	const titleWidth = Math.max(8, width - visibleWidth(titleHint) - 1);
@@ -650,10 +656,11 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));
 }
 
-function renderMainBody(view: MissionView, width: number, bodyHeight: number): string[] {
+function renderMainBody(view: MissionView, width: number, bodyHeight: number, now?: number): string[] {
 	const body: string[] = [];
 	if (view.pickerOpen && (view.accountPending || !view.conversation.length)) return Array(bodyHeight).fill("");
 	if (view.panel) {
+		if (view.panel.progress) view.panel.lines = progressPanel(view, width);
 		const { title, lines, offset } = view.panel;
 		const pageSize = bodyHeight - 2;
 		const from = Math.max(0, Math.min(offset, lines.length - pageSize));
@@ -680,7 +687,7 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number): s
 			if (view.layout === "mission") {
 				const hud = renderMissionHud(view, width);
 				// Only reserve at most ~45% of body height for the HUD so the transcript stays spacious.
-				const maxHud = Math.max(2, Math.floor(bodyHeight * 0.45));
+				const maxHud = view.proof?.review && bodyHeight < 10 ? 0 : Math.max(2, Math.floor(bodyHeight * 0.45));
 				top.push(...hud.slice(0, maxHud));
 				if (view.expanded === "agents")
 					top.push(...renderAgents(view, width).slice(0, 6), paint("─".repeat(width), GRAY));
@@ -695,13 +702,16 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number): s
 			} else if (view.todos.length > 0) {
 				top.push(...renderTasksStrip(view, width), paint("─".repeat(width), GRAY));
 			}
-			let proofLines = view.proof && view.layout === "mission" && !view.scroll ? renderProof(view, width) : [];
+			let proofLines = view.proof && view.layout === "mission" && !view.scroll ? renderProof(view, width, true) : [];
 			if (view.proof && proofLines.length > bodyHeight - top.length - 5) {
-				const state = view.proof.finalState.toUpperCase();
-				proofLines = [paint(`PROOF OF WORK — ${state} · /proof for details`, state === "PASSED" ? GREEN : YELLOW)];
+				const state = resultLabel(view.proof);
+				// The status row already links to /proof. Preserve the answer when space runs out.
+				proofLines = view.proof.review
+					? []
+					: [paint(`PROOF OF WORK — ${state} · /proof for details`, state === "PASSED" ? GREEN : YELLOW)];
 			}
 			const convHeight = Math.max(2, bodyHeight - top.length - proofLines.length);
-			const conversation = renderConversation(view, width, convHeight);
+			const conversation = renderConversation(view, width, convHeight, now);
 			body.push(...top, ...conversation, ...proofLines);
 		}
 	}
@@ -712,17 +722,20 @@ function renderMainBody(view: MissionView, width: number, bodyHeight: number): s
 /** The whole screen: header, status, main HUD + transcript (or split with Side Chat), ledger strip and (optionally) input. */
 export function renderMission(view: MissionView, width: number, height: number, options: RenderOptions = {}): string[] {
 	const withInput = options.input !== false;
-	const header = renderHeader(view, width, options.now);
-	const status = renderStatus(view, width, options.now);
-	const chrome = 3 + (withInput ? 1 : 0);
+	const header = renderHeader(view, width);
+	const live = view.busy && !view.accountPending && !view.question && !view.interrupted && !view.interruptHint;
+	const hint = live ? progressHint(view, width) : "";
+	const status = renderStatus(view, width - visibleWidth(hint), options.now) + hint;
+	const detail = live && height >= 9 ? [progressDetail(view, width, options.now)] : [];
+	const chrome = 3 + detail.length + (withInput ? 1 : 0);
 	const bodyHeight = Math.max(3, height - chrome);
 	let body: string[];
 	if (!view.sideChat.open) {
-		body = renderMainBody(view, width, bodyHeight);
+		body = renderMainBody(view, width, bodyHeight, options.now);
 	} else if (width >= 90 && !view.panel) {
 		const leftWidth = Math.max(40, Math.floor(width * 0.58));
 		const rightWidth = Math.max(24, width - leftWidth - 1);
-		const leftLines = renderMainBody(view, leftWidth, bodyHeight);
+		const leftLines = renderMainBody(view, leftWidth, bodyHeight, options.now);
 		const rightLines = renderSideChat(view, rightWidth, bodyHeight, options.now);
 		const sep = paint("│", view.sideChat.focus === "sidechat" ? CYAN : GRAY);
 		body = Array.from(
@@ -732,9 +745,12 @@ export function renderMission(view: MissionView, width: number, height: number, 
 	} else {
 		const mainHeight = Math.max(3, Math.floor(bodyHeight * 0.55));
 		const sideHeight = Math.max(3, bodyHeight - mainHeight);
-		body = [...renderMainBody(view, width, mainHeight), ...renderSideChat(view, width, sideHeight, options.now)];
+		body = [
+			...renderMainBody(view, width, mainHeight, options.now),
+			...renderSideChat(view, width, sideHeight, options.now),
+		];
 	}
-	const lines = [header, status, ...body.slice(-bodyHeight), renderLedger(view, width)];
+	const lines = [header, status, ...detail, ...body.slice(-bodyHeight), renderLedger(view, width)];
 	if (withInput) lines.push(renderInput(view, width));
 	return lines.map((line) => fit(line, width));
 }

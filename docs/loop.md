@@ -8,8 +8,8 @@ mission_start
  ├─ scout            core/scout.ts       deterministic repo map, commands, context files, toolchain probe
  ├─ snapshot         isolation/snapshot  commit of the dirty working tree (temporary index; user index untouched)
  ├─ gate             gate/compiler.ts    repo commands + --gate commands (+ optional acceptance validation)
- │                   core/gate-draft.ts  no checks found → a model drafts acceptance checks from the goal;
- │                                       discarded when they already pass on the unsolved tree
+ │                   core/review.ts      no checks → work on the request and return a local draft
+ │                   core/gate-draft.ts  optional in strict mode, discard checks that already pass
  ├─ plan             core/strategist.ts  root node; each round adds distinct approaches
  ├─ round r ─────────────────────────────────────────────────────────────────────────────
  │   ├─ execute      1..N workers in parallel, each in its own worktree on its own approach
@@ -17,18 +17,23 @@ mission_start
  │   ├─ select       TournamentSelection among passing candidates → winner → stop
  │   └─ refine       refine brief (ledger + failing checks + ruled-out approaches)
  │                   BudgetPolicy.decide → stop | ask_human | widen | escalate | refine | branch
- ├─ apply            the winner's diff onto the user's tree (3-way fallback, conflicts reported)
- ├─ cleanup          worktrees removed; the best failed candidate's branch is kept for inspection
+ ├─ apply            apply a verified winner or review draft after checking for conflicts
+ ├─ cleanup          remove clean worktrees, retain interrupted edits and the best failed branch
  ├─ reflect          optional playbook lessons + project skills distilled into `.agents/skills/`
  └─ proof            proof.md + proof.json, mission_finish
 ```
+
+[Open tasks](adr/0021-open-tasks.md) use one worker. A normal response completes the
+interaction. The worker can run checks and report partial progress. Its report cannot select
+a winner. Planning, milestone generation and reflection require no extra model calls in this
+path. Existing checks, user requirements, publication and lab evaluation keep the strict path.
 
 ## Workers
 
 `packages/core/src/worker.ts` wraps one pi `Agent`:
 
-- Tools: read, outline, write, the configured edit format (hashline by default), compute, save_skill, artifact, grep, find, ls, bash, todo,
-  ask, ledger, finish, plus `checks` (visible gate, recorded as evidence) and `python` (persistent kernel; auto-enabled in `--hours`/`--relentless` when `python3` is reachable).
+- Tools: read, outline, code, write, the configured edit format (hashline by default), compute, save_skill, artifact, grep, find, ls, bash, todo,
+  ask, ledger, finish, plus `checks` when a gate is configured and `python` (persistent kernel; auto-enabled in `--hours`/`--relentless` when `python3` is reachable).
 - Live stats after every turn: turns, tool calls, sliding-window repeated-action ratio, turns since progress (an edit, a
   check run or a new ledger fact), failed calls, advisor blockers.
 - `StuckDetector` (`core/stuck-detector.ts`) monitors a sliding window for exact repeats, normalized repeated errors,
@@ -42,7 +47,7 @@ mission_start
 - `finish` records the worker's claim. It never decides the outcome. When the gate has visible checks,
   calling `finish` runs them first (`verifyFinish`); a failing gate rejects the finish with the failing
   output, up to 3 times (8 in `--relentless`), so a worker cannot quit early by claiming success.
-- When nothing can verify a finish (no checks), finishes before `minEffortTurns` (40; 150 with `--hours`/`--relentless`) are
+- In strict sessions with no checks, finishes before `minEffortTurns` (40; 150 with `--hours`/`--relentless`) are
   rejected up to 4 times with an honest push for verified progress (`persistenceMessage`): attack a special
   case or lemma, produce real artifacts, research or delegate, never fake results. The harness never tells
   the model a problem is easy or solvable; that invites fabricated solutions.
@@ -55,11 +60,26 @@ mission_start
   backoff (3×); model-not-found, auth and unsupported-model errors switch to `Ai.fallbackModels(role)`
   (configured fallbacks, then the best model of every other logged-in provider) and continue the task.
 
+## Following a failed check
+
+In Quick and open missions, a failed check gives the worker a short instruction with the
+exit code. The worker can inspect the first failure, make a change and run the check again.
+The first effective edit adds one reminder. Another edit or a preview does not repeat it.
+This adds no model calls and starts no commands on its own.
+
+Bedrock tracks [known commands](../packages/core/src/review.ts) such as `npm test` and
+`lake build` when run as standalone shell commands in the workspace root. A zero exit
+from the same command clears its failure. A different check or a blocked command leaves
+it pending. Steering keeps this state. A new Quick prompt starts a fresh set of checks.
+The feedback text stays out of output previews and recorded command evidence.
+
 ## Coaching a retry
 
-Use `/cheering-goal <task>` to request one extra advisor response per verified attempt, including
+Use `/cheering-goal <task>` to request one extra advisor response per attempt, including
 a winning attempt. The advisor receives visible check names and counts, statuses, the integrity
-flag and the candidate verdict. The prompt omits worker claims, command output and holdout details.
+flag and the candidate verdict. For a local draft it also receives the number of changed files
+and up to ten observed checks with exit codes and repeat counts. The prompt omits worker
+claims, command output and holdout details.
 It asks for a strength and a concrete improvement in Brazilian Portuguese. Bedrock adds
 “Vai lá, você consegue!” and sends the latest note to the next round. Malformed or unavailable
 responses fall back to a local message based on check counts. The model request has a 15-second

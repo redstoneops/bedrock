@@ -142,6 +142,28 @@ try {
 - Enable `cheeringGoal: true` to request advisor feedback on each attempt. This can
   use additional model calls. Feedback has no vote in the verdict.
 
+## Review open tasks
+
+On a committed Git checkout without project checks, `result.proof.review` can contain a
+worker summary, changed files and observed commands. Check `result.finalState` before
+publishing. An open task remains `unverified`, even if a worker command succeeded.
+Set `strictGate: true` to require independent checks. Set `draftGate: true` to request
+model-generated checks before starting when none are detected.
+
+## Watch execution
+
+Subscribe to `worker_activity` for model phases, `tool_progress` for live shell output
+and `tool_call` for the running and final cards. Match calls by worker and call ID.
+The mission log omits intermediate shell output. The final card contains a
+bounded preview, duration and any reported diff counts or exit code.
+
+In Quick and open missions, `check_feedback` carries the command, attempt number and
+status in `event.feedback`. A failed check emits `failed`, an edit after failure emits
+`recheck`, and a subsequent successful run emits `recovered`. A successful check with
+no pending failure emits `passed`. Only completed checks carry an exit code. In an
+open task, `proof.review.commands` records the last exit code for each observed command
+and includes `attempts` for repeated runs. Use the independent verdict for publication.
+
 ## Choose Git delivery
 
 Without a `delivery` option, Bedrock applies a verified patch locally for review.

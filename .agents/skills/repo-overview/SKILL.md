@@ -31,8 +31,10 @@ Run `npm run test:consumer -w @bedrock/sdk` after changing the public contract.
 1. `cli/src/main.ts` resolves config (`cli/src/config.ts`) and builds a runtime (`cli/src/runtime.ts`).
    With a TTY it opens Mission Control (`tui/src/app.ts`); otherwise it prints prose or JSONL.
 2. **Scout** (`core/scout.ts`): VCS state, languages, build/test commands, context files, toolchain.
-3. **Snapshot** (`isolation/snapshot.ts`): the dirty working tree becomes a commit; workers branch from it.
+3. **Snapshot** (`isolation/snapshot.ts`): workers branch from a local snapshot at a committed Git root. In-place runs use file fingerprints.
 4. **Gate** (`gate/compiler.ts`, optional `gate/validate.ts`): checks, holdout, invariants, integrity.
+   An open task skips model planning, runs one worker and can return `proof.review` with the
+   verdict `unverified` (see [ADR 0021](../../../docs/adr/0021-open-tasks.md)). Only verified winners publish.
 5. **Rounds** (`core/mission.ts`): the strategist (`core/strategist.ts`) picks distinct approaches; each
    worker (`core/worker.ts`) runs a pi `Agent` in its own worktree (`isolation/worktree.ts`) with tools from
    `tools/` plus `core/tools.ts` (`checks`, `python`), the advisor (`core/advisor.ts`) and compaction

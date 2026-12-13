@@ -42,7 +42,7 @@ export interface CompactedFacts {
 	notes: string[];
 }
 
-const EDIT_TOOLS = new Set(["edit", "write", "str_replace", "apply_patch"]);
+const EDIT_TOOLS = new Set(["code", "edit", "write", "str_replace", "apply_patch"]);
 
 /** True when a provider error indicates the prompt exceeded the model's context window. */
 export function isContextOverflowError(message: string): boolean {
@@ -133,7 +133,7 @@ export function extractCompactionFacts(messages: readonly AgentMessage[]): Compa
 					callById.set(block.id, { name: block.name, args });
 					const path =
 						typeof args.path === "string" ? args.path : typeof args.file === "string" ? args.file : undefined;
-					if (EDIT_TOOLS.has(block.name) && path) filesTouched.add(path);
+					if (EDIT_TOOLS.has(block.name) && path && args.dryRun !== true) filesTouched.add(path);
 					else if (block.name === "read" && path) filesRead.add(path);
 					else if (block.name === "apply_patch" && typeof args.patch === "string") {
 						for (const match of args.patch.matchAll(

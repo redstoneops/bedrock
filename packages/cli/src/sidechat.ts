@@ -55,8 +55,7 @@ export function createSideChat(app: MissionApp, getAi: () => Promise<Ai>): SideC
 		controller?.abort();
 		controller = new AbortController();
 		const signal = controller.signal;
-		app.view.sideChat.busy = true;
-		app.tui.requestRender();
+		app.setSideChatBusy(true);
 
 		const history = app.view.sideChat.messages
 			.slice(0, -1)
@@ -89,8 +88,7 @@ export function createSideChat(app: MissionApp, getAi: () => Promise<Ai>): SideC
 				}
 			} finally {
 				if (controller?.signal === signal) {
-					app.view.sideChat.busy = false;
-					app.tui.requestRender();
+					app.setSideChatBusy(false);
 				}
 			}
 		})();
@@ -98,9 +96,8 @@ export function createSideChat(app: MissionApp, getAi: () => Promise<Ai>): SideC
 
 	const clear = () => {
 		controller?.abort();
-		app.view.sideChat.busy = false;
 		app.view.sideChat.messages = [];
-		app.tui.requestRender();
+		app.setSideChatBusy(false);
 	};
 
 	return {
@@ -108,7 +105,7 @@ export function createSideChat(app: MissionApp, getAi: () => Promise<Ai>): SideC
 		clear,
 		cancel: () => {
 			controller?.abort();
-			app.view.sideChat.busy = false;
+			app.setSideChatBusy(false);
 		},
 	};
 }

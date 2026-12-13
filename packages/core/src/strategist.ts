@@ -54,10 +54,30 @@ export const STANCES: Approach[] = [
 	},
 ];
 
+const OPEN_APPROACHES: Approach[] = [
+	{
+		title: "work from the request",
+		hypothesis:
+			"Identify the requested deliverables and prerequisites. Start the first concrete step now and check the result.",
+		risks: ["assuming a missing project or test suite blocks the task"],
+	},
+	{
+		title: "independent evidence",
+		hypothesis:
+			"Check key assumptions against primary sources or independent experiments. Use the findings to refine the deliverables.",
+		risks: ["overstating what an example demonstrates"],
+	},
+	{
+		title: "smaller cases",
+		hypothesis: "Resolve a tractable part of the task first. Check boundary cases and build on the strongest result.",
+		risks: ["mistaking partial progress for the complete result"],
+	},
+];
+
 /** Picks `count` approaches without asking a model. Refined rounds rotate stances. */
-export function heuristicApproaches(count: number, round: number): Approach[] {
+export function heuristicApproaches(count: number, round: number, stances = STANCES): Approach[] {
 	const out: Approach[] = [];
-	for (let index = 0; index < count; index++) out.push(STANCES[(round - 1 + index) % STANCES.length]);
+	for (let index = 0; index < count; index++) out.push(stances[(round - 1 + index) % stances.length]);
 	return out;
 }
 
@@ -71,6 +91,7 @@ Answer with JSON only: {"approaches":[{"title":"<=6 words","hypothesis":"one or 
  */
 export async function planApproaches(input: {
 	ai?: Ai;
+	openTask?: boolean;
 	mission: Mission;
 	gate: Gate;
 	scout?: ScoutReport;
@@ -79,6 +100,9 @@ export async function planApproaches(input: {
 	brief?: RefineBrief;
 	archiveHints?: string;
 }): Promise<{ approaches: Approach[]; source: "model" | "heuristic" }> {
+	// In an empty project start the worker directly. A JSON planning call would consume its first turn.
+	if (input.openTask && !input.gate.checks.length)
+		return { approaches: heuristicApproaches(input.count, input.round, OPEN_APPROACHES), source: "heuristic" };
 	if (!input.ai) return { approaches: heuristicApproaches(input.count, input.round), source: "heuristic" };
 	const context = [
 		`Task: ${input.mission.spec.goal}`,

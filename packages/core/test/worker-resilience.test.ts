@@ -101,11 +101,14 @@ describe("worker self-healing and overflow recovery", () => {
 			fauxAssistantMessage([fauxToolCall("bash", { command: "echo hi" })]),
 			fauxAssistantMessage("", {
 				stopReason: "error",
-				errorMessage: "400 context_length_exceeded: maximum context length reached",
+				errorMessage: "400 context_length_exceeded: maximum context length reached (private diagnostic)",
 			}),
-			fauxAssistantMessage([
-				fauxToolCall("finish", { summary: "survived context overflow", checks: [], unverified: [] }),
-			]),
+			(context) => {
+				expect(JSON.stringify(context.messages.at(-1))).toContain("compacted");
+				return fauxAssistantMessage([
+					fauxToolCall("finish", { summary: "survived context overflow", checks: [], unverified: [] }),
+				]);
+			},
 		]);
 		const ai = new Ai({ config: defaultConfig(), models });
 		const events: WorkerEvent[] = [];
@@ -132,7 +135,9 @@ describe("worker self-healing and overflow recovery", () => {
 			onEvent: (event) => events.push(event),
 		});
 
-		expect(events.some((e) => e.type === "stopped" && e.reason.includes("compacted history"))).toBe(true);
+		expect(events).toContainEqual({ type: "activity", activity: "retrying" });
+		expect(events.some((e) => e.type === "stopped" || e.type === "error")).toBe(false);
+		expect(JSON.stringify(events)).not.toContain("private diagnostic");
 		expect(outcome.report.summary).toBe("survived context overflow");
 		expect(outcome.error).toBeUndefined();
 	});

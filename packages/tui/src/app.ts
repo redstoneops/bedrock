@@ -21,7 +21,8 @@ import {
 import { commandHelp, commandsFor, shortcuts } from "./commands.ts";
 import { InterruptConfirmation } from "./interrupt.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
-import { MissionControl, paint } from "./render.ts";
+import { FRAME_MS, MissionControl, paint } from "./render.ts";
+import { toolDetails } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
 
 const GRAY = "\u001b[90m";
@@ -87,6 +88,8 @@ export class MissionApp {
 	constructor(options: MissionAppOptions = {}) {
 		this.#options = options;
 		this.view = new MissionView();
+		this.view.animate =
+			options.tickMs !== 0 && process.env.TERM !== "dumb" && process.env.BEDROCK_NO_ANIMATION !== "1";
 		this.view.layout = options.layout ?? "mission";
 		this.view.status =
 			this.view.layout === "chat" ? "quick mode · no verification gate" : "describe a mission to start";
@@ -127,13 +130,26 @@ export class MissionApp {
 		if (this.#started) return;
 		this.#started = true;
 		this.tui.start();
-		const tick = this.#options.tickMs ?? 250;
-		if (tick > 0) {
-			this.#ticker = setInterval(() => {
-				if (this.view.busy || this.view.sideChat.busy) this.tui.requestRender();
-			}, tick);
+		this.#syncTicker();
+		this.tui.requestRender();
+	}
+
+	/** No redraws or live timers while idle. A static indicator still refreshes the elapsed seconds. */
+	#syncTicker(): void {
+		const active = (this.view.busy && !this.view.interrupted && !this.view.accountPending) || this.view.sideChat.busy;
+		const tick = this.#options.tickMs ?? (this.view.animate ? FRAME_MS : 1000);
+		if (!this.#started || !active || tick <= 0) {
+			if (this.#ticker) clearInterval(this.#ticker);
+			this.#ticker = undefined;
+		} else if (!this.#ticker) {
+			this.#ticker = setInterval(() => this.tui.requestRender(), tick);
 			this.#ticker.unref?.();
 		}
+	}
+
+	setSideChatBusy(busy: boolean): void {
+		this.view.sideChat.busy = busy;
+		this.#syncTicker();
 		this.tui.requestRender();
 	}
 
@@ -144,7 +160,7 @@ export class MissionApp {
 		this.#interrupt.reset();
 		this.#closePicker?.();
 		this.#answer?.(undefined);
-		if (this.#ticker) clearInterval(this.#ticker);
+		this.#syncTicker();
 		this.tui.stop();
 	}
 
@@ -153,6 +169,10 @@ export class MissionApp {
 		if (event.type === "mission_start") this.view.reset();
 		if (event.type === "mission_finish") this.#interrupt.reset();
 		this.view.apply(event);
+		const panel = this.view.panel;
+		if (panel?.toolsQuery !== undefined && (event.type === "tool_call" || event.type === "tool_progress"))
+			panel.lines = toolDetails(this.view, panel.toolsQuery, this.terminal.columns);
+		if (event.type === "mission_start" || event.type === "mission_finish") this.#syncTicker();
 		this.tui.requestRender();
 	}
 
@@ -256,8 +276,9 @@ export class MissionApp {
 
 	setBusy(busy: boolean, status?: string): void {
 		if (this.view.busy !== busy) this.#interrupt.reset();
-		this.view.busy = busy;
-		if (busy) this.view.startedAt = Date.now();
+		if (busy && !this.view.busy) this.view.beginWork();
+		else if (!busy) this.view.endWork();
+		this.#syncTicker();
 		if (status !== undefined) this.view.status = status;
 		this.tui.requestRender();
 	}
@@ -391,9 +412,7 @@ export class MissionApp {
 				this.view.reset();
 				this.view.goal = trimmed;
 			}
-			this.view.busy = true;
-			this.view.startedAt = Date.now();
-			this.view.status = this.view.layout === "chat" ? "thinking…" : "starting mission…";
+			this.setBusy(true, this.view.layout === "chat" ? "thinking…" : "starting mission…");
 		}
 		this.#options.onSubmit?.(trimmed);
 		this.tui.requestRender();
@@ -411,6 +430,17 @@ export class MissionApp {
 			case "shortcuts":
 				this.showPanel("KEYBOARD SHORTCUTS", shortcuts(this.view.layout));
 				break;
+			case "progress":
+				this.view.panel = { title: "PROGRESS", progress: true, lines: [], offset: 0 };
+				break;
+			case "tools":
+				this.view.panel = {
+					title: "TOOL CALLS · newest first",
+					lines: toolDetails(this.view, args, this.terminal.columns),
+					offset: 0,
+					toolsQuery: args,
+				};
+				break;
 			case "checks":
 				this.showPanel(
 					"VERIFICATION CHECKS",
@@ -419,12 +449,12 @@ export class MissionApp {
 								(row) =>
 									`[${row.status}] ${row.holdout ? "holdout" : row.name}${row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}`,
 							)
-						: ["No checks recorded. Run a mission first."],
+						: ["No automated checks recorded."],
 				);
 				break;
 			case "status":
 				this.showPanel("SESSION STATUS", [
-					`Mode: ${this.view.layout === "chat" ? "quick (no gate)" : "mission (verified)"}`,
+					`Mode: ${this.view.layout === "chat" ? "quick (no gate)" : this.view.proof?.review ? "mission (for review)" : "mission"}`,
 					`Access: ${this.view.access ?? "unknown"}`,
 					`State: ${this.view.busy ? "busy" : "idle"} · ${this.view.phase}`,
 					`Goal: ${this.view.goal || "not set"}`,
@@ -449,7 +479,7 @@ export class MissionApp {
 				this.view.expanded = this.view.expanded === "sidebar" ? "none" : "sidebar";
 				break;
 			case "gate":
-				if (this.view.gate.length === 0) this.view.note("the gate has not run yet");
+				if (this.view.gate.length === 0) this.view.note("No automated checks recorded.");
 				for (const row of this.view.gate)
 					this.view.note(`${row.status === "passed" ? "✓" : "✗"} ${row.name}${row.holdout ? " (holdout)" : ""}`);
 				break;
@@ -519,6 +549,8 @@ export class MissionApp {
 				this.#closePicker?.();
 				this.#answer?.(undefined);
 				if (action === "interrupt") {
+					this.view.interrupted = true;
+					this.#syncTicker();
 					this.note("Interrupt requested. Waiting for the current step to stop.");
 					this.#options.onInterrupt?.();
 				}
@@ -562,7 +594,7 @@ export class MissionApp {
 				this.tui.requestRender();
 				return { consume: true };
 			}
-			const page = Math.max(3, this.terminal.rows - 8);
+			const page = Math.max(1, this.cockpit.rows() - (this.view.busy ? 6 : 5));
 			const delta = matchesKey(data, "up")
 				? -1
 				: matchesKey(data, "down")
@@ -614,6 +646,8 @@ export class MissionApp {
 				return { consume: true };
 			}
 			if (this.view.busy) {
+				this.view.interrupted = true;
+				this.#syncTicker();
 				this.view.note("interrupting… (the mission stops after the current step)");
 				this.#options.onInterrupt?.();
 				this.tui.requestRender();

@@ -5,6 +5,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | Tool | File | Notes |
 | --- | --- | --- |
 | `read` | `files.ts` | numbered lines under a `¶path#TAG` header; windows via offset/limit; tag covers the whole file |
+| `code` | `code.ts` | create a new file or apply a batch of exact replacements to one tagged file, with optional preview |
 | `outline` | `outline.ts` | structural symbol and line-range outline across TypeScript/JS/Python/Rust/Go/Markdown |
 | `write` | `files.ts` | new files need no tag; replacing a file requires its current tag |
 | `edit` | `files.ts`, `hashline.ts` | hashline patches (`PUT`, `CUT`, `INS.PRE/POST`) against original line numbers; recovers missing top-level tag from inline `LINE#TAG` anchors |
@@ -22,6 +23,50 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true`, `--kernel`, or auto in `--hours`/`--relentless` when `python3` exists) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
+
+## Editing with `code`
+
+The default registry exposes `code`. Each call names one file and explains the intended change
+in `reason`. For a new file, supply its exact contents, including the final newline if needed.
+An existing path blocks creation.
+
+```json
+{"reason":"Add the sum helper","path":"src/math.js","content":"export const add = (a, b) => a + b;\n"}
+```
+
+For an existing file, call `read` first. Suppose it returns this one-line module.
+
+```text
+¶src/math.js#B642
+1:export const add = (a, b) => a - b;
+```
+
+Preview a correction using the tag from that read. Omit the line numbers from the text to match.
+
+```json
+{
+  "reason": "Make add return the sum of its arguments",
+  "path": "src/math.js",
+  "tag": "B642",
+  "edits": [{"old": "a - b", "new": "a + b"}],
+  "dryRun": true
+}
+```
+
+Review the unified diff, then repeat the call without `dryRun` to apply it. Run the relevant
+tests to check the behavior. A preview keeps the current tag and leaves the target untouched.
+Both modes check write permissions and reject links, binary data and files over 10 MiB.
+
+Each `old` must occur exactly once in the original file. Use surrounding lines to disambiguate.
+An empty `new` deletes the matched text. The entire batch fails on overlapping spans, a missing
+match or a stale tag. The short tag detects ordinary drift and covers the whole LF-normalized
+file, including lines outside the read window. It can collide. Bedrock rechecks the original
+bytes before replacing the file. Replacement lines follow the file's first newline convention.
+
+The result contains a diff and line counts. Diffs longer than 24,000 characters include a
+handle for the full patch via `artifact`. For edits with nonempty input and output, the diff
+search stops at 2,048 line additions plus deletions. Split larger rewrites into smaller batches.
+The single-file batch design draws on [oh-my-pi's edit schemas](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/edit/schemas.ts).
 
 ## Web research
 

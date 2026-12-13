@@ -46,6 +46,13 @@ result budget is full. The built-in fallback uses JavaScript regular expressions
 skips hidden paths when walking directories and reports skipped files over 10 MiB.
 It does not implement Git ignore rules or all ripgrep patterns.
 
+For large files, `outline` scans the full text up to the same 10 MiB input limit as `read`.
+Both tools return the same tag. Filter declarations by a case-insensitive `query`, then
+pass the suggested `offset` to continue. The offset is a zero-based source line, so
+`read` can open the same location. A page contains up to 200 declarations by default
+and stays within 300 lines and 24 KB. Detection uses single-line patterns and can miss
+multiline declarations. Confirm the surrounding code with `read` before changing it.
+
 ## Editing with `code`
 
 A successful `write`, `code` or `edit` returns a fresh `¶path#TAG` header above the diff.

@@ -10,6 +10,7 @@ import {
 	createComputeTool,
 	createEditTool,
 	createOutlineTool,
+	createReadTool,
 	createSaveSkillTool,
 	describeToolCall,
 	extractErrorDigest,
@@ -60,6 +61,35 @@ describe("compute tool", () => {
 });
 
 describe("outline tool", () => {
+	it("uses the same whole-file tag as a late read window", async () => {
+		const { ctx } = workspace({
+			"src/large.ts": `${"//".padEnd(100, "z").concat("\r\n").repeat(6500)}export function last() {}\r\n`,
+		});
+		const output = await createOutlineTool(ctx).execute("1", { path: "src/large.ts" });
+		const read = await createReadTool(ctx).execute("2", { path: "src/large.ts", offset: 6500, limit: 1 });
+		expect((output.content[0] as { text: string }).text).toContain("6501:export function last()");
+		expect(output.details).toMatchObject({
+			tag: (read.details as { tag: string }).tag,
+			lines: 6501,
+			symbols: 1,
+			truncated: false,
+		});
+	});
+
+	it("paginates symbol rows by source line and can filter late declarations", async () => {
+		const { ctx } = workspace({ "many.ts": "class One {}\n// spacer\nclass Two {}\n// spacer\nclass Three {}\n" });
+		const outline = createOutlineTool(ctx);
+		const first = await outline.execute("1", { path: "many.ts", maxSymbols: 2 });
+		expect(first.details).toMatchObject({ symbols: 2, truncated: true, nextOffset: 4 });
+		expect((first.content[0] as { text: string }).text).toContain("offset 4");
+		const second = await outline.execute("2", { path: "many.ts", offset: 4 });
+		expect(second.details).toMatchObject({ symbols: 1, truncated: false });
+		expect((second.content[0] as { text: string }).text).toContain("5:class Three");
+		const match = await outline.execute("3", { path: "many.ts", query: "THREE", maxSymbols: 1 });
+		expect(match.details).toMatchObject({ symbols: 1, truncated: false });
+		expect((match.content[0] as { text: string }).text).toContain("5:class Three");
+	});
+
 	it("extracts TypeScript, Python, and Lean symbols with line numbers and content tag", async () => {
 		const { ctx } = workspace({
 			"src/math.ts":

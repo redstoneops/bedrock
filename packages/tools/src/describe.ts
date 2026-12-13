@@ -85,8 +85,11 @@ export function describeToolCall(name: string, args: unknown): string {
 			return clip(`python ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
 		case "compute":
 			return clip(`compute (${str(record.language) ?? "auto"}) ${(str(record.code) ?? "").split("\n")[0] ?? ""}`);
-		case "outline":
-			return clip(`outline ${str(record.path) ?? "?"}`);
+		case "outline": {
+			const query = str(record.query);
+			const offset = typeof record.offset === "number" ? ` @${record.offset}` : "";
+			return clip(`outline ${str(record.path) ?? "?"}${query ? ` matching ${query}` : ""}${offset}`);
+		}
 		case "save_skill":
 			return clip(`save_skill ${str(record.name) ?? "?"}`);
 		case "artifact":

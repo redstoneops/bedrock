@@ -311,6 +311,23 @@ describe("Sandbox.runAsync", () => {
 		}
 	});
 
+	it("does not launch an already interrupted command", async () => {
+		const audit = new MemoryAuditLog();
+		const sandbox = new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true, audit });
+		const outcome = await sandbox.runAsync("printf STARTED", { signal: AbortSignal.abort() });
+		expect(outcome).toMatchObject({ stdout: "", exitCode: 130 });
+		expect(audit.records).toEqual([expect.objectContaining({ executed: false, exitCode: 130 })]);
+	});
+
+	it("does not treat a terminated process as a successful command", async () => {
+		const sandbox = new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true });
+		const command = "kill -TERM $$";
+		for (const result of [sandbox.run(command), await sandbox.runAsync(command)]) {
+			expect(result.exitCode).not.toBe(0);
+			expect(result.stderr).toContain("SIGTERM");
+		}
+	});
+
 	it("kills on abort and on timeout", async () => {
 		const sandbox = new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true });
 		const controller = new AbortController();

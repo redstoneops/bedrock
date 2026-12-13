@@ -225,8 +225,9 @@ export class Sandbox {
 		});
 		const durationMs = Math.round(performance.now() - started);
 		const stdout = redact(result.stdout ?? "").text;
-		const stderr = redact(result.stderr ?? "").text;
-		const exitCode = result.status ?? (result.error ? 1 : 0);
+		const detail = result.error?.message ?? (result.signal ? `terminated by ${result.signal}` : "");
+		const stderr = redact([result.stderr, detail].filter(Boolean).join("\n")).text;
+		const exitCode = result.status ?? 1;
 		const denial = detectSandboxDenial(exitCode, `${stdout}\n${stderr}`);
 		this.record({ at: new Date().toISOString(), tool: "bash", command, decision, executed: true, exitCode });
 		return { exitCode, stdout, stderr, durationMs, sandboxDenied: denial.detected, denialSignal: denial.signal };
@@ -258,6 +259,17 @@ export class Sandbox {
 				sandboxDenied: false,
 			};
 		}
+		// A cancelled request will not emit a second abort event after subscribing.
+		if (options.signal?.aborted) {
+			this.record({ at: new Date().toISOString(), tool: "bash", command, decision, executed: false, exitCode: 130 });
+			return {
+				exitCode: 130,
+				stdout: "",
+				stderr: "[interrupted before start]",
+				durationMs: 0,
+				sandboxDenied: false,
+			};
+		}
 		const wrapped = this.wrap(command);
 		const started = performance.now();
 		const cwd = options.cwd ?? this.config.workspace;
@@ -273,6 +285,7 @@ export class Sandbox {
 			let stderr = "";
 			let killedBy: "timeout" | "abort" | undefined;
 			const kill = (reason: "timeout" | "abort") => {
+				if (killedBy) return;
 				killedBy = reason;
 				try {
 					// Kill the whole process group: test runners spawn workers.
@@ -295,7 +308,7 @@ export class Sandbox {
 				if (stderr.length < maxBytes) stderr += chunk;
 				options.onOutput?.(chunk);
 			});
-			child.on("close", (code) => {
+			child.on("close", (code, signal) => {
 				clearTimeout(timer);
 				options.signal?.removeEventListener("abort", onAbort);
 				const durationMs = Math.round(performance.now() - started);
@@ -306,7 +319,7 @@ export class Sandbox {
 				} else if (killedBy === "abort") {
 					exitCode = 130;
 					stderr += "\n[interrupted]";
-				}
+				} else if (signal) stderr += `\n[terminated by ${signal}]`;
 				const cleanOut = redact(stdout).text;
 				const cleanErr = redact(stderr).text;
 				const denial = detectSandboxDenial(exitCode, `${cleanOut}\n${cleanErr}`);

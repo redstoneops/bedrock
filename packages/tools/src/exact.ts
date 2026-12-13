@@ -1,3 +1,34 @@
+// Numbered read output is for navigation only. Hints may show source text but
+// never change which literal matches. Inspired by oh-my-pi edit/magic-tools.ts (MIT).
+function mismatchHint(source: string, old: string): string {
+	const unnumbered = old.replace(/^\d+:/gm, "");
+	if (unnumbered && unnumbered !== old && source.includes(unnumbered)) {
+		return "Remove the line-number prefixes from read output.";
+	}
+	const sample = old.trimStart().slice(0, 120).split("\n", 1)[0];
+	// Look for a common prefix. It is a navigation hint, never a replacement.
+	let low = 0;
+	let high = sample.length;
+	while (low < high) {
+		const mid = Math.ceil((low + high) / 2);
+		if (source.includes(sample.slice(0, mid))) low = mid;
+		else high = mid - 1;
+	}
+	if (low < Math.max(4, Math.ceil(sample.length / 3))) return "Re-read the file and copy exact whitespace.";
+	const position = source.indexOf(sample.slice(0, low));
+	let row = 1;
+	let start = 0;
+	for (let i = 0; i < position; i++) {
+		if (source.charCodeAt(i) === 10) {
+			row++;
+			start = i + 1;
+		}
+	}
+	const from = Math.max(start, position - 24);
+	const excerpt = source.slice(from, from + 160).split("\n", 1)[0];
+	return `Shared prefix on line ${row}: ${JSON.stringify(excerpt)}. Copy exact text.`;
+}
+
 /** Find a unique match starting on the given original line, or anywhere when omitted. */
 export function exactStart(source: string, old: string, label: string, line?: number): number {
 	let from = 0;
@@ -15,7 +46,7 @@ export function exactStart(source: string, old: string, label: string, line?: nu
 	const first = source.indexOf(old, from);
 	if (first < 0 || first > end) {
 		const where = line === undefined ? "" : ` on line ${line}`;
-		throw new Error(`${label}: old text not found${where}. Re-read the file and copy exact whitespace.`);
+		throw new Error(`${label}: old text not found${where}. ${mismatchHint(source, old)}`);
 	}
 	const second = source.indexOf(old, first + 1);
 	if (second < 0 || second > end) return first;

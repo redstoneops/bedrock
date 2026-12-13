@@ -43,6 +43,10 @@ The example tag stands in for the tag from `read`. A multiline match can extend
 past the selected row. If several matches start on that row, include surrounding
 text. All edits in a batch refer to the same original file.
 
+If the exact text is missing, `code` can point to a similar row or flag
+copied line numbers. It never applies a suggested match. Overlap errors
+refer to the positions in your original `edits` array.
+
 Use the LF line breaks shown by `read` even in files containing both LF and CRLF.
 `code` maps matches back to the original text, preserves untouched
 bytes and reuses local line endings when inserting new rows.

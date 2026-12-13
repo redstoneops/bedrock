@@ -478,9 +478,9 @@ export class MissionApp {
 			return;
 		}
 		this.view.scroll = 0;
-		if (this.view.busy && this.view.layout === "mission") {
+		if (this.view.busy) {
 			this.view.note(`(steering) ${trimmed}`, "user");
-		} else if (!this.view.busy) {
+		} else {
 			// Echo immediately so the unified transcript UI updates the instant the user submits.
 			this.view.note(trimmed, "user");
 			if (this.view.layout === "mission") {

@@ -156,7 +156,11 @@ menu shows **Question waiting**. Press Esc to leave the menu and answer, or fini
 selection first. Multiple workers take turns asking.
 
 Before anything runs, a full-width welcome screen shows the model, access mode, web tools and the main keys.
-Your prompts and steering appear as highlighted `▌` blocks. Tool cards show the action, target,
+Your prompts and steering appear as highlighted `▌` blocks. In both Quick and Mission
+Control, `(steering)` marks an instruction submitted during a running turn. The marker
+records your input. Check the response and tool output for its effect.
+
+Tool cards show the action, target,
 status, time, exit code when available and a short explanation when the model provides one.
 Running commands show up to four recent lines. A completed shell call shows the end of its
 recorded output. Edits highlight added and removed lines. A `preview` label marks a dry run.

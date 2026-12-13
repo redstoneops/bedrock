@@ -78,3 +78,24 @@ it("expires a pending interrupt when a side reply finishes", ({ onTestFinished }
 	terminal.type("\x03");
 	expect(app.view.interruptHint).toContain("to quit");
 });
+
+it("echoes quick steering once without finishing the running turn", ({ onTestFinished }) => {
+	const submitted: string[] = [];
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, layout: "chat", tickMs: 0, onSubmit: (text) => submitted.push(text) });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setBusy(true);
+	const started = app.view.startedAt;
+	for (const key of "Check UTC\r") terminal.type(key);
+	app.tui.renderNow(true);
+	expect(
+		terminal
+			.screen()
+			.join("\n")
+			.match(/\(steering\) Check UTC/g),
+	).toHaveLength(1);
+	expect(submitted).toEqual(["Check UTC"]);
+	expect(app.view.startedAt).toBe(started);
+	expect(app.view.busy).toBe(true);
+});

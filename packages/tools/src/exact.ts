@@ -39,3 +39,43 @@ export function exactStart(source: string, old: string, label: string, line?: nu
 		`${label}: ambiguous old text at lines ${rows.join(", ")}${offset >= 0 ? ", …" : ""}. Set line to the intended start or include surrounding text.`,
 	);
 }
+
+/**
+ * Apply sorted, disjoint LF-view offsets without rewriting the surrounding bytes.
+ * Concept from OpenCode's tool/plugin/edit.ts (MIT). Walk CRLFs once instead of
+ * storing an offset per newline and retain each replaced line's own ending.
+ */
+export function applyTextSpans(source: string, spans: { start: number; end: number; replacement: string }[]): string {
+	let extra = 0;
+	let crlf = source.indexOf("\r\n");
+	const rawOffset = (index: number) => {
+		while (crlf >= 0 && crlf < index + extra) {
+			extra++;
+			crlf = source.indexOf("\r\n", crlf + 2);
+		}
+		return index + extra;
+	};
+
+	const chunks: string[] = [];
+	let cursor = 0;
+	for (const span of spans) {
+		const start = rawOffset(span.start);
+		const end = rawOffset(span.end);
+		let search = start;
+		let local = "\n";
+		const adapted = span.replacement.replaceAll("\n", () => {
+			if (search < end) {
+				const next = source.indexOf("\n", search);
+				// A new break borrows the current line ending, or the previous one at EOF.
+				const reference = next === -1 ? source.lastIndexOf("\n", search - 1) : next;
+				local = source[reference - 1] === "\r" ? "\r\n" : "\n";
+				search = next < 0 ? end : next + 1;
+			}
+			return local;
+		});
+		chunks.push(source.slice(cursor, start), adapted);
+		cursor = end;
+	}
+	chunks.push(source.slice(cursor));
+	return chunks.join("");
+}

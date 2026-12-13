@@ -15,6 +15,11 @@ To delete that range use `CUT 12*=14*` with no body. An invalid directive
 rejects the whole batch and identifies the offending patch row. For literal
 text that looks like an edit directive, use `code`.
 
+`edit` keeps the UTF-8 byte order mark at the start of a nonempty file and
+preserves the original ending on each surviving row. Insertions use the
+ending of their anchor. This follows the per-line approach in
+[Codex's text file reader](https://github.com/openai/codex/blob/9596d6e4c133bab37753d10b1595fc7c8d772d38/codex-rs/apply-patch/src/text_file.rs).
+
 ## Editing repeated text
 
 Read the file first and pass its tag to `code`. When the same expression appears
@@ -29,6 +34,13 @@ select an occurrence using the original 1-based line numbers.
 The example tag stands in for the tag from `read`. A multiline match can extend
 past the selected row. If several matches start on that row, include surrounding
 text. All edits in a batch refer to the same original file.
+
+Use the LF line breaks shown by `read` even in files containing both LF and CRLF.
+`code` maps matches back to the original text, preserves untouched
+bytes and reuses local line endings when inserting new rows.
+
+The mapping takes inspiration from [OpenCode's edit tool](https://github.com/anomalyco/opencode/blob/1477694554e563b48e05301831aadf330353119a/packages/core/src/tool/plugin/edit.ts)
+and its handling of mixed line endings.
 
 ## Replacing a file
 

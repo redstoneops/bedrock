@@ -42,6 +42,38 @@ beforeEach(() => {
 afterEach(() => rmSync(ctx.workspace, { recursive: true, force: true }));
 
 describe("code", () => {
+	it("uses the normalized read view and preserves mixed endings outside and inside each edit", async () => {
+		const source = "\ufeff// ação 📚\r\nexport const a = 0;\n// café\r\nexport const b = 0;\n// end";
+		writeFileSync(file(), source);
+		const code = createCodeTool(ctx);
+		const result = await code.execute("mixed", {
+			...base,
+			tag: contentTag(source),
+			edits: [
+				{ old: "b = 0;\n// end", new: "b = 1;\n// end", line: 4 },
+				{ old: "a = 0;\n// café\n", new: "a = 1;\n// café\n" },
+			],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ additions: 2, deletions: 2 });
+		expect(contents()).toBe(source.replaceAll("= 0", "= 1"));
+	});
+
+	it.each([
+		["one\r\ntwo", "two", "two\nthree", "one\r\ntwo\r\nthree"],
+		["one\ntwo\r\n", "two", "two\nthree", "one\ntwo\r\nthree\r\n"],
+		["a\r\nb\nc\r\n", "\nb\n", "\nβ\n", "a\r\nβ\nc\r\n"],
+	])("borrows local endings for inserted breaks in %j", async (source, old, replacement, expected) => {
+		writeFileSync(file(), source);
+		const result = await createCodeTool(ctx).execute("local", {
+			...base,
+			tag: contentTag(source),
+			edits: [{ old, new: replacement }],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(contents()).toBe(expected);
+	});
+
 	it("lists duplicate lines and accepts a unique start on the chosen original line", async () => {
 		const source = "first()\r\n  return 0\r\nsecond()\r\n  return 0\r\n";
 		writeFileSync(file(), source);

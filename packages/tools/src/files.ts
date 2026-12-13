@@ -182,7 +182,6 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 				relative: string;
 				before: string;
 				after: string;
-				newline: string;
 			}> = [];
 			const targets = new Set<string>();
 			for (const section of parsed.sections) {
@@ -202,8 +201,7 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 					return failure(`not approved: ${permission.reason}`);
 				}
 				if (!existsSync(resolved.absolute)) return failure(`file not found: ${resolved.relative}`);
-				const raw = readFileSync(resolved.absolute, "utf8");
-				const before = normalize(raw);
+				const before = readFileSync(resolved.absolute, "utf8");
 				const applied = applySection(before, section);
 				if (!applied.ok) {
 					const fresh = currentHeader(ctx.workspace, resolved.relative);
@@ -214,7 +212,6 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 					relative: resolved.relative,
 					before,
 					after: applied.content,
-					newline: raw.match(/\r?\n/)?.[0] ?? "\n",
 				});
 			}
 
@@ -226,8 +223,7 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			let deletions = 0;
 			for (const plan of planned) {
 				const change = reviewChange(plan.relative, plan.before, plan.after);
-				if (plan.before !== plan.after)
-					writeFileSync(plan.absolute, plan.after.replaceAll("\n", plan.newline), "utf8");
+				if (plan.before !== plan.after) writeFileSync(plan.absolute, plan.after, "utf8");
 				additions += change.additions;
 				deletions += change.deletions;
 				report += `${plan.relative}: +${change.additions} -${change.deletions}\n${change.preview}`;

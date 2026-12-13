@@ -182,6 +182,24 @@ describe("parsePatch and applySection", () => {
 
 describe("file tools", () => {
 	it.each([
+		["// ação\r\nold\n// café\r\n// tail\n", "PUT 2\nnew", "// ação\r\nnew\n// café\r\n// tail\n"],
+		["one\ntwo\r\nthree\nfour", "PUT 2.=3\nsecond\nthird", "one\nsecond\r\nthird\nfour"],
+		["one\r\ntwo\nthree", "CUT 1\nINS.POST 2\nextra", "two\nextra\nthree"],
+		["\ufeffold\r\n// café 🚀\r\n", "PUT 1\nnew", "\ufeffnew\r\n// café 🚀\r\n"],
+		["\ufeffold\n", "PUT .<\nfirst", "\ufefffirst\nold\n"],
+		["\ufeffold\n", "PUT 1\n\ufeffnew", "\ufeffnew\n"],
+		["\ufeffold\n", "CUT 1", ""],
+	])("preserves the original rows and BOM for %j with %j", async (source, op, expected) => {
+		const root = workspace({ "file.txt": source });
+		const result = await createEditTool(context(root)).execute("layout", {
+			patch: `¶file.txt#${contentTag(source)}\n${op}`,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(root, "file.txt"))).toEqual(Buffer.from(expected));
+		expect(result.details).toMatchObject({ tag: contentTag(expected) });
+	});
+
+	it.each([
 		["CUT 373*=377", "CUT 373*=377*"],
 		["PUT 267*=283*", "PUT 267.=283"],
 		["PUT 267.=283.", "PUT 267.=283"],

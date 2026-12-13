@@ -293,7 +293,8 @@ export type ApplyResult =
 export function applySection(content: string, section: ParsedSection): ApplyResult {
 	const normalized = normalize(content);
 	const hadFinalNewline = normalized.endsWith("\n");
-	const lines = splitLines(normalized);
+	const bom = content.startsWith("\ufeff");
+	const lines = splitLines(bom ? normalized.slice(1) : normalized);
 	const tag = contentTag(normalized);
 	if (section.tag && section.tag !== tag) {
 		return {
@@ -357,18 +358,27 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 	}
 
 	const output: string[] = [];
+	// Keep the ending of each surviving original row. The idea of tracking
+	// individual endings comes from Codex apply-patch/text_file.rs (Apache-2.0).
+	const endings = content.match(/\r?\n/g) ?? [];
+	const emit = (rows: string[], start: number, end = start) => {
+		for (const [offset, row] of rows.entries()) {
+			const index = Math.min(start + offset, end);
+			output.push(row, endings[index] ?? endings.at(-1) ?? "\n");
+		}
+	};
 	const preview: string[] = [];
 	let added = 0;
 	let removed = 0;
 	if (startInsert.length > 0) {
-		output.push(...startInsert);
+		emit(startInsert, 0);
 		added += startInsert.length;
 	}
 	for (let index = 0; index < lines.length; index++) {
 		const lineNumber = index + 1;
 		if (before.has(lineNumber)) {
 			const inserted = before.get(lineNumber) ?? [];
-			output.push(...inserted);
+			emit(inserted, index);
 			added += inserted.length;
 		}
 		if (deletes.has(lineNumber)) {
@@ -380,26 +390,26 @@ export function applySection(content: string, section: ParsedSection): ApplyResu
 			for (const newLine of replacement.lines) preview.push(`+${newLine}`);
 			removed += replacement.end - lineNumber + 1;
 			added += replacement.lines.length;
-			output.push(...replacement.lines);
+			emit(replacement.lines, index, replacement.end - 1);
 			index = replacement.end - 1;
 		} else {
-			output.push(lines[index]);
+			output.push(lines[index], endings[index] ?? endings.at(-1) ?? "\n");
 		}
 		const lastLine = index + 1;
 		if (after.has(lastLine)) {
 			const inserted = after.get(lastLine) ?? [];
-			output.push(...inserted);
+			emit(inserted, index);
 			added += inserted.length;
 		}
 	}
 	if (endInsert.length > 0) {
-		output.push(...endInsert);
+		emit(endInsert, lines.length - 1);
 		added += endInsert.length;
 	}
 
-	const terminate = output.length > 0 && (hadFinalNewline || !lines.length || output.at(-1) === "");
-	const content2 = output.join("\n") + (terminate ? "\n" : "");
-	return { ok: true, content: content2, preview: preview.join("\n"), added, removed };
+	if (output.length && lines.length && !hadFinalNewline && output.at(-2) !== "") output.pop();
+	const prefix = bom && output.length && !output[0].startsWith("\ufeff") ? "\ufeff" : "";
+	return { ok: true, content: prefix + output.join(""), preview: preview.join("\n"), added, removed };
 }
 
 /** Reads a file as LF-normalized text. */

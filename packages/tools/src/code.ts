@@ -17,7 +17,7 @@ import type { AgentTool, AgentToolParams } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
-import { exactStart } from "./exact.ts";
+import { applyTextSpans, exactStart } from "./exact.ts";
 import { contentTag, normalize, sectionHeader } from "./hashline.ts";
 import { failure, resolveInside, type ToolContext, text } from "./types.ts";
 
@@ -49,28 +49,24 @@ type CodeParams = AgentToolParams<typeof codeParameters>;
 const MAX_BYTES = 10 * 1024 * 1024;
 
 function replaceSpans(source: string, edits: NonNullable<CodeParams["edits"]>): string {
-	const newline = source.match(/\r?\n/)?.[0] ?? "\n";
-	const adapt = (value: string) => normalize(value).replaceAll("\n", newline);
+	const view = normalize(source);
 	const spans = edits
 		.map((edit, index) => {
 			const label = `edit ${index + 1}`;
 			if (!edit.old || typeof edit.new !== "string")
 				throw new Error(`${label}: supply non-empty old and a literal new string`);
-			const old = adapt(edit.old);
-			const start = exactStart(source, old, label, edit.line);
-			return { start, end: start + old.length, replacement: adapt(edit.new), label };
+			const old = normalize(edit.old);
+			const start = exactStart(view, old, label, edit.line);
+			return { start, end: start + old.length, replacement: normalize(edit.new), label };
 		})
 		.sort((a, b) => a.start - b.start);
 
-	const chunks: string[] = [];
 	let cursor = 0;
 	for (const span of spans) {
 		if (span.start < cursor) throw new Error(`${span.label}: overlapping edits. Combine them into one replacement.`);
-		chunks.push(source.slice(cursor, span.start), span.replacement);
 		cursor = span.end;
 	}
-	chunks.push(source.slice(cursor));
-	return chunks.join("");
+	return applyTextSpans(source, spans);
 }
 
 // Check every component, including dangling links and parents of new files.

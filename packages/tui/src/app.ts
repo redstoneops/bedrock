@@ -70,7 +70,8 @@ export class MissionApp {
 	readonly terminal: Terminal;
 	readonly tui: TuiMainScreen;
 	readonly cockpit: MissionControl;
-	readonly editor: Editor;
+	readonly #mainEditor: Editor;
+	readonly #sideEditor: Editor;
 	#replyEditor?: Editor;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
@@ -99,22 +100,25 @@ export class MissionApp {
 		this.tui = new TuiMainScreen(this.terminal);
 		this.cockpit = new MissionControl(this.view);
 		this.cockpit.input = false;
-		this.editor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		this.#mainEditor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
+		this.#sideEditor = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
 		const commands = new CombinedAutocompleteProvider(
 			commandsFor(this.view.layout).map(({ name, description }) => ({ name, description })),
 			process.cwd(),
 			null,
 		);
-		this.editor.setAutocompleteProvider({
-			triggerCharacters: ["/"],
-			getSuggestions: (lines, row, col, options) =>
-				!this.#answer && row === 0 && /^\/\S*$/.test(lines[0]?.slice(0, col))
-					? commands.getSuggestions(lines, row, col, { ...options, force: false })
-					: Promise.resolve(null),
-			applyCompletion: (...args) => commands.applyCompletion(...args),
-		});
-		this.editor.onSubmit = (text) => this.#submit(text);
-		for (const entry of options.history ?? []) this.editor.addToHistory(entry);
+		for (const editor of [this.#mainEditor, this.#sideEditor]) {
+			editor.setAutocompleteProvider({
+				triggerCharacters: ["/"],
+				getSuggestions: (lines, row, col, options) =>
+					!this.#answer && row === 0 && /^\/\S*$/.test(lines[0]?.slice(0, col))
+						? commands.getSuggestions(lines, row, col, { ...options, force: false })
+						: Promise.resolve(null),
+				applyCompletion: (...args) => commands.applyCompletion(...args),
+			});
+			editor.onSubmit = (text) => this.#submit(text);
+			for (const entry of options.history ?? []) editor.addToHistory(entry);
+		}
 		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
@@ -125,6 +129,19 @@ export class MissionApp {
 		this.tui.addChild(this.editor);
 		this.tui.setFocus(this.editor);
 		this.tui.addInputListener((data) => this.#globalKey(data));
+	}
+
+	/** The main prompt and Side Chat have independent undo, cursor and paste state. */
+	get editor(): Editor {
+		return this.view.sideChat.focus === "sidechat" ? this.#sideEditor : this.#mainEditor;
+	}
+
+	#focusChat(focus: "sidechat" | "main"): void {
+		if (focus === this.view.sideChat.focus || this.#replyEditor) return;
+		this.tui.removeChild(this.editor);
+		this.view.sideChat.focus = focus;
+		this.tui.addChild(this.editor);
+		this.tui.setFocus(this.editor);
 	}
 
 	/** Takes over the terminal. */
@@ -394,7 +411,8 @@ export class MissionApp {
 		if (trimmed.length === 0) return;
 		// A user may inadvertently paste a credential as a login argument.
 		if (!/^\/login(?:\s|$)/i.test(trimmed)) {
-			this.editor.addToHistory(trimmed);
+			this.#mainEditor.addToHistory(trimmed);
+			this.#sideEditor.addToHistory(trimmed);
 			this.#options.onHistory?.(trimmed);
 		}
 		if (trimmed.startsWith("/")) {
@@ -479,19 +497,19 @@ export class MissionApp {
 				const arg = args.trim();
 				if (arg === "close" || arg === "off") {
 					this.view.sideChat.open = false;
-					this.view.sideChat.focus = "main";
+					this.#focusChat("main");
 				} else if (arg === "clear") {
 					this.view.sideChat.messages = [];
 				} else if (arg === "main") {
-					if (this.view.sideChat.open) this.view.sideChat.focus = "main";
+					if (this.view.sideChat.open) this.#focusChat("main");
 				} else if (arg) {
 					this.view.sideChat.open = true;
-					this.view.sideChat.focus = "sidechat";
+					this.#focusChat("sidechat");
 					this.view.sideChat.messages.push({ role: "user", text: arg });
 					this.#options.onSideChat?.(arg);
 				} else {
 					this.view.sideChat.open = !this.view.sideChat.open;
-					this.view.sideChat.focus = this.view.sideChat.open ? "sidechat" : "main";
+					this.#focusChat(this.view.sideChat.open ? "sidechat" : "main");
 				}
 				break;
 			}
@@ -620,7 +638,7 @@ export class MissionApp {
 				return { consume: true };
 			}
 			if (this.view.sideChat.open && this.view.sideChat.focus === "sidechat") {
-				this.view.sideChat.focus = "main";
+				this.#focusChat("main");
 				this.tui.requestRender();
 				return { consume: true };
 			}
@@ -635,11 +653,12 @@ export class MissionApp {
 			return undefined;
 		}
 		if (matchesKey(data, "ctrl+o")) {
+			if (this.#answer) return { consume: true };
 			if (!this.view.sideChat.open) {
 				this.view.sideChat.open = true;
-				this.view.sideChat.focus = "sidechat";
+				this.#focusChat("sidechat");
 			} else {
-				this.view.sideChat.focus = this.view.sideChat.focus === "sidechat" ? "main" : "sidechat";
+				this.#focusChat(this.view.sideChat.focus === "sidechat" ? "main" : "sidechat");
 			}
 			this.tui.requestRender();
 			return { consume: true };

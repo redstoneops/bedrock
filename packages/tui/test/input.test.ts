@@ -93,3 +93,52 @@ describe("editor navigation", () => {
 		expect(app.editor.getCursor().col).toBe(0);
 	});
 });
+
+describe("independent side chat drafts", () => {
+	it("routes drafts to their own target after switching focus repeatedly", async ({ onTestFinished }) => {
+		const terminal = new VirtualTerminal(100, 28);
+		const main: string[] = [];
+		const side: string[] = [];
+		const app = new MissionApp({
+			terminal,
+			tickMs: 0,
+			onSubmit: (text) => main.push(text),
+			onSideChat: (text) => side.push(text),
+		});
+		onTestFinished(() => app.stop());
+		app.start();
+		app.setBusy(true);
+		app.editor.setText("Check cities");
+		terminal.type("\x1b[H");
+		terminal.type("\x0f");
+		expect(app.editor.getText()).toBe("");
+		app.editor.setText("Which cities?");
+		terminal.type("\x0f");
+		terminal.type("!");
+		expect(app.editor.getText()).toBe("!Check cities");
+		terminal.type("\x0f");
+		expect(app.editor.getText()).toBe("Which cities?");
+		const answer = app.ask("Which port?");
+		terminal.type("\x0f");
+		for (const key of "5432\r") terminal.type(key);
+		await expect(answer).resolves.toBe("5432");
+		terminal.type("\r");
+		expect(side).toEqual(["Which cities?"]);
+		expect(main).toEqual([]);
+		terminal.type("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		terminal.type("\r");
+		expect(main).toEqual(["!Check cities"]);
+	});
+
+	it("keeps each editor's paste markers when the split is closed", ({ onTestFinished }) => {
+		const { app, terminal } = setup();
+		onTestFinished(() => app.stop());
+		const text = "text with multiple lines\n".repeat(15);
+		terminal.type(`\x1b[200~${text}\x1b[201~`);
+		terminal.type("\x0f");
+		for (const key of "/sidechat close\r") terminal.type(key);
+		expect(app.view.sideChat.open).toBe(false);
+		expect(app.editor.getExpandedText()).toBe(text);
+	});
+});

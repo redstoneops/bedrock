@@ -68,7 +68,9 @@ the result and exits with code 1 for these responses. Only a verified pass retur
 ## Layout
 
 Mission Control keeps the main transcript at full width. The activity row stays directly below the
-header while the mission runs. Side Chat opens a second pane on demand.
+header while the mission runs. Side Chat opens a second pane on demand. Press Ctrl+O to
+switch between the main prompt and Side Chat. Each keeps its own unsent text, cursor
+position and undo history. Esc in Side Chat returns to the main prompt.
 
 ```
 ◆ Bedrock · execute · <goal>                                    ◆ auto · ▰▱▱▱▱▱ $0.42/$20.00

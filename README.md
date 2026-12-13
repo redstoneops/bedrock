@@ -1,88 +1,187 @@
-# Bedrock
+<p align="center">
+  <a href="https://github.com/redstoneops"><img width="84" alt="Redstone Operations" src="https://raw.githubusercontent.com/redstoneops/.github/main/profile/assets/avatar.png"></a>
+</p>
+<h1 align="center">Bedrock</h1>
+<p align="center"><strong>A terminal coding agent that shows what passed, on which tree, and what remains unverified.</strong></p>
+<p align="center">
+  <a href="#quick-start">First run</a> ·
+  <a href="docs/tui.md">Commands</a> ·
+  <a href="#what-counts-as-done">Philosophy</a> ·
+  <a href="docs/lab.md">Benchmarks</a> ·
+  <a href="docs/sdk.md">SDK</a> ·
+  <a href="https://github.com/redstoneops/bedrock/actions/workflows/ci.yml">CI</a>
+</p>
 
-**Agents that stand on verified ground.**
-
-Bedrock is a terminal coding-agent harness for extremely hard, long-horizon tasks — multi-day refactors,
-paper reimplementations, distributed-systems debugging, ports, performance work, Terminal-Bench-class
-tasks. It optimizes for **success rate first**, cost second, latency third.
-
-> Nothing is done until it is verified, with evidence, by someone who didn't do the work.
-
-## Why
-
-Harness design changes outcomes as much as model choice does. On the same benchmark, the same model
-swings 15–20+ points depending on the harness around it. Most harnesses are built for interactive
-pair programming, where "done" means "the model stopped talking". Bedrock is built for tasks where
-being right matters more than being fast, and where false completion is the worst failure mode.
-
-## The premise
-
-Every claim the agent makes about the world — *the bug is in X*, *the tests pass*, *the task is done* —
-must be backed by evidence the harness can check. So Bedrock:
-
-1. **Verifies first.** The task is compiled into a *Gate* (checks, invariants, rubric, hidden holdout)
-   before any solution is written. "Done" means the gate passes, not that the model says so.
-2. **Keeps a Ledger.** Facts, hypotheses, decisions, risks and the evidence behind each one, queryable
-   out of the prompt. Claims without evidence get flagged.
-3. **Treats context as a variable.** History, files and logs live in an event log and a persistent
-   kernel; the prompt holds a *view* of state, not the whole transcript.
-4. **Spends compute where uncertainty is.** A budget controller chooses between continuing, refining,
-   branching to a different approach, widening to parallel workers, or escalating models.
-5. **Is durable.** Event-sourced sessions, checkpoints, crash recovery — a hard task can survive a
-   `kill -9` hours in.
-6. **Compounds carefully.** Lessons become versioned playbook deltas, checked against held-out evals
-   and rollback-able, never silent self-modification.
-7. **Is nice to live in.** A Mission Control TUI for watching, steering and auditing long runs.
-
-## Building on pi
-
-Bedrock does not rewrite pi. It depends on pi's published packages for the agent loop, providers and
-TUI ([ADR-0001](docs/adr/0001-build-on-pi.md)):
-
-- [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) — unified providers
-- [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) — agent loop
-- [`@earendil-works/pi-tui`](https://www.npmjs.com/package/@earendil-works/pi-tui) — differential-rendering TUI
-
-Ideas are studied from [oh-my-pi](https://github.com/can1357/oh-my-pi),
-[prime-agent](https://github.com/PrimeIntellect-ai/prime-agent) and
-[codex](https://github.com/openai/codex) — see [docs/refs.md](docs/refs.md). No code is imported from
-them.
+![Bedrock Mission Control with the sign-in options, offline preview and active access mode](docs/assets/mission-control.png)
 
 ## Quick start
 
+Use Node.js 22.19 or newer, npm, Git and Bash. Start in a checkout you trust.
+
 ```sh
-npm install
-npm run bedrock                     # Mission Control: Ctrl+P opens the command picker
-npm run bedrock -- run --goal "make the failing tests pass" --gate "npm test"
-npm run bedrock -- quick "rename foo to bar in src/"
-npm run bedrock -- lab run          # smoke suite with an independent holdout evaluator
+git clone https://github.com/redstoneops/bedrock
+cd bedrock
+npm ci
+npm run bedrock
 ```
 
-On first launch, use `/login` to pick a provider and sign in. Select a configured model with
-`/model`. `/goal <task>` starts a verified mission; `/plan <task>` previews the local workflow
-without calling a model. For non-interactive runs, use a stored login or the provider's API-key
-environment variable. For another repository, run `node /path/to/bedrock/packages/cli/bin/bedrock.js`
-from that repository's root.
+**Commands run as your OS user by default, with network access and no tool approval prompts.**
+Type `/sandbox` to save the protected worker policy for this project. Use `--sandbox` for one launch.
+Check `/sandbox status` for the actual backend. On hosts without Seatbelt or a configured container,
+only the tool policy applies. Gate commands and trusted JavaScript extensions run on the host.
+Read the [access guide](docs/security.md) before opening an unfamiliar project.
 
-Install a local `SKILL.md` with `npm run bedrock -- skills add ./path/to/skill`. Pick it with
-`/skill` or pass `--skill <name>` to `run` or `quick`. Installing a skill does not activate it.
+Press **Ctrl+P** to search commands. Try `/plan Fix the failing test` offline. For a cloud model, use
+`/login` and pick a model. For a local model, start Ollama, LM Studio or llama.cpp and select it
+with `/providers local`. Use a model that supports tool calls. See [provider setup](docs/configuration.md).
 
-The agent runs commands, writes project files and searches the web freely. Destructive commands and the
-first network use open a popup: Allow, Don't allow, or Allow all. `--no-sandbox` drops the OS sandbox;
-`--dangerously-skip-permissions` also stops asking. `--hours N` lets a mission keep working for N hours.
+To work in another repository, run the launcher from that repository's root. From the Bedrock checkout,
+save the path in your current shell first.
 
-For public research, use `--web` with `BRAVE_SEARCH_API_KEY` and/or `--web-host <hostname>` to
-read public documentation. See [web research](docs/tools.md#web-research).
+```sh
+bedrock="$PWD/packages/cli/bin/bedrock.js"
+cd /path/to/your-project
+node "$bedrock"
+```
 
-What happens on `run`: the repo is scouted, a gate is compiled from its own test/build/lint commands plus
-your `--gate`, one worker attacks it in an isolated git worktree, an independent verifier runs the gate (and
-any holdout), and only a verified result is applied to your checkout. If the first attempt fails, the budget
-policy refines, branches to a different approach, or widens to parallel workers with distinct strategies.
-Every mission ends with `.bedrock/missions/<id>/proof.md`.
+| Type in Mission Control | What happens |
+| --- | --- |
+| `/skill test-first` | Load the bundled guide for reproducing a failure and testing the fix. |
+| `/goal Fix the parser when the last field is empty` | Start a mission with a verification gate. |
+| `/cheering-goal Fix the parser when the last field is empty` | Add feedback in Brazilian Portuguese after each verified attempt. |
+| `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
+| `/resume` · `/fork` | Reopen saved work or branch from a session. |
+| `/shortcuts` · `/help model` | Find shortcuts or search the command catalog. |
 
-Requirements: Node >= 22.19 (developed on Node 26), npm.
+**Press Ctrl+C twice within 1.5 seconds** to interrupt work or quit an idle terminal.
+The first press shows a reminder. Esc still closes menus or interrupts work directly.
+Pipes and CI keep single-signal cancellation.
 
-## Layout
+## What counts as done
+
+A worker can say “fixed” after changing a subtraction to an addition. The reviewer needs to know
+which test ran, whether it tested the right thing and whether the patch on disk is the one that passed.
+Bedrock gives those decisions to different parts of the system.
+
+1. **Define success before editing.** The [gate](docs/gate.md) combines detected project commands,
+   explicit `--gate` requirements and optional hidden checks. Choose at least one check that fails
+   on the original bug. A test suite that misses the bug can still pass.
+2. **Give each approach a place to fail.** In a Git project, workers start from a snapshot of the
+   checkout in separate worktrees. The [ledger](docs/context.md) records observations and decisions.
+   A worker can use the visible checks to refine a candidate. Outside Git, edits happen in place.
+3. **Verify the exact candidate.** A worker's `finish` starts verification. A pass requires complete
+   execution evidence for the expected gate and tree. A model reviewer can block a result. It cannot
+   turn a failed command into a pass. Replacing a pinned test script with `exit 0` breaks the evidence.
+4. **Persist with a reason.** After a failed round, keep the strongest candidates and record what
+   failed. A retry can continue a useful patch, try a different approach or widen the search.
+   [Checkpoints](docs/loop.md) are reusable only when the task, checkout, context and checks match.
+5. **Verify delivery.** Compare the checkout again before applying the winner. Concurrent edits or
+   failed delivery leave the mission `unverified`. Review `.bedrock/missions/<id>/proof.md` or
+   consume `proof.json` to see checks, tree identity, risks, cost and delivery details.
+
+The deterministic part is the decision over recorded evidence. Model output, external services and
+flaky test programs can vary. A passing gate covers its checks. It cannot prove every claim in a
+conversation. This is why the [lab](docs/lab.md) can still report a **false completion** when a
+separate evaluator finds a case the mission missed.
+
+### Feedback between attempts
+
+`/cheering-goal` asks the configured advisor model for one measured strength and one next step.
+The next round receives the latest suggestion. The last note stays in the proof. This costs one
+extra model request per attempt. If the response is missing or invalid, Bedrock generates a short
+local note from the counts. Feedback has no vote in selection.
+
+In this scripted run the worker fixed addition. The advisor suggested testing zero and negative
+numbers. The proof still flags the absence of independent holdouts.
+
+![Terminal showing one verified check, advisor feedback in Portuguese and a warning about missing holdouts](docs/assets/cheering-goal.png)
+
+## Try it without a model account
+
+From the Bedrock checkout, run the [offline SDK example](packages/sdk/examples/offline.mjs).
+Both scripted workers claim success. The visible check only tests that a file exists.
+The hidden check reads its value.
+
+```sh
+npm run demo -w @bedrock/sdk
+```
+
+```text
+Worker wrote 41 and claimed success. Visible check passed, holdout failed. Verdict partial.
+Worker wrote 42 and claimed success. Visible check passed, holdout passed. Verdict passed.
+Independent check passed on the project. Only 42 was applied.
+```
+
+The [verdict benchmark](docs/lab.md) exercises the selector and final-state function directly.
+One case prints the expected text and exits with status 1. Another replays a result that omits
+a required check. Run the same 25 cases with the command below.
+
+```sh
+node --conditions=bedrock-source packages/lab/test/verdicts.ts
+```
+
+| Fixed regression set | [Baseline](https://github.com/redstoneops/bedrock/commit/26f3d93) | Updated |
+| --- | ---: | ---: |
+| Cases where both decisions were correct | 6/25 | 25/25 |
+| Invalid executions reported as passed | 7/10 | 0/10 |
+| Inconsistent replays reported as passed | 11/11 | 0/11 |
+| Valid controls reported as passed | 4/4 | 4/4 |
+
+These figures measure specific verification regressions. They give no estimate of a model's
+success rate on real software tasks.
+
+## From a failing test to a pull request
+
+Run from the target project. Replace the goal and test command with the regression you need.
+A budget limits long runs. `--resume` can continue a compatible checkpoint.
+
+```sh
+node "$bedrock" run --skill debug-regression --skill test-first \
+  --goal "Preserve an empty final CSV field" --gate "npm test" \
+  --hours 2 --max-usd 10 --pr
+```
+
+On `main`, `master`, a known default branch or a detached HEAD, delivery creates a feature branch.
+An existing feature branch stays active. Without delivery flags you review the local changes.
+`--commit` records just the verified delta. `--pr` also pushes and opens a GitHub pull request with
+`gh`. If the publishable tree differs from the verified candidate, publication stops.
+`--pr --auto-merge` asks GitHub to merge the reviewed commit when repository rules allow it.
+The [author cannot approve their own PR](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
+See [Git delivery](docs/git.md) for dirty checkouts, branch history and failure recovery.
+
+## Extend Bedrock
+
+- **Project knowledge.** Keep rules in `AGENTS.md`, context in `.agents/CONTEXT.md` or
+  `.bedrock/CONTEXT.md`, and reusable workflows under `.agents/skills/` or `.bedrock/skills/`.
+  The [four included skills](docs/skills.md) cover repository mapping, testing, debugging and PR review.
+- **JavaScript.** Load a reviewed file explicitly with `--extension ./quality.mjs`.
+  [Extensions](docs/extensions.md) add guidance, visible checks, holdouts and event observers.
+- **Node SDK.** Use [`createBedrock`](docs/sdk.md) for full missions or `createVerifier` to check
+  work produced by your own agent. The SDK builds and links locally from this monorepo.
+
+## Design references
+
+[OpenAI's harness engineering report](https://openai.com/index/harness-engineering/) explains
+why an agent needs navigable project knowledge and enforceable checks. Bedrock separates short
+project instructions from task-specific guides. [Anthropic's work on long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)
+informs the handoff between rounds. [StrongDM's software factory](https://www.strongdm.com/blog/the-strongdm-software-factory-building-software-with-ai)
+illustrates the value of reserving scenarios for evaluation. For a talk and practical examples
+of managing context, see [Advanced Context Engineering for Coding Agents](https://www.humanlayer.dev/blog/advanced-context-engineering).
+
+Bedrock builds on pi's published [agent loop](https://www.npmjs.com/package/@earendil-works/pi-agent-core),
+[model interface](https://www.npmjs.com/package/@earendil-works/pi-ai) and
+[terminal UI](https://www.npmjs.com/package/@earendil-works/pi-tui). See the [reference map](docs/refs.md)
+for comparisons with oh-my-pi, prime-agent and Codex.
+
+## Contribute
+
+Run `npm run check`, `npm test` and `npm run build`. For the external SDK consumer, run
+`npm run test:consumer -w @bedrock/sdk`. Start with [AGENTS.md](AGENTS.md) and the
+[architecture](docs/architecture.md). Read the [decision records](docs/adr/) before changing
+the verifier or isolation model.
+
+<details>
+<summary>Package map</summary>
 
 | Package | What it owns |
 | --- | --- |
@@ -102,12 +201,8 @@ Requirements: Node >= 22.19 (developed on Node 26), npm.
 | `@bedrock/tui` | Mission Control |
 | `@bedrock/lab` | Benchmarks, ablations, meta-harness (Beacon, Anvil) |
 | `@bedrock/cli` | `bedrock` / `br` |
+| `@bedrock/sdk` | Embedded agents, event subscribers and stand-alone verification |
 
-## Docs
+</details>
 
-- [Architecture](docs/architecture.md) · [The loop](docs/loop.md) · [Gates](docs/gate.md) · [Verification](docs/verification.md) · [Context & ledger](docs/context.md) · [TUI](docs/tui.md) · [Lab](docs/lab.md)
-- [Configuration](docs/configuration.md) · [Integrity & security](docs/security.md) · [Reference repos](docs/refs.md) · [Progress](docs/progress.md)
-- [ADRs](docs/adr/) · [Product requirements](PRD.md)
-- Building agents should start at [AGENTS.md](AGENTS.md) and `.agents/skills/`.
-
-MIT licensed. See [NOTICE.md](NOTICE.md) for ideas adapted from other projects.
+[Redstone Operations](https://github.com/redstoneops) · [MIT license](LICENSE) · [Attribution](NOTICE.md)

@@ -1,6 +1,7 @@
 // Refresh provider catalogs in place so listing and model resolution share the same IDs.
 
 import type { Model, Models, MutableModels, Provider, RefreshModelsContext } from "@earendil-works/pi-ai";
+import { isLocalProvider } from "./local.ts";
 
 type Entry = Record<string, unknown>;
 type Catalog = { url: string; headers: Record<string, string>; field: string; id: string };
@@ -191,9 +192,20 @@ export async function refreshModelCatalog(
 ): Promise<void> {
 	const timeout = AbortSignal.timeout(6000);
 	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-	const result = await models.refresh({ providers: options.providers, force: true, signal });
+	// A generic catalog refresh must never probe ports on the user's machine.
+	const providers =
+		options.providers ??
+		models
+			.getProviders()
+			.map(({ id }) => id)
+			.filter((id) => !isLocalProvider(id));
+	const result = await models.refresh({ providers, force: true, signal });
 	options.signal?.throwIfAborted();
 	for (const provider of result.errors.keys())
-		options.note?.(`${provider}: live model discovery failed; using the local catalog.`);
+		options.note?.(
+			isLocalProvider(provider)
+				? `Cannot list models at ${models.getProvider(provider)?.baseUrl}. Start ${models.getProvider(provider)?.name} and retry /model ${provider}.`
+				: `${provider}: live model discovery failed; using the local catalog.`,
+		);
 	if (result.aborted) options.note?.("Model discovery timed out; using available catalog entries.");
 }

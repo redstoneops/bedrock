@@ -196,3 +196,52 @@ it("persists /model globally across all roles and updates app.view.model immedia
 		rmSync(home, { recursive: true, force: true });
 	}
 });
+
+it.each(["mission", "chat"] as const)(
+	"marks /cheering-goal as an explicit mission and guards empty or busy requests in %s",
+	(layout) => {
+		const terminal = new VirtualTerminal(100, 28);
+		const goals: Array<[string, boolean]> = [];
+		const app: MissionApp = new MissionApp({
+			layout,
+			terminal,
+			tickMs: 0,
+			onCommand: (command, args) =>
+				missionCommand(app, command, args, {
+					workspace: process.cwd(),
+					start: (goal, cheering) => goals.push([goal, cheering]),
+				}),
+		});
+		app.start();
+		try {
+			const submit = (line: string) => {
+				for (const char of line) terminal.type(char);
+				terminal.type("\r");
+			};
+			submit("/help cheering");
+			expect(app.view.panel?.lines.join("\n")).toContain("/cheering-goal <goal>");
+			submit("/cheering-goal");
+			submit("/cheering-goal fix the parser");
+			app.setBusy(true);
+			submit("/cheering-goal duplicate");
+			expect(goals).toEqual([["fix the parser", true]]);
+		} finally {
+			app.stop();
+		}
+	},
+);
+
+it("preserves the complete proof path on compact terminals", () => {
+	const terminal = new VirtualTerminal(45, 14);
+	const proof = `.bedrock/missions/mis_${"a".repeat(32)}/proof.md`;
+	const app = new MissionApp({ terminal, tickMs: 0 });
+	app.start();
+	try {
+		missionCommand(app, "proof", "", { workspace: process.cwd(), proof });
+		expect(app.view.panel?.lines.join("")).toBe(proof);
+		app.tui.renderNow(true);
+		expect(terminal.screen().join("\n")).toContain("proof.md");
+	} finally {
+		app.stop();
+	}
+});

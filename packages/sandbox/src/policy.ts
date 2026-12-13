@@ -124,12 +124,6 @@ interface Rule {
 
 /** Ordered rules for a preset. Exported so the TUI can explain a decision. */
 export function presetRules(preset: PermissionPreset): Rule[] {
-	if (preset === "yolo") {
-		return [
-			{ id: "yolo", effect: "allow", reason: "yolo preset allows every call inside the sandbox", test: () => true },
-		];
-	}
-
 	const protectSecrets: Rule = {
 		id: "protect-secrets",
 		effect: "deny",
@@ -148,6 +142,14 @@ export function presetRules(preset: PermissionPreset): Rule[] {
 				/(^|\/)(\.bedrock\/(gate|holdout)|\.git)\//.test(path.replaceAll("\\", "/")),
 			),
 	};
+
+	if (preset === "yolo") {
+		return [
+			protectSecrets,
+			protectGate,
+			{ id: "yolo", effect: "allow", reason: "local access without approval", test: () => true },
+		];
+	}
 
 	if (preset === "strict") {
 		return [

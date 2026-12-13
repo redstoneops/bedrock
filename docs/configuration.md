@@ -1,7 +1,7 @@
 # Configuration
 
 Precedence: built-in defaults (`packages/protocol/src/roles.ts#defaultConfig`) < `~/.bedrock/config.yml` <
-saved `/model` worker preference < `.bedrock/config.yml` < command-line flags. Choosing a model
+saved `/model` preference < `.bedrock/config.yml` < saved project `/sandbox` choice < command-line flags. Choosing a model
 in the TUI changes the current session immediately; the saved preference in `~/.bedrock/settings.json`
 is subject to project config and flags on the next launch. `/model auto` clears it.
 Unknown config keys produce a warning. Loader:
@@ -31,7 +31,7 @@ budget:
   wallClockMs: 14400000
 edits:
   default: hashline          # hashline | str_replace | patch
-permissions: standard        # yolo | standard | strict; --permissions
+permissions: standard        # this example enables protection. The default is yolo.
 isolation: worktree          # worktree | copy | container; --isolation
 network: none                # none | all: shell network in the sandbox; --network, /network on|off
 web: full                    # full | search | off: web_search + web_fetch; --[no-]web
@@ -40,9 +40,9 @@ memory:
   playbook: true             # recall lessons and reflect at the end
 ```
 
-Roles resolve to models through pi-ai's catalog. A stale model id degrades to the default role's model, then
-to any available model; an empty catalog is an error. `requireDifferentFamily` drops same-provider
-fallbacks for that role.
+Roles resolve to models through pi-ai's catalog. A stale cloud model ID falls back to the default
+cloud model, then to an available cloud provider. An empty catalog is an error.
+`requireDifferentFamily` drops same-provider fallbacks for that role. Local models stay pinned.
 
 `bedrock models`, `/model`, and session startup refresh configured catalogs from the provider.
 Live discovery covers OpenAI (API key or ChatGPT sign-in), OpenAI Codex (subscription),
@@ -52,7 +52,52 @@ the bundled catalog is updated. When a provider omits pricing, Bedrock marks it 
 dollar estimates and limits cannot account for those calls. See
 [ADR-0012](adr/0012-live-model-catalog.md).
 
-`--max-attempts` (default 3) is the total number of workers across all rounds.
+`--max-attempts` (default 6) is the total number of workers across all rounds.
+
+## Shell access
+
+The default is **local access**. Commands run as the current OS account with network access
+and no permission popups. Use this mode only with tasks and repositories you trust.
+
+- `bedrock --sandbox` enables protection for one launch. It also works with `run` and `quick`.
+- `/sandbox` or `/sandbox on` enables protection for this project, including future sessions.
+  `/sandbox status` reports the current mode. `/sandbox off` saves local access.
+- `--no-sandbox` and its alias `--dangerously-skip-permissions` select local access for one launch.
+- `sandbox: true` in YAML enables the protected policy. `permissions: strict` also denies shell
+  calls. A project file cannot explicitly switch protected user settings to local access.
+- `--network none` or `--isolation container` implies a protected policy. `--network all`
+  enables network inside a sandbox. Use `--no-web` to disable the separate web tools.
+
+Project choices live in `~/.bedrock/projects/<sha256-of-real-workspace-path>.json`.
+`BEDROCK_HOME` relocates that directory. A protected policy uses Seatbelt on supported
+macOS hosts or a configured container. Otherwise the TUI shows **POLICY ONLY**.
+Read [Integrity and security](security.md) before running unfamiliar code.
+
+## Local models
+
+Start a server on your machine with a chat model that supports tool calls and streaming.
+Pick its model in the terminal or list the IDs from the command line. These routes require
+a server that accepts requests without authentication.
+
+| Server | Address | Model picker | List from a shell |
+| --- | --- | --- | --- |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | `127.0.0.1:11434` | `/model ollama` | `bedrock models ollama` |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `127.0.0.1:1234` | `/model lmstudio` | `bedrock models lmstudio` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `127.0.0.1:8080` | `/model llama-cpp` | `bedrock models llama-cpp` |
+
+For a single run, copy the full `provider/model` reference from the list into
+`bedrock quick --model <provider/model> "Summarize this project"`. A selection in `/model`
+persists across launches. Use `/model auto` to clear it.
+
+Bedrock queries the selected server's `/v1/models` and uses `/v1/chat/completions` for text
+and tools. It skips obvious embedding, reranking and cloud-tagged models. The catalog cannot
+prove tool support or where a server runs inference. Choose a model hosted on your own machine
+if that matters. When context size is absent, Bedrock budgets 8,192 tokens. Its local cost
+counter excludes hardware and electricity.
+
+Local roles never rotate to another provider on failure. Set the global model to run all roles
+locally. Per-role overrides can still assign other roles to cloud providers. Web tools and
+sandbox network permissions have their own settings. See [ADR 0017](adr/0017-local-models.md).
 
 ## Provider authentication
 
@@ -68,22 +113,11 @@ isolation. See [ADR-0009](adr/0009-local-provider-credentials.md).
 
 ## User and project skills
 
-Project-local skills live in `<workspace>/.agent/skills/<name>/SKILL.md` (with `.agents/skills/` as a
-fallback discovery root). Global user skills live in `~/.bedrock/skills/<name>/SKILL.md`.
-When resolving a skill by name (`--skill <name>` or `/skill`), Bedrock checks `.agent/skills/` first,
-then `.agents/skills/`, then `~/.bedrock/skills/`.
-
-`bedrock skills add [--local] <path>` or `/skills add [--local] <path>` copies a Markdown file (or a
-directory's `SKILL.md`) into `.agent/skills/<name>/SKILL.md` (when `--local` is passed or `.agent/`
-already exists in the workspace) or `~/.bedrock/skills/<name>/SKILL.md`. Optional YAML frontmatter
-supplies `name` and `description`. Names must be lowercase kebab-case; files are limited to 24 KiB.
-Installation neither copies companion scripts nor executes anything. Inspect a skill before adding it.
-
-During missions, `scout` automatically surfaces `.agent/skills/` summaries in worker briefs, agents
-can record reusable workflows with `save_skill`, and `reflectSkill` can distill passed missions into
-`.agent/skills/<name>/SKILL.md` when `.agent/` is present. Explicitly selected skills (`/skill` or up
-to three `--skill <name>` flags) send their full body as guidance without changing tools, permissions,
-or verification. See [ADR-0010](adr/0010-opt-in-local-skills.md).
+Use `/skill` or pass up to three `--skill <name>` flags. Bedrock checks `.agents/skills/`,
+`.bedrock/skills/`, the user store under `~/.bedrock/skills/` and then its built-in guides.
+Use `bedrock skills add --local ./SKILL.md` to install a project guide. Both quick sessions and
+missions also read `AGENTS.md`, `.agents/CONTEXT.md` and `.bedrock/CONTEXT.md`. See
+[skills and project context](skills.md) for limits and migration.
 
 ## Environment
 

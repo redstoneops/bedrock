@@ -1,5 +1,5 @@
 import { createId, type GateResult } from "@bedrock/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MissionApp, VirtualTerminal } from "../src/index.ts";
 
 const missionId = createId("mission");
@@ -417,4 +417,182 @@ describe("MissionApp on a virtual terminal", () => {
 		expect(instance.view.panel?.lines.join("\n")).toContain("check invariants [in_progress]");
 		instance.stop();
 	});
+});
+
+describe("command discovery", () => {
+	it("filters /help by topic and keeps mission-only suggestions out of quick mode", () => {
+		const { app: instance, terminal } = app({ layout: "chat" });
+		try {
+			typeLine(terminal, "/help");
+			expect(instance.view.panel?.lines).toContain("ACCOUNT");
+			expect(instance.view.panel?.lines.some((line) => line.startsWith("/goal"))).toBe(false);
+			typeLine(terminal, "/help provider");
+			const help = instance.view.panel?.lines.join("\n");
+			expect(help).toContain("/login");
+			expect(help).toContain("/providers");
+			expect(help).not.toContain("/tasks");
+			typeLine(terminal, "/help no-match-here");
+			expect(instance.view.panel?.lines.join("\n")).toContain("No commands");
+		} finally {
+			instance.stop();
+		}
+	});
+
+	it("keeps a draft when selecting a command that needs a question", async () => {
+		const sent: string[] = [];
+		const { app: instance, terminal } = app({ onSubmit: (text) => sent.push(text) });
+		try {
+			instance.editor.setText("what changed?");
+			terminal.type("\x10");
+			typeLine(terminal, "btw");
+			await Promise.resolve();
+			expect(instance.editor.getText()).toBe("/btw what changed?");
+			expect(sent).toEqual([]);
+		} finally {
+			instance.stop();
+		}
+	});
+
+	it("searches multiple words, clears a filter, and prioritizes exact IDs", async () => {
+		const { app: instance, terminal } = app();
+		try {
+			const selected = instance.choose("Models", [
+				{ value: "demo/large", label: "Demo Large", description: "Tool support" },
+				{ value: "demo", label: "Demo", description: "Tool support" },
+			]);
+			for (const c of "support large") terminal.type(c);
+			flush(instance);
+			expect(terminal.transcript()).toContain("1 match");
+			terminal.type("\x15");
+			typeLine(terminal, "demo");
+			await expect(selected).resolves.toBe("demo");
+		} finally {
+			instance.stop();
+		}
+	});
+
+	it("does not persist inline login arguments in either history", () => {
+		const history: string[] = [];
+		const { app: instance, terminal } = app({ onHistory: (line) => history.push(line) });
+		try {
+			typeLine(terminal, "/login provider placeholder");
+			expect(history).toEqual([]);
+			terminal.type("\x1b[A");
+			expect(instance.editor.getText()).toBe("");
+		} finally {
+			instance.stop();
+		}
+	});
+
+	it("dismisses completion before interrupting the mission", async () => {
+		let interrupts = 0;
+		const { app: instance, terminal } = app({ onInterrupt: () => interrupts++ });
+		try {
+			instance.setBusy(true);
+			terminal.type("/");
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			expect(instance.editor.isShowingAutocomplete()).toBe(true);
+			terminal.type("\x1b");
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			expect(instance.editor.isShowingAutocomplete()).toBe(false);
+			expect(interrupts).toBe(0);
+		} finally {
+			instance.stop();
+		}
+	});
+});
+
+describe("interrupt confirmation", () => {
+	it.each(["mission", "chat"] as const)(
+		"warns first, resets on timeout or typing and interrupts without quitting in %s",
+		(layout) => {
+			const onInterrupt = vi.fn();
+			const onQuit = vi.fn();
+			const { app: instance, terminal } = app({ layout, onInterrupt, onQuit });
+			vi.useFakeTimers();
+			try {
+				instance.setBusy(true);
+				terminal.type("\x03");
+				flush(instance);
+				expect(terminal.screen().join("\n")).toContain("Press Ctrl+C again to interrupt");
+				expect(onInterrupt).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(1501);
+				expect(instance.view.interruptHint).toBeUndefined();
+				terminal.type("\x03");
+				terminal.type("x");
+				terminal.type("\x03");
+				expect(onInterrupt).not.toHaveBeenCalled();
+				terminal.type("\x03");
+				expect(onInterrupt).toHaveBeenCalledTimes(1);
+				expect(onQuit).not.toHaveBeenCalled();
+				expect(instance.editor.getText()).toBe("x");
+				terminal.type("\x03");
+				instance.setBusy(false);
+				terminal.type("\x03");
+				expect(onQuit).not.toHaveBeenCalled();
+				expect(instance.view.interruptHint).toContain("to quit");
+				terminal.type("\x03");
+				expect(onQuit).toHaveBeenCalledTimes(1);
+			} finally {
+				instance.stop();
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it("leaves a hidden answer and a permission popup untouched on the first press", async () => {
+		const { app: instance, terminal } = app();
+		try {
+			const secret = instance.askSecret("test input");
+			terminal.type("x");
+			terminal.type("\x03");
+			terminal.type("\r");
+			expect(await secret).toBe("x");
+			const permission = instance.permit("tool", "detail");
+			await Promise.resolve();
+			terminal.type("\x03");
+			expect(instance.view.pickerOpen).toBe(true);
+			terminal.type("\x03");
+			expect(await permission).toBe(false);
+		} finally {
+			instance.stop();
+		}
+	});
+});
+
+it("shows advisor asides, keyboard help and recorded checks without running any commands", () => {
+	const { app: instance, terminal } = app();
+	try {
+		instance.apply({
+			type: "advisor_note",
+			missionId,
+			at: "t",
+			note: { id: createId("entry"), workerId, tag: "aside", text: "One check passed", createdAt: "t" },
+		});
+		flush(instance);
+		expect(terminal.screen().join("\n")).toContain("aside: One check passed");
+		typeLine(terminal, "/shortcuts");
+		expect(instance.view.panel?.lines.join("\n")).toContain("Ctrl+C");
+		instance.view.gate = [{ name: "offline", status: "passed", durationMs: 3, holdout: false }];
+		typeLine(terminal, "/checks");
+		expect(instance.view.panel?.lines).toContain("[passed] offline · 3 ms");
+	} finally {
+		instance.stop();
+	}
+});
+
+it("keeps the first Ctrl+C hint visible inside a compact picker", () => {
+	const terminal = new VirtualTerminal(65, 16);
+	const instance = new MissionApp({ terminal, tickMs: 0 });
+	instance.start();
+	try {
+		terminal.type("\x10");
+		terminal.type("\x03");
+		flush(instance);
+		expect(terminal.screen().join("\n")).toContain("Press Ctrl+C again to cancel");
+		terminal.type("\x03");
+		expect(instance.view.pickerOpen).toBe(false);
+	} finally {
+		instance.stop();
+	}
 });

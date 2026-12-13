@@ -1,50 +1,60 @@
 # Integrity and security
 
-Code: `packages/sandbox/src/`.
+## Default access
 
-## Permission presets (`policy.ts`)
+**Bedrock runs locally with the current user's permissions by default.** Shell commands can
+reach files outside the workspace and use the network without an approval prompt. A worker
+can modify or delete files your account can write. Bedrock does not elevate OS privileges.
+Use local access only with trusted projects, instructions and tools.
 
-Ordered rule tables; the first match wins and its id is shown and audited.
+For one protected invocation run `bedrock --sandbox`, `bedrock run --sandbox --goal "..."` or
+`bedrock quick --sandbox`. In the TUI, type `/sandbox` or `/sandbox on` to keep the protected
+policy for this project. `/sandbox status` reports the current policy and approval state.
+`/sandbox off` saves local access. Change access only between turns. The welcome screen and
+footer identify the active mode. See [configuration](configuration.md#shell-access) and
+[ADR 0018](adr/0018-local-access.md) for precedence and storage.
 
-| Preset | Behavior |
+| Policy | Worker behavior |
 | --- | --- |
-| `yolo` | allow everything (still inside the OS sandbox when one applies) |
-| `standard` | deny secrets and gate material; allow reads and workspace writes; allow read-only shell; ask for other shell commands |
-| `strict` | deny the shell, ask before reads |
+| `yolo` (default) | Local shell, unrestricted network and no approval prompts. The built-in private file and evidence rules still apply to requests routed through the policy. |
+| `standard` | Allow normal workspace reads, writes and commands. Ask before destructive shell operations and unclassified tools. Deny structured writes outside the workspace. |
+| `strict` | Deny shell calls. Ask for reads and other operations checked by the policy. |
 
-Autonomous runs cannot ask, so inside an isolated workspace an `ask` becomes `allow`.
+The TUI can allow one request, decline it or approve later requests for this session.
+Re-enabling the sandbox clears automatic approval. In the protected CLI, a tool request
+that needs a human is declined when no interactive approval handler is available.
+A question from the agent is separate from a permission request. Esc cancels a prompt or
+interrupts an active task. Two Ctrl+C presses within 1.5 seconds confirm an interrupt.
 
-## Default access and permission popups
-
-By default the agent is free inside the project: it reads anywhere, writes the workspace, runs shell
-commands (bounded by the OS sandbox) and uses `web_search`/`web_fetch`. Only three things ask: destructive
-commands (`rm -rf`, `sudo`, force-push, ...), the first command that needs the shell network, and tools the
-policy cannot classify. The TUI shows a popup with **Allow**, **Don't allow** and **Allow all**; Allow all
-approves every later request in that session (`MissionApp.permit`). Autonomous runs without a human turn
-`ask` into `allow` inside the isolated sandbox.
-
-`--no-sandbox` removes the OS sandbox and turns the shell network on. `--dangerously-skip-permissions` does
-that and never asks. Both print a warning at startup.
+`--no-sandbox` and `--dangerously-skip-permissions` explicitly select local access for one run.
+They do not disable gate checks, log redaction, workspace scoping of structured file tools
+or the separate configuration of web tools.
 
 ## OS sandbox (`seatbelt.ts`, `sandbox.ts`)
 
-On macOS, commands run under `/usr/bin/sandbox-exec` with a profile adapted from Codex: deny by default,
-**read anywhere**, write only to the workspace, its `.bedrock`, and the temp roots; `.git` and gate material
-are write-protected; network denied unless allowlisted or enabled with `network: all` / `--network all` /
-`/network on`. When a command fails on a DNS or connect error under `network: none`, an interactive
-surface asks the human once per mission; a yes widens that mission's sandboxes (`Sandbox.setNetwork`,
-audited as `network=all`). Without a human the tool result says the sandbox, not the remote, blocked it. Reads are open because toolchains live under the
-home directory and worktrees read their gitdir and shared dependency dirs (ADR-0006); secret files are kept
-from the model by the permission rules.
+With protection enabled, macOS uses `/usr/bin/sandbox-exec` when available. The Seatbelt
+profile allows broad reads so installed toolchains work. It restricts writes to the
+workspace and temporary roots, with additional exclusions for protected material. Shell
+network starts disabled. A network-related failure can prompt for a retry with access.
+`/network on` or `--network all` enables access explicitly. Grants are recorded in the audit.
 
-`--isolation container` wraps commands in `docker run` with `--network none` by default.
+With `--isolation container` and a configured `containerImage`, shell commands run through
+Docker. Without a container image or Seatbelt, **POLICY ONLY** means that Bedrock's tool
+policy is active but there is no OS-level restriction on shell files or network.
+
+The worker shell policy does not isolate Bedrock itself. Gate commands and explicitly
+loaded extensions run on the host. Inspect those programs before using them. Separate
+worktrees help review changes but do not restrict what a local command can access.
 
 `runAsync` streams output, kills the whole process group on abort or timeout, and never blocks the event loop.
 
 ## Secrets (`redact.ts`)
 
 Provider keys, GitHub/AWS/Google/Slack tokens, JWTs, private keys, `*_TOKEN=`/`*_SECRET=` assignments and
-`Authorization:` headers are redacted from command output and audit records.
+`Authorization:` headers are redacted from captured command output and audit records.
+Bedrock keeps its credential store outside the workspace. Private path checks and pattern
+matching reduce accidental disclosure. They cannot keep secrets safe from arbitrary
+programs running with the same local account.
 
 ## Audit (`audit.ts`)
 
@@ -52,7 +62,7 @@ Every shell decision (allowed or denied, executed or not) is appended to `.bedro
 
 ## Integrity
 
-- Workers cannot edit gate or holdout material (`protect-gate` rule plus Seatbelt protected paths).
+- The `protect-gate` rule denies structured writes to gate and holdout material. Seatbelt protects these paths when active.
 - The diff monitor flags test edits, skipped tests and rewritten assertions; critical findings block a pass.
 - L4 red team reviews passing candidates for gamed checks.
 - Refinement cannot touch the gate, verifier, integrity rules or evals.
@@ -61,4 +71,4 @@ Every shell decision (allowed or denied, executed or not) is appended to `.bedro
 ## Not yet implemented
 
 Linux Landlock/bubblewrap wrapping, a network proxy for host allowlists, and dual-LLM quarantine of
-untrusted content are designed (PRD §7) but not built. On Linux today, use `--isolation container`.
+untrusted content are designed (PRD §7) but not built. On Linux today, set `containerImage` and use `--isolation container`.

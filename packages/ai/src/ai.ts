@@ -11,6 +11,7 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { FEATURED_PROVIDERS, preferredModel } from "./auth.ts";
+import { isLocalProvider } from "./local.ts";
 
 export interface ResolvedModel {
 	role: Role;
@@ -139,33 +140,31 @@ export class Ai {
 	}
 
 	/**
-	 * The model a role resolves to right now. Resolution degrades instead of
-	 * failing: an unconfigured catalog (or a stale model id in config) falls back
-	 * to the default role's model and then to any available model, because a
-	 * harness that cannot run is worse than one running on a fallback. A truly
-	 * empty catalog is a configuration error and throws.
+	 * A stale cloud model falls back to the default role's model or another
+	 * configured cloud provider. Explicit local roles stay on the selected server.
 	 */
 	resolve(role: Role): ResolvedModel {
 		const roles = this.config.roles as RolesConfig;
 		const roleConfig = roles.roles[role] ?? {};
 		const configured = this.#overrides.get(role) ?? roleConfig.model ?? roles.default;
-		const fallbacks = [...(roleConfig.fallback ?? [])].filter((ref) => this.#lookup(ref) !== undefined);
-		const candidates = [configured, roles.default, ...fallbacks];
-		const distinct = candidates.filter((ref, index) => candidates.indexOf(ref) === index);
-
-		let chosen = this.#lookup(configured) ? configured : undefined;
-		if (!chosen) {
-			for (const reference of distinct) {
-				if (this.#lookup(reference)) {
-					chosen = reference;
-					break;
-				}
-			}
+		const providerId = configured.split("/")[0].toLowerCase();
+		const effort = this.#effortOverrides.get(role) ?? roleConfig.effort ?? "off";
+		if (isLocalProvider(providerId)) {
+			const model = this.#lookup(configured);
+			if (!model)
+				throw new Error(
+					`Local model "${configured}" is unavailable. Start the server and run /model ${providerId}.`,
+				);
+			return { role, model, effort, fallbacks: [] };
 		}
+		const remote = (ref: string) => !isLocalProvider(ref.split("/")[0]) && this.#lookup(ref) !== undefined;
+		const fallbacks = (roleConfig.fallback ?? []).filter(remote);
+		let chosen = [configured, roles.default, ...fallbacks].find(remote);
 		if (!chosen && this.#available) {
 			// Nothing configured is usable: pick the best model of a provider the user is logged in to.
 			const small = role === "scout" || role === "smol" || role === "commit" || role === "curator";
 			for (const provider of [...this.#available].sort((a, b) => rank(a) - rank(b))) {
+				if (isLocalProvider(provider)) continue;
 				const model =
 					(small ? preferredModel(this.models, provider, "small") : undefined) ??
 					preferredModel(this.models, provider);
@@ -176,8 +175,9 @@ export class Ai {
 			}
 		}
 		if (!chosen) {
-			if (this.#available) throw new Error('no configured provider; use /login or run "bedrock login"');
-			const available = this.models.getModels();
+			if (this.#available)
+				throw new Error('no configured provider; use /login, /providers for local models, or "bedrock login"');
+			const available = this.models.getModels().filter((model) => !isLocalProvider(model.provider));
 			if (available.length === 0) {
 				throw new Error(
 					`no models are configured for role "${role}"; set roles.default in config or check provider credentials`,
@@ -197,7 +197,7 @@ export class Ai {
 		return {
 			role,
 			model,
-			effort: this.#effortOverrides.get(role) ?? roleConfig.effort ?? "off",
+			effort,
 			fallbacks: effectiveFallbacks,
 		};
 	}
@@ -217,6 +217,7 @@ export class Ai {
 	 */
 	fallbackModels(role: Role): Model<string>[] {
 		const resolved = this.resolve(role);
+		if (isLocalProvider(resolved.model.provider)) return [];
 		const out: Model<string>[] = [];
 		const push = (model: Model<string> | undefined) => {
 			if (!model) return;
@@ -229,6 +230,7 @@ export class Ai {
 			? [...this.#available]
 			: [...new Set(this.models.getModels().map((model) => model.provider))];
 		for (const provider of providers.sort((a, b) => rank(a) - rank(b))) {
+			if (isLocalProvider(provider)) continue;
 			push(preferredModel(this.models, provider));
 			// A second model from the same provider helps when only one model id is rejected.
 			for (const model of this.models.getModels(provider).slice(0, 2)) push(model as Model<string>);
@@ -255,7 +257,7 @@ export class Ai {
 	async call(
 		role: Role,
 		prompt: string,
-		options: { system?: string; maxTokens?: number; temperature?: number } = {},
+		options: { system?: string; maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
 	): Promise<AiResult> {
 		const resolved = this.resolve(role);
 		const chain = [
@@ -266,9 +268,11 @@ export class Ai {
 		];
 		let lastError = "";
 		for (let index = 0; index < chain.length; index++) {
+			options.signal?.throwIfAborted();
 			const model = chain[index];
 			const context: Context = { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] };
 			const streamOptions: SimpleStreamOptions = {
+				signal: options.signal,
 				maxTokens: options.maxTokens,
 				temperature: options.temperature,
 				reasoning: resolved.effort === "off" ? undefined : resolved.effort,

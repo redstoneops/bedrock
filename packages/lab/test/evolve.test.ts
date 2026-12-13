@@ -103,3 +103,118 @@ describe("evolution evidence", () => {
 		await expect(evolve({ ...experiment(), evaluateHoldout: async () => input })).rejects.toThrow(/success|cost/);
 	});
 });
+
+describe("held-out promotion", () => {
+	it("rejects a worse finalist even above threshold and never consults runners-up", async () => {
+		const seen: string[] = [];
+		const result = await evolve({
+			...experiment(),
+			propose: async () => [variant("candidate"), variant("spare")],
+			evaluateHoldout: async (v) => {
+				seen.push(v.id);
+				return v.id === "candidate" ? { success: 0.5, costPerSolved: 2 } : { success: 1, costPerSolved: 1 };
+			},
+		});
+		expect(seen).toEqual(["base", "candidate"]);
+		expect(result.promoted).toBeUndefined();
+		expect(result.archive[1].holdout).toMatchObject({ passed: true, success: 0.5 });
+		expect(result.archive[2].holdout).toBeUndefined();
+		expect(result.log.at(-1)).toContain("nothing promoted");
+	});
+	it("spends no holdout trials when no variant improves search", async () => {
+		const options = experiment();
+		const result = await evolve({
+			...options,
+			evaluate: async () => options.evaluate(options.base),
+			evaluateHoldout: async () => {
+				throw new Error("no finalist");
+			},
+		});
+		expect(result.promoted).toBeUndefined();
+		expect(result.log.at(-1)).toContain("no search improvement");
+	});
+	it.each([
+		[0.25, 0.01, 0, false],
+		[0.5, 1, 0, false],
+		[0.5, 0.99, 0, true],
+		[1, 1, 0, true],
+		[1, 2, 0, false],
+		[1, 1, 0.1, false],
+	] as const)(
+		"compares held-out success %s, cost %s and false completion %s",
+		async (success, costPerSolved, falseCompletionRate, promote) => {
+			const result = await evolve({
+				...experiment(),
+				evaluateHoldout: async (v) =>
+					v.id === "candidate"
+						? { success, costPerSolved, falseCompletionRate }
+						: { success: 0.5, costPerSolved: 1, falseCompletionRate: 0 },
+			});
+			expect(result.promoted?.variant.id).toBe(promote ? "candidate" : undefined);
+		},
+	);
+	it("excludes search improvements with more false completion claims", async () => {
+		const options = experiment();
+		const result = await evolve({
+			...options,
+			evaluate: async (v) =>
+				runSuite({
+					suite: {
+						name: "trial",
+						description: "retries",
+						tasks: (await options.search()).map(({ id }) => ({ id, goal: id, gate: ["true"] })),
+					},
+					config: v.config,
+					attempts: 2,
+					runner: async (task, _, n) => {
+						const passed = v.id === "base" ? task.id === "a" : n === 2;
+						return {
+							taskId: task.id,
+							finalState: passed || v.id === "candidate" ? "passed" : "failed",
+							holdoutPassed: passed,
+							evaluation: { kind: "holdout", passed },
+							tokens: 1,
+							turns: 1,
+							costUsd: 0.004,
+							wallClockMs: 1,
+						};
+					},
+				}),
+			evaluateHoldout: async () => {
+				throw new Error("ineligible finalist");
+			},
+		});
+		expect(result.archive.map((e) => [e.score.success, e.score.falseCompletionRate])).toEqual([
+			[0.5, 0],
+			[1, 0.5],
+		]);
+		expect(result.promoted).toBeUndefined();
+	});
+	it("uses the threshold even when the baseline was weaker", async () => {
+		const result = await evolve({
+			...experiment(),
+			holdoutThreshold: 1,
+			evaluateHoldout: async (v) => ({
+				success: v.id === "base" ? 0 : 0.5,
+				costPerSolved: v.id === "base" ? undefined : 1,
+			}),
+		});
+		expect(result.promoted).toBeUndefined();
+		expect(result.log.at(-1)).toContain("threshold missed");
+	});
+	it("blocks incomplete matched cost and false-completion evidence", async () => {
+		await expect(
+			evolve({ ...experiment(), evaluateHoldout: async () => ({ success: 1, costPerSolved: undefined }) }),
+		).rejects.toThrow("missing cost");
+		await expect(
+			evolve({
+				...experiment(),
+				evaluateHoldout: async (v) => ({
+					success: 1,
+					costPerSolved: 1,
+					falseCompletionRate: v.id === "base" ? 0 : undefined,
+				}),
+			}),
+		).rejects.toThrow("inconsistent");
+	});
+});

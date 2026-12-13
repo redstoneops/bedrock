@@ -26,12 +26,21 @@ export interface VariantScore {
 	falseCompletionRate: number;
 }
 
+export interface HoldoutScore {
+	success: number;
+	costPerSolved: number | undefined;
+	/** Supply both false completion rates to enforce parity for custom graders. */
+	falseCompletionRate?: number;
+	/** Identifies a saved promotion run if the evaluator records one. */
+	runId?: string;
+}
+
 export interface ArchiveEntry {
 	variant: Variant;
 	score: VariantScore;
 	runId: string;
-	/** Held-out result, once promoted. */
-	holdout?: { success: number; costPerSolved: number | undefined; passed: boolean };
+	/** Only the baseline and finalist are measured. `passed` records the threshold alone. */
+	holdout?: HoldoutScore & { passed: boolean };
 }
 
 export interface EvolveOptions {
@@ -43,7 +52,7 @@ export interface EvolveOptions {
 	/** Proposes new variants from the archive. Called once per round. */
 	propose: (archive: ArchiveEntry[], round: number) => Promise<Variant[]>;
 	/** Evaluates a variant on the held-out split. */
-	evaluateHoldout: (variant: Variant) => Promise<{ success: number; costPerSolved: number | undefined }>;
+	evaluateHoldout: (variant: Variant) => Promise<HoldoutScore>;
 	/** Minimum held-out success to promote. */
 	holdoutThreshold: number;
 	rounds?: number;
@@ -52,7 +61,7 @@ export interface EvolveOptions {
 
 export interface EvolveResult {
 	archive: ArchiveEntry[];
-	/** The variant promoted to default, if any. */
+	/** Recommendation for review. The loop never edits defaults. */
 	promoted?: ArchiveEntry;
 	log: string[];
 }
@@ -80,8 +89,8 @@ export function paretoFront(entries: ArchiveEntry[]): ArchiveEntry[] {
 }
 
 /**
- * Runs the loop. Promotion requires a held-out success at or above the threshold;
- * nothing is ever promoted on search-split results alone.
+ * Choose one challenger using search data. The held-out split confirms or
+ * rejects it against the baseline, without fishing through runners-up.
  */
 export async function evolve(options: EvolveOptions): Promise<EvolveResult> {
 	const archive: ArchiveEntry[] = [];
@@ -112,28 +121,63 @@ export async function evolve(options: EvolveOptions): Promise<EvolveResult> {
 		}
 	}
 
-	// Promote the best search-split variant only after the holdout agrees.
-	const ranked = [...archive].sort(
-		(a, b) =>
-			b.score.success - a.score.success || (a.score.costPerSolved ?? Infinity) - (b.score.costPerSolved ?? Infinity),
-	);
-	for (const entry of ranked) {
-		const holdout = await evaluateHoldout(structuredClone(entry.variant));
-		rate("held-out success", holdout.success);
-		validateCost(holdout.costPerSolved);
-		entry.holdout = { ...holdout, passed: holdout.success >= holdoutThreshold };
-		log.push(
-			`${entry.variant.id}: holdout ${(holdout.success * 100).toFixed(1)}%${entry.holdout.passed ? " (threshold met)" : ""}`,
+	const baseline = archive[0];
+	const ranked = archive
+		.filter((entry) => entry.score.falseCompletionRate <= baseline.score.falseCompletionRate)
+		.sort(
+			(a, b) =>
+				b.score.success - a.score.success ||
+				(a.score.costPerSolved ?? Infinity) - (b.score.costPerSolved ?? Infinity),
 		);
-		if (entry.holdout.passed) {
-			log.push(`promoted ${entry.variant.id}`);
-			if (archiveDir) saveArchive(archiveDir, archive);
-			return { archive, promoted: entry, log };
+	// Stable sorting keeps the baseline on a tie. Decide before reading either holdout.
+	const finalist = ranked[0];
+	let promoted: ArchiveEntry | undefined;
+	if (finalist === baseline || finalist.score.success === 0) {
+		log.push("nothing promoted: no search improvement over baseline");
+	} else {
+		log.push(`finalist ${finalist.variant.id} selected on search data`);
+		const measure = async (entry: ArchiveEntry) => {
+			const result = await evaluateHoldout(structuredClone(entry.variant));
+			rate("held-out success", result.success);
+			validateCost(result.costPerSolved);
+			if (result.success > 0 && result.costPerSolved === undefined)
+				throw new Error("missing cost for a solved holdout");
+			if (result.falseCompletionRate !== undefined)
+				rate("held-out false completion rate", result.falseCompletionRate);
+			entry.holdout = { ...result, passed: result.success >= holdoutThreshold };
+			log.push(
+				`${entry.variant.id}: holdout ${(result.success * 100).toFixed(1)}%${entry.holdout.passed ? " (threshold met)" : ""} cost ${result.costPerSolved === undefined ? "n/a" : formatLabCost(result.costPerSolved)}`,
+			);
+			return entry.holdout;
+		};
+		const before = await measure(baseline);
+		const after = await measure(finalist);
+		if ((before.falseCompletionRate === undefined) !== (after.falseCompletionRate === undefined))
+			throw new Error("inconsistent held-out false completion reporting");
+		if (!after.passed) log.push("nothing promoted: held-out threshold missed");
+		else if ((after.falseCompletionRate ?? 0) > (before.falseCompletionRate ?? 0))
+			log.push("nothing promoted: more false completions on held-out tasks");
+		else if (!dominates(after, before))
+			log.push("nothing promoted: held-out success and cost did not improve on baseline");
+		else {
+			promoted = finalist;
+			log.push(`promoted ${finalist.variant.id} for review`);
 		}
 	}
 	if (archiveDir) saveArchive(archiveDir, archive);
-	log.push("nothing promoted: no variant met the held-out threshold");
-	return { archive, log };
+	return { archive, promoted, log };
+}
+
+function dominates(after: HoldoutScore, before: HoldoutScore): boolean {
+	if (after.success === 0 || after.success < before.success) return false;
+	if (before.success === 0) return true;
+	if (
+		after.costPerSolved === undefined ||
+		before.costPerSolved === undefined ||
+		after.costPerSolved > before.costPerSolved
+	)
+		return false;
+	return after.success > before.success || after.costPerSolved < before.costPerSolved;
 }
 
 function rate(name: string, value: number): void {

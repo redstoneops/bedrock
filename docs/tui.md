@@ -99,7 +99,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Key | Action |
 | --- | --- |
 | Enter | send: a new mission goal when idle, steering while busy, an answer when asked |
-| Esc | interrupt the mission (or decline a question) |
+| Esc | close the active panel or picker, decline a question, or return from Side Chat. In the main prompt, stop the current task |
 | Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
 | Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
 | `/relentless` | toggle autonomous never-give-up mode |

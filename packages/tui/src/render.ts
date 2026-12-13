@@ -467,16 +467,26 @@ export function renderLedger(view: MissionView, width: number): string {
 		? ` ${paint(view.access, view.accessWarning || view.access.includes("allow-all") ? YELLOW : GREEN)}  `
 		: "";
 	const remaining = width - visibleWidth(access);
-	if (view.accountPending || view.pickerOpen) {
+	if (view.question || view.accountPending || view.pickerOpen) {
 		const hint = view.question
 			? " Enter submit    Esc cancel"
 			: view.pickerOpen
-				? " Type to search    Ctrl+U clear    Esc cancel"
+				? remaining >= 45
+					? " Type to search    Ctrl+U clear    Esc cancel"
+					: " Type to search  Esc cancel"
 				: " Waiting for provider    Esc cancel";
 		return fit(access + paint(hint, DIM), width);
 	}
-	if (view.busy && view.interrupted && !view.question && view.sideChat.focus === "main") {
-		return fit(access + paint(" Enter to send when idle", YELLOW), width);
+	if (view.panel) {
+		const canStop = (view.busy && !view.interrupted) || view.sideChat.busy;
+		const hint = canStop && remaining >= 37 ? " Esc close panel  Ctrl+C ×2 interrupt" : " Esc close panel";
+		return fit(access + paint(hint, DIM), width);
+	}
+	if (view.busy && view.interrupted && view.sideChat.focus === "main") {
+		return fit(
+			access + paint(remaining >= 32 ? " Enter to send when idle   /quit" : " Enter to send when idle", YELLOW),
+			width,
+		);
 	}
 	if (!view.busy && !view.sideChat.open && !view.proof && !view.ledger.total && !view.workers.size) {
 		const hint =

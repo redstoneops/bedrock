@@ -99,3 +99,49 @@ it("echoes quick steering once without finishing the running turn", ({ onTestFin
 	expect(app.view.startedAt).toBe(started);
 	expect(app.view.busy).toBe(true);
 });
+
+it.for([60, 100])("shows Esc for the active input layer at %i columns", async (width, { onTestFinished }) => {
+	const terminal = new VirtualTerminal(width, width === 60 ? 18 : 32);
+	const app = new MissionApp({ terminal, tickMs: 0, layout: "chat" });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.view.access = "LOCAL · no sandbox";
+	app.setBusy(true);
+	const footer = () => {
+		app.tui.renderNow(true);
+		return terminal.screen().find((row) => row.startsWith(" LOCAL · no sandbox"));
+	};
+	for (const key of "/progress\r") terminal.type(key);
+	expect(footer()).toContain("Esc close panel");
+	expect(footer()).not.toContain("Esc interrupt");
+	terminal.type("\x1b");
+	expect(app.view.interrupted).toBe(false);
+	expect(footer()).toContain("Esc interrupt");
+	const reply = app.ask("Port?");
+	expect(footer()).toContain("Esc cancel");
+	terminal.type("\x1b");
+	await expect(reply).resolves.toBeUndefined();
+	expect(app.view.interrupted).toBe(false);
+	for (const key of "\x10goal") terminal.type(key);
+	expect(footer()).toContain("Esc cancel");
+});
+
+it("keeps an explicit exit command available while cancellation is pending", ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(60, 18);
+	let exited = false;
+	const app = new MissionApp({
+		terminal,
+		tickMs: 0,
+		onQuit: () => {
+			exited = true;
+		},
+	});
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setBusy(true);
+	terminal.type("\x1b");
+	app.tui.renderNow(true);
+	expect(terminal.screen().join("\n")).toContain("/quit");
+	for (const key of "/quit\r") terminal.type(key);
+	expect(exited).toBe(true);
+});

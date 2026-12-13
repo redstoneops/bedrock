@@ -29,3 +29,11 @@ select an occurrence using the original 1-based line numbers.
 The example tag stands in for the tag from `read`. A multiline match can extend
 past the selected row. If several matches start on that row, include surrounding
 text. All edits in a batch refer to the same original file.
+
+## Replacing a file
+
+To replace an existing file, `write.content` must begin with the current
+`¶path#TAG` header, a newline and the entire replacement body.
+A header alone fails without changing the file. A header followed by one
+newline and nothing else clears the file. Two newlines produce one blank row.
+New files can use plain content without a header.

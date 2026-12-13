@@ -379,6 +379,37 @@ describe("file tools", () => {
 		expect(readFileSync(join(root, "new.ts"), "utf8")).toBe("export const x = 2;\n");
 	});
 
+	it("distinguishes missing bodies, deliberate truncation and a single blank line", async () => {
+		const root = workspace({ "a.ts": sample });
+		const write = createWriteTool(context(root));
+		const path = "a.ts";
+		const header = `¶a.ts#${contentTag(sample)}`;
+		const bare = await write.execute("bare", { path, content: header });
+		expect(bare.isError).toBe(true);
+		expect(bare.content[0]).toMatchObject({ text: expect.stringContaining("newline") });
+		expect(readFileSync(join(root, path), "utf8")).toBe(sample);
+		const missing = await write.execute("missing", { path, content: "" });
+		expect(missing.isError).toBe(true);
+		expect(missing.content[0]).toMatchObject({ text: expect.stringContaining("¶a.ts#TAG") });
+		expect(readFileSync(join(root, path), "utf8")).toBe(sample);
+		const clear = await write.execute("clear", { path, content: `${header}\n` });
+		expect(clear.details).toMatchObject({ tag: contentTag(""), created: false, additions: 0, deletions: 5 });
+		expect(readFileSync(join(root, path), "utf8")).toBe("");
+		const blank = await write.execute("blank", { path, content: `¶a.ts#${contentTag("")}\n\n` });
+		expect(blank.details).toMatchObject({ tag: contentTag("\n"), created: false, additions: 1 });
+		expect(readFileSync(join(root, path), "utf8")).toBe("\n");
+	});
+
+	it("creates an empty file without writing a bare section header as source", async () => {
+		const root = workspace();
+		const write = createWriteTool(context(root));
+		const path = "empty.ts";
+		expect((await write.execute("bare", { path, content: "¶empty.ts" })).isError).toBe(true);
+		const result = await write.execute("clear", { path, content: "" });
+		expect(result.details).toMatchObject({ tag: contentTag(""), created: true, additions: 0 });
+		expect(readFileSync(join(root, path), "utf8")).toBe("");
+	});
+
 	it("edits a file through the tool and reports the diff", async () => {
 		const root = workspace({ "a.ts": sample });
 		const edit = createEditTool(context(root));

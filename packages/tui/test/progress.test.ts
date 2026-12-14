@@ -110,3 +110,34 @@ it.each(["mission", "chat"] as const)("updates /progress during %s and resets fo
 		app.stop();
 	}
 });
+
+it("waits for public text and counts each worker's current block independently", () => {
+	const view = new MissionView().apply(start).apply(call({ status: "ok" }));
+	const second = createId("worker");
+	const stream = (text: string, append = true, id = workerId) =>
+		view.apply({ type: "assistant_delta", ...base, workerId: id, text, append });
+	const detail = (delay = 0) => strip(renderMission(view, 60, 18, { now: view.progress.updatedAt + delay })[2]);
+	view.apply({ type: "worker_activity", ...base, activity: "responding" });
+	stream("", false);
+	expect(detail()).toContain("Waiting for first text");
+	expect(detail()).not.toContain("Last");
+	stream("á");
+	expect(detail()).toContain("Receiving reply · 1 char");
+	stream("🎵");
+	expect(detail()).toContain("Receiving reply · 2 chars");
+	stream("Hello", false, second);
+	expect(detail()).toContain("Receiving reply · 5 chars");
+	stream("!");
+	expect(detail()).toContain("Receiving reply · 3 chars");
+	expect(detail(12400)).toContain("No update for 12s");
+	stream("text", false);
+	expect(detail()).toContain("Receiving reply · 4 chars");
+	stream("😀".slice(0, 1));
+	stream("😀".slice(1));
+	expect(detail()).toContain("Receiving reply · 5 chars");
+	view.apply({ type: "worker_activity", ...base, activity: "thinking" });
+	expect(detail()).not.toContain("chars");
+	view.beginWork();
+	view.apply({ type: "worker_activity", ...base, activity: "responding" });
+	expect(detail()).toContain("Waiting for first text");
+});

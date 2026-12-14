@@ -157,3 +157,33 @@ it("leaves the clock running once per second with reduced motion", () => {
 		app.stop();
 	}
 });
+
+it("samples reply counts on the existing ticker while text keeps streaming", () => {
+	vi.useFakeTimers();
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: FRAME_MS });
+	app.start();
+	try {
+		app.apply(start);
+		const stream = (text: string, append = true) =>
+			app.apply({ type: "assistant_delta", missionId, workerId, text, append, at: "t" });
+		const screen = () => {
+			app.tui.renderNow(true);
+			return terminal.screen().join("\n");
+		};
+		app.apply({ type: "worker_activity", missionId, workerId, activity: "responding", at: "t" });
+		stream("", false);
+		expect(screen()).toContain("Waiting for first text");
+		stream("Hello");
+		expect(screen()).toContain("5 chars");
+		stream(" world");
+		expect(screen()).toContain("Hello world");
+		expect(screen()).toContain("5 chars");
+		vi.advanceTimersByTime(FRAME_MS);
+		expect(screen()).toContain("11 chars");
+		stream("Next", false);
+		expect(screen()).toContain("4 chars");
+	} finally {
+		app.stop();
+	}
+});

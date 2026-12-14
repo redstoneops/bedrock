@@ -195,7 +195,13 @@ export class MissionApp {
 			if (this.#ticker) clearInterval(this.#ticker);
 			this.#ticker = undefined;
 		} else if (!this.#ticker) {
-			this.#ticker = setInterval(() => this.tui.requestRender(), tick);
+			this.#ticker = setInterval(() => {
+				// pi-tui repaints the entire span between the first and last changed rows.
+				// Update the counter with the clock so a delta can redraw just the transcript.
+				const reply = this.view.progress.reply;
+				if (reply) reply.displayed = reply.chars;
+				this.tui.requestRender();
+			}, tick);
 			this.#ticker.unref?.();
 		}
 	}
@@ -225,6 +231,8 @@ export class MissionApp {
 		if (event.type === "mission_start") this.view.reset();
 		if (event.type === "mission_finish") this.#interrupt.reset();
 		this.view.apply(event);
+		const reply = this.view.progress.reply;
+		if (this.#ticker && event.type === "assistant_delta" && reply && !reply.displayed) reply.displayed = reply.chars;
 		const panel = this.view.panel;
 		if (panel?.toolsQuery !== undefined && (event.type === "tool_call" || event.type === "tool_progress"))
 			panel.toolsWidth = undefined;

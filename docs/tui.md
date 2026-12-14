@@ -203,11 +203,16 @@ uses public labels and output previews and never expands raw argument objects.
 
 The header shows phase, goal, worker model and spend. On narrow screens the phase
 and numeric totals take priority over the model name, goal preview and budget meter.
-The line below reserves space for a rotating
-indicator and total elapsed time, even during a long pause before the first token. **Thinking** means
-Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
-the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new
-attempt. Private reasoning stays out of the indicator.
+The activity row keeps a rotating indicator and the total elapsed time visible
+through long pauses. **Thinking** means Bedrock is waiting for the model.
+**Responding** marks the start of a public text block. The detail row indicates
+when the first text is still pending, then counts Unicode code points received
+in that block. Each worker has its own counter. The transcript updates as text
+arrives and the counter refreshes with the clock.
+
+**Composing code** means the model is preparing an edit. **Running** shows the
+tool name and **Retrying** indicates a new attempt. Private reasoning and raw
+tool arguments stay out of the indicator.
 
 When there is room, a signal travels back and forth on a short wire beside the clock.
 It indicates ongoing work. Its position says nothing about how much work remains.

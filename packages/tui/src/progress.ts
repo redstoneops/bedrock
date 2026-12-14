@@ -42,7 +42,11 @@ function totals(view: MissionView): string {
 function waiting(view: MissionView): string {
 	if (view.modelActivity === "coding") return "Preparing an edit";
 	if (view.modelActivity === "retrying") return "Waiting for the provider to retry";
-	if (view.modelActivity === "responding") return "Receiving the answer";
+	if (view.modelActivity === "responding") {
+		const reply = view.progress.reply;
+		const chars = reply?.displayed ?? reply?.chars;
+		return chars ? `Receiving reply · ${count(chars, "char")}` : "Waiting for first text";
+	}
 	if (view.gate.length && view.phase === "verify") return "Running independent checks";
 	if (!view.modelActivity && view.phase !== "execute" && view.layout === "mission") return "Preparing the workspace";
 	return "Waiting for the model";
@@ -51,7 +55,7 @@ function waiting(view: MissionView): string {
 /** Only a tool's public target and purpose appear here. Its output belongs in the transcript. */
 export function progressDetail(view: MissionView, width: number, now = Date.now()): string {
 	const active = view.activity();
-	const last = view.progress.recent[0];
+	const last = view.modelActivity === "responding" ? undefined : view.progress.recent[0];
 	const action = active ?? last;
 	const quiet = Math.floor((now - view.progress.updatedAt) / 1000);
 	const stale = quiet >= 12;

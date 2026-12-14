@@ -100,11 +100,14 @@ export function reviewDetails(review: NonNullable<ProofOfWork["review"]>): strin
 
 type Action = Pick<ToolCallCard, "name" | "label" | "reason" | "status" | "exitCode" | "durationMs">;
 
+type ReplyCount = { chars: number; displayed?: number };
+
 function newProgress() {
 	return {
 		calls: 0,
 		edits: 0,
 		errors: 0,
+		reply: undefined as ReplyCount | undefined,
 		updatedAt: Date.now(),
 		recent: [] as Action[],
 		checks: new Map<string, CheckFeedback>(),
@@ -210,7 +213,7 @@ export class MissionView {
 	/** Parallel read-only side conversation about the running task. */
 	sideChat: SideChatState = { open: false, focus: "main", busy: false, messages: [] };
 	// Workers can stream concurrently. A notice can also arrive between any two chunks.
-	readonly #streams = new Map<Id<"worker">, ConversationLine>();
+	readonly #streams = new Map<Id<"worker">, { line: ConversationLine; reply: ReplyCount }>();
 
 	/** Keep prior transcripts, never an earlier turn's spinner, tool or timestamp. */
 	beginWork(): void {
@@ -333,6 +336,7 @@ export class MissionView {
 				break;
 			}
 			case "worker_activity":
+				if (event.activity === "responding") this.progress.reply = undefined;
 				this.modelActivity = event.activity;
 				break;
 			case "worker_turn": {
@@ -351,15 +355,19 @@ export class MissionView {
 				break;
 			case "assistant_delta": {
 				if (event.text) this.modelActivity = "responding";
-				const current = event.append && this.#streams.get(event.workerId);
+				let stream = event.append ? this.#streams.get(event.workerId) : undefined;
 				// A clear or transcript eviction detaches the original line.
-				if (current && (this.conversation.at(-1) === current || this.conversation.includes(current))) {
-					current.text += event.text;
-				} else {
-					const line: ConversationLine = { kind: "text", workerId: event.workerId, text: event.text };
+				if (!stream || (this.conversation.at(-1) !== stream.line && !this.conversation.includes(stream.line))) {
+					const line: ConversationLine = { kind: "text", workerId: event.workerId, text: "" };
 					this.#push(line);
-					this.#streams.set(event.workerId, line);
+					stream = { line, reply: { chars: 0 } };
+					this.#streams.set(event.workerId, stream);
 				}
+				// Count code points once per delta. A surrogate pair may span two chunks.
+				if (/^[\uDC00-\uDFFF]/.test(event.text) && /[\uD800-\uDBFF]$/.test(stream.line.text)) stream.reply.chars--;
+				for (const _ of event.text) stream.reply.chars++;
+				stream.line.text += event.text;
+				this.progress.reply = stream.reply;
 				break;
 			}
 			case "check_feedback": {

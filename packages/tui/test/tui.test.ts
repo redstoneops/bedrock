@@ -191,7 +191,9 @@ describe("MissionView", () => {
 		expect(view.handleInput("r")).toBe("none");
 		view.handleInput("\u007f");
 		expect(view.steering).toBe("t");
-		expect(view.handleInput("\u000b")).toBe("toggle-agents");
+		expect(view.handleInput("\u000b")).toBe("none");
+		expect(view.steering).toBe("");
+		view.handleInput("t");
 		expect(view.handleInput("\r")).toBe("submit");
 		expect(view.submitSteering()).toBe("t");
 		expect(view.handleInput("\u001b[A")).toBe("none");
@@ -258,7 +260,7 @@ describe("renderMission", () => {
 			.map((line) => stripVTControlCharacters(line))
 			.join("\n");
 		expect(text).toContain("holdout-1");
-		expect(text).toContain("🔒");
+		expect(text).toContain("▣ holdout");
 	});
 });
 
@@ -274,14 +276,17 @@ describe("MissionControl component", () => {
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
 	});
 
-	it("toggles the agent hub and reports interrupts", () => {
+	it("clears steering, renders the agent hub and reports interrupts", () => {
 		const control = new MissionControl(populate(new MissionView()));
 		let interrupted = false;
 		control.onInterrupt = () => {
 			interrupted = true;
 		};
+		control.handleInput("draft");
 		control.handleInput("\u000b");
-		expect(control.view.expanded).toBe("agents");
+		expect(control.view.steering).toBe("");
+		expect(control.view.expanded).toBe("none");
+		control.view.expanded = "agents";
 		expect(
 			control
 				.render(80, 24)

@@ -75,10 +75,12 @@ which returns zero only for a verified pass. [How open tasks work](docs/adr/0021
 | `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |
 | `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
 | `/resume` · `/fork` | Reopen saved work or branch from a session. |
+| `/context` · `/compact` · `/context full` | Inspect the model window, summarize older turns or undo a manual checkpoint. |
 | `/shortcuts` · `/help model` | Find shortcuts or search the command catalog. |
 
-**Press Ctrl+C twice within 1.5 seconds** to interrupt work or quit an idle terminal.
-The first press shows a reminder. Esc still closes menus or interrupts work directly.
+**Ctrl+K** clears the draft. Cmd+K works when the terminal forwards it.
+In the editor, **Ctrl+C twice** clears the text and **four times** quits.
+Allow at most 1.5 seconds between presses. Esc closes a menu or interrupts work.
 Pipes and CI keep single-signal cancellation.
 
 ## What counts as done

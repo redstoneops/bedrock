@@ -10,7 +10,7 @@ import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { compactContext } from "./compaction.ts";
+import { ChatContext } from "./chat-context.ts";
 import { createCheckFeedback } from "./feedback.ts";
 import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
@@ -41,6 +41,7 @@ export interface QuickSessionOptions {
 	onEvent: (event: BedrockEvent) => void;
 	sessionId?: Id<"session">;
 	initialMessages?: ReadonlyArray<{ role: string }>;
+	compactUntil?: number;
 	ask?: ToolContext["ask"];
 	onPermission?: ToolContext["onPermission"];
 	requestNetwork?: ToolContext["requestNetwork"];
@@ -66,9 +67,20 @@ function restoreMessage(input: { role: string }): AgentMessage {
 	};
 }
 
+/** Inspect or compact a saved chat before a provider is available. */
+export function restoredChatContext(
+	messages: NonNullable<QuickSessionOptions["initialMessages"]>,
+	compactUntil?: number,
+	budget?: number,
+): ChatContext {
+	const restored = messages.map(restoreMessage);
+	return new ChatContext(() => restored, budget, compactUntil);
+}
+
 /** A multi-turn quick-mode conversation. */
 export class QuickSession {
 	readonly agent: Agent;
+	readonly context: ChatContext;
 	readonly missionId: Id<"mission"> = createId("mission");
 	readonly workerId: Id<"worker"> = createId("worker");
 	sessionId: Id<"session">;
@@ -109,8 +121,7 @@ export class QuickSession {
 				...(options.initialMessages?.length ? { messages: options.initialMessages.map(restoreMessage) } : {}),
 			},
 			streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
-			transformContext: (messages) =>
-				compactContext(messages, { maxTokens: Math.floor((resolved.model.contextWindow || 200000) * 0.6) }),
+			transformContext: (messages) => this.context.prepare(messages),
 			finishTurn: async ({ message }, signal) => {
 				const result = this.#thinking.observe(message);
 				if (result === "normal" || signal?.aborted) return;
@@ -130,6 +141,11 @@ export class QuickSession {
 				return { action: "continue" };
 			},
 		});
+		this.context = new ChatContext(
+			() => this.agent.state.messages,
+			Math.floor((resolved.model.contextWindow || 200000) * 0.6),
+			options.compactUntil,
+		);
 		this.agent.sessionId = this.sessionId;
 		const stream = workerEventStream((mapped) => {
 			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);

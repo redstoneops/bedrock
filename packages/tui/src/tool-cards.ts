@@ -2,10 +2,38 @@
 import { stripVTControlCharacters } from "node:util";
 import { failureRows, type ToolCallCard } from "@bedrock/protocol";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { BOLD, CYAN, DIM, GRAY, GREEN, paint, RED, YELLOW } from "./style.ts";
+import { AMBER, BOLD, CYAN, DIM, GRAY, GREEN, MINT, paint, RED, REDSTONE, STEEL } from "./style.ts";
 import type { MissionView } from "./view.ts";
 
 const editTools = new Set(["code", "edit", "apply_patch", "str_replace", "write"]);
+
+// The action and outcome have distinct shapes even on monochrome terminals.
+function actionMark(name: string): string {
+	if (editTools.has(name)) return paint("±", AMBER);
+	switch (name) {
+		case "bash":
+		case "python":
+		case "compute":
+			return paint("›", AMBER + BOLD);
+		case "read":
+		case "outline":
+		case "ls":
+			return paint("▤", STEEL);
+		case "find":
+		case "grep":
+			return paint("⌕", STEEL);
+		case "web_search":
+		case "web_fetch":
+			return paint("◎", STEEL);
+		case "subagent":
+			return paint("◈", REDSTONE);
+		case "checks":
+		case "todo":
+			return paint("≡", STEEL);
+		default:
+			return paint("◇", STEEL);
+	}
+}
 
 /** Tool text must not move the cursor, change terminal state or smuggle extra status lines. */
 export function toolText(text: string): string {
@@ -99,12 +127,18 @@ export function renderToolCard(
 ): string[] {
 	const failed = card.status === "error" || (card.exitCode !== undefined && card.exitCode !== 0);
 	const running = card.status === "running";
-	const icon = running ? paint("◌", YELLOW) : failed ? paint("✗", RED) : paint("✓", GREEN);
-	const prefix = `  ${badge}${icon} `;
+	const icon = running ? paint("◐", AMBER) : failed ? paint("✗", REDSTONE) : paint("✓", MINT);
 	const text = title(card);
 	const meta = metadata(card, now);
+	const status = `  ${badge}${icon} `;
+	// Give up the decorative mark before truncating a label or wrapping its metadata.
+	const available = width - visibleWidth(status);
+	const needed = visibleWidth(text) + visibleWidth(meta) + 2;
+	const showAction =
+		available >= 20 && (needed + 2 <= available || (needed > available && visibleWidth(text) + 2 <= available));
+	const prefix = showAction ? `${status}${actionMark(card.name)} ` : status;
 	const room = Math.max(4, width - visibleWidth(prefix));
-	const color = failed ? RED : CYAN;
+	const color = failed ? REDSTONE : running ? AMBER : "";
 	const lines: string[] = [];
 	if (visibleWidth(text) + visibleWidth(meta) + 2 <= room) {
 		const gap = meta ? " ".repeat(room - visibleWidth(text) - visibleWidth(meta)) : "";
@@ -116,13 +150,13 @@ export function renderToolCard(
 		if (meta) lines.push(...wrapTextWithAnsi(meta, room).map((row) => indent + row));
 	}
 
-	const rail = paint("    │ ", GRAY);
+	const rail = paint("    │ ", failed ? REDSTONE : GRAY);
 	const inner = Math.max(4, width - visibleWidth(rail));
 	const add = (row: string, style: string) => {
 		const visible = expanded ? wrapTextWithAnsi(row, inner) : [truncateToWidth(row, inner, "…")];
 		lines.push(...visible.map((line) => rail + paint(line, style)));
 	};
-	if (card.reason) add(toolText(card.reason).trim(), DIM);
+	if (card.reason) add(toolText(card.reason).trim(), STEEL);
 	const edit = editTools.has(card.name);
 	const all = rows(card);
 	const preview = expanded
@@ -162,8 +196,7 @@ function expandedCard(card: ToolCallCard, width: number, badge: string, now: num
 export function toolDetails(view: MissionView, query: string, width: number, now = Date.now()): string[] {
 	const terms = query.toLowerCase().split(/\s+/);
 	const lines: string[] = [];
-	for (let i = view.conversation.length - 1; i >= 0; i--) {
-		const card = view.conversation[i].card;
+	for (const { card } of view.newestFirst()) {
 		if (!card) continue;
 		const match = `${title(card)} ${card.status} ${toolText(card.reason ?? "")}`.toLowerCase();
 		if (!terms.every((term) => match.includes(term))) continue;

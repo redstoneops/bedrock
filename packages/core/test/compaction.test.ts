@@ -4,6 +4,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
+	ChatContext,
 	compactHistory,
 	estimateTokens,
 	extractCompactionFacts,
@@ -121,5 +122,48 @@ describe("two-tier context compaction", () => {
 		const checkpointText = (compacted[1] as { content: string }).content;
 		expect(checkpointText).toContain("Fixed tokenizer bug in src/tok.ts");
 		expect(checkpointText).toContain("src/tok.ts");
+	});
+});
+
+describe("reversible conversation window", () => {
+	it("retains the system prompt, opening goal, corrections and paired calls across manual and automatic compaction", async () => {
+		const messages: AgentMessage[] = [
+			{ role: "system", content: "system instructions", timestamp: 0 },
+			userMsg("Use integer cents"),
+		];
+		for (let i = 0; i < 8; i++)
+			messages.push(
+				fauxAssistantMessage("earlier reply ".repeat(150)),
+				userMsg(`Correction ${i}: keep the currency`),
+			);
+		const call = fauxToolCall("read", { path: "config.ts" });
+		messages.push(fauxAssistantMessage([call]), toolResultMsg(call.id, "read", "currency=BRL"));
+		const original = structuredClone(messages);
+		const window = new ChatContext(() => messages, 100000);
+		expect(window.compact()).toBe(true);
+		expect(window.compactUntil).toBe(messages.length - 1);
+		expect(window.inspect().activeTokens).toBeLessThan(window.inspect().tokens);
+		expect(window.compact()).toBe(false);
+		const more = userMsg("Next request");
+		messages.push(more);
+		const compact = await window.prepare(messages);
+		expect(compact.slice(0, 2)).toEqual(messages.slice(0, 2));
+		expect(compact[2].content).toContain("Correction 6");
+		expect(compact.slice(-3)).toEqual(messages.slice(-3));
+		expect(messages).toEqual([...original, more]);
+		const restored = new ChatContext(() => messages, 100000, window.compactUntil);
+		expect(await restored.prepare(messages)).toEqual(compact);
+		restored.restore();
+		expect(await restored.prepare(messages)).toEqual(messages);
+		const automatic = new ChatContext(() => messages, 500);
+		const auto = await automatic.prepare(messages);
+		expect(auto.slice(0, 2)).toEqual(messages.slice(0, 2));
+		expect(auto.length).toBeLessThan(messages.length);
+		expect(await compactHistory(messages, { maxTokens: 500 })).toEqual(auto);
+	});
+	it("leaves short exchanges alone", () => {
+		const window = new ChatContext(() => [userMsg("Short question"), fauxAssistantMessage("Short answer")]);
+		expect(window.compact()).toBe(false);
+		expect(window.compactUntil).toBeUndefined();
 	});
 });

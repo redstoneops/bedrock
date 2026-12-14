@@ -12,6 +12,8 @@ import {
 	decodeKittyPrintable,
 	Editor,
 	type EditorTheme,
+	isKeyRelease,
+	isKeyRepeat,
 	matchesKey,
 	ProcessTerminal,
 	type SelectItem,
@@ -48,7 +50,7 @@ export interface MissionAppOptions {
 	layout?: "mission" | "chat";
 	/** A submission that is not a slash command and not an answer to a question. */
 	onSubmit?: (text: string) => void;
-	/** Esc or a confirmed Ctrl+C while busy. */
+	/** Esc during a task, or confirmed cancellation of a provider transition. */
 	onInterrupt?: () => void;
 	/** The user asked to leave. */
 	onQuit?: () => void;
@@ -92,7 +94,9 @@ export class MissionApp {
 	#mouse = process.env.TERM !== "dumb" && process.env.BEDROCK_MOUSE !== "0";
 	openBtw(text: string, ask: SideQuestion) {
 		if (this.#closePicker || this.#answer) return;
+		this.#interrupt.reset();
 		const close = () => {
+			this.#interrupt.reset();
 			popup.dispose();
 			overlay.hide();
 			this.#btw = undefined;
@@ -358,8 +362,10 @@ export class MissionApp {
 		if (signal?.aborted || this.#answer || this.#closePicker) return Promise.resolve(undefined);
 		this.view.panel = undefined;
 		return new Promise((resolve) => {
+			this.#interrupt.reset();
 			this.view.pickerOpen = true;
 			const close = (value?: string) => {
+				this.#interrupt.reset();
 				this.view.pickerOpen = false;
 				signal?.removeEventListener("abort", cancel);
 				this.#closePicker = undefined;
@@ -480,6 +486,7 @@ export class MissionApp {
 			this.tui.requestRender();
 			return Promise.resolve(undefined);
 		}
+		this.#interrupt.reset();
 		if (secret) this.#secret = "";
 		// Keep the draft editor intact, including its undo state, paste markers and cursor.
 		const reply = new Editor(this.tui, EDITOR_THEME, { paddingX: 1 });
@@ -493,6 +500,7 @@ export class MissionApp {
 		return new Promise((resolve) => {
 			const cancel = () => this.#answer?.(undefined);
 			this.#answer = (text) => {
+				this.#interrupt.reset();
 				signal?.removeEventListener("abort", cancel);
 				this.view.question = undefined;
 				this.#secret = undefined;
@@ -664,33 +672,37 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
-	#globalKey(data: string): { consume?: boolean } | undefined {
+	#globalKey(data: string): { consume?: boolean; data?: string } | undefined {
 		this.#endOpening();
+		// Kitty can send press, repeat and release separately for the same key.
+		if (isKeyRelease(data)) return undefined;
 		if (matchesKey(data, "ctrl+c")) {
-			const action =
-				(this.view.busy && !this.view.interrupted) || this.view.sideChat.busy || this.view.accountPending
-					? "interrupt"
-					: this.#closePicker || this.#answer
-						? "cancel"
-						: this.view.busy
-							? undefined
-							: "quit";
-			// A second interrupt during shutdown must not re-cancel the request or quit the app.
-			if (!action) return { consume: true };
-			if (this.#interrupt.press(action)) {
-				this.#closePicker?.();
-				this.#answer?.(undefined);
-				if (action === "interrupt") {
-					this.view.interrupted = true;
-					this.#syncTicker();
-					this.note("Interrupt requested. Waiting for the current step to stop.");
-					this.#options.onInterrupt?.();
+			if (isKeyRepeat(data)) return { consume: true };
+			if (this.#closePicker || this.#answer) {
+				if (this.#interrupt.press("cancel")) {
+					if (this.#closePicker) this.#closePicker();
+					else this.#answer?.(undefined);
 				}
+			} else if (this.view.accountPending) {
+				if (this.#interrupt.press("interrupt")) this.#options.onInterrupt?.();
+			} else {
+				const action = this.#interrupt.pressEditor();
+				if (action === "clear") this.editor.setText("");
 				if (action === "quit") this.#options.onQuit?.();
 			}
 			return { consume: true };
 		}
 		this.#interrupt.reset();
+		if (matchesKey(data, "ctrl+k") || matchesKey(data, "super+k")) {
+			if (this.#btw) return undefined;
+			// Let the picker clear its own filter with its existing Ctrl+U binding.
+			if (this.#closePicker) return { data: "\x15" };
+			if (this.#secret !== undefined) this.#secret = "";
+			else if (this.#replyEditor) this.#replyEditor.setText("");
+			else if (!this.view.accountPending) this.editor.setText("");
+			this.tui.requestRender();
+			return { consume: true };
+		}
 		if (matchesKey(data, "escape") && Date.now() < this.#guard) {
 			this.#guard = Date.now() + 950;
 			return { consume: true };
@@ -844,11 +856,6 @@ export class MissionApp {
 			} else {
 				this.#focusChat(this.view.sideChat.focus === "sidechat" ? "main" : "sidechat");
 			}
-			this.tui.requestRender();
-			return { consume: true };
-		}
-		if (matchesKey(data, "ctrl+k")) {
-			this.view.expanded = this.view.expanded === "agents" ? "none" : "agents";
 			this.tui.requestRender();
 			return { consume: true };
 		}

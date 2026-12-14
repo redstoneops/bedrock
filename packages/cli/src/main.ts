@@ -7,12 +7,14 @@ import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { Ai, hasUnknownPricing, isLocalProvider, refreshModelCatalog } from "@bedrock/ai";
 import {
+	type ChatContext,
 	loadExtensions,
 	MissionController,
 	type MissionOptions,
 	QUICK_SYSTEM_PROMPT,
 	QuickSession,
 	type QuickSessionOptions,
+	restoredChatContext,
 	runMission,
 	scout,
 } from "@bedrock/core";
@@ -78,6 +80,7 @@ import { installScript, loadScript } from "./scripted.ts";
 import { createSideChat } from "./sidechat.ts";
 import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
+import { contextCommand, contextLabel } from "./tui-context.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
@@ -149,7 +152,8 @@ Options:
   --yes                approve the compiled gate without asking
 
 In Mission Control, type /cheering-goal <goal> for a mission with advisor updates.
-Press Ctrl+C twice within 1.5s to interrupt on a terminal. Esc also interrupts in the TUI.
+TUI: Ctrl+K clears the draft. Ctrl+C twice clears it, four times quits. Esc interrupts work.
+With --no-tui on a terminal, press Ctrl+C twice within 1.5s to interrupt.
 
 State lives in <workspace>/.bedrock: SQLite ledger, JSONL session logs, artifacts,
 audit log, the Chest (recipe/plan/progress/failures) and proof.md per mission.
@@ -493,18 +497,32 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 	const restored = hooks.restoredSession;
 	const sessionId = restored?.sessionId ?? runtime.sessionId;
 	const startedAt = restored?.createdAt ?? new Date().toISOString();
-	const transcript: string[] = [`you: ${goal}`];
+	const previous = restored ? loadGlobalSession(workspace, restored.sessionId) : undefined;
+	const transcript = [...(previous?.fullTranscript ?? previous?.transcript ?? [])];
+	if (transcript.at(-1) !== `you: ${goal}`) transcript.push(`you: ${goal}`);
+	const streams = new Map<string, number>();
+	const unsubscribe = hooks.controller.onChange((event) => {
+		if (event.type === "steer") transcript.push(`you: ${event.text}`);
+	});
 	let modelRef: string | undefined;
 	const pushTranscript = (event: BedrockEvent) => {
-		if (event.type === "notice") transcript.push(event.text);
+		if (event.type === "assistant_delta") {
+			const index = event.append ? streams.get(event.workerId) : undefined;
+			if (index !== undefined) transcript[index] += event.text;
+			else streams.set(event.workerId, transcript.push(`assistant: ${event.text}`) - 1);
+		} else if (event.type === "tool_call" && event.card.status !== "running") {
+			streams.delete(event.card.workerId);
+			transcript.push(`tool: ${event.card.label} · ${event.card.status}`);
+		} else if (event.type === "advisor_note") transcript.push(`advisor: ${event.note.text}`);
+		else if (event.type === "notice") transcript.push(event.text);
 		else if (event.type === "mission_phase") transcript.push(`[${event.phase}]`);
 		else if (event.type === "budget_decision")
 			transcript.push(`budget: ${event.decision.action} (${event.decision.reason})`);
 		else if (event.type === "mission_finish") {
 			transcript.push(`== ${resultLabel(event.proof)} ==`);
-			if (event.proof.review) transcript.push(event.proof.review.summary);
+			if (event.proof.review && !transcript.includes(`assistant: ${event.proof.review.summary}`))
+				transcript.push(`assistant: ${event.proof.review.summary}`);
 		}
-		if (transcript.length > 80) transcript.splice(0, transcript.length - 80);
 	};
 	const saveMissionSession = (status: GlobalSessionStatus, turns: number, costUsd: number) => {
 		try {
@@ -575,7 +593,15 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 					hooks.emit(event);
 				},
 				controller: hooks.controller,
-				ask: cli.relentless ? undefined : hooks.ask,
+				ask:
+					cli.relentless || !hooks.ask
+						? undefined
+						: async (question, options) => {
+								transcript.push(`assistant: ${question}`);
+								const answer = await hooks.ask?.(question, options);
+								if (answer) transcript.push(`you: ${answer}`);
+								return answer;
+							},
 				onPermission: hooks.onPermission,
 				requestNetwork: hooks.requestNetwork,
 				approveGate: cli.relentless
@@ -609,6 +635,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			saveMissionSession(status, turns, runtime.ai.cost.usd || costUsd);
 		}
 	} finally {
+		unsubscribe();
 		runtime.close();
 	}
 }
@@ -730,6 +757,7 @@ async function missionMode(
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			if (sessions.command(command, args)) return true;
+			if (contextCommand(app, command, args, () => controller?.contexts ?? [])) return true;
 			return missionCommand(app, command, args, {
 				workspace,
 				strictGate: Boolean(
@@ -868,6 +896,7 @@ async function quickMode(
 					web: cli.web,
 					sessionId: (resumedPayload?.meta.sessionId as Id<"session"> | undefined) ?? runtime.sessionId,
 					initialMessages: resumedPayload?.messages,
+					compactUntil: resumedPayload?.compactUntil,
 					onEvent: emit,
 					systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
 				});
@@ -891,7 +920,8 @@ async function quickMode(
 						parentSessionId: resumedPayload?.meta.parentSessionId,
 						forkedFromMessages: resumedPayload?.meta.forkedFromMessages,
 					},
-					messages: session.exportMessages() as unknown as Record<string, unknown>[],
+					messages: session.exportMessages() as unknown as ReadonlyArray<Record<string, unknown>>,
+					compactUntil: session.context.compactUntil,
 				});
 				process.stdout.write("\n");
 				return status === "cancelled" ? 130 : status === "failed" ? 1 : 0;
@@ -908,6 +938,8 @@ async function quickMode(
 		});
 		let session: QuickSession | undefined;
 		let pendingMessages: QuickSessionOptions["initialMessages"];
+		let pendingContext: ChatContext | undefined;
+		let lastStatus: GlobalSessionStatus = "active";
 		let lastGuidance = "";
 		let sending = false;
 		let accessChanged = false;
@@ -921,7 +953,8 @@ async function quickMode(
 		let createdAt = new Date().toISOString();
 		let turns = 0;
 		const persistQuick = (status: GlobalSessionStatus) => {
-			if (!session) return;
+			if (!session && !pendingContext) return;
+			lastStatus = status;
 			try {
 				saveGlobalSession({
 					meta: {
@@ -938,7 +971,8 @@ async function quickMode(
 						parentSessionId: origin?.parentSessionId,
 						forkedFromMessages: origin?.forkedFromMessages,
 					},
-					messages: session.exportMessages() as unknown as Record<string, unknown>[],
+					messages: (session?.exportMessages() ?? pendingMessages) as ReadonlyArray<Record<string, unknown>>,
+					compactUntil: (session?.context ?? pendingContext)?.compactUntil,
 				});
 			} catch (error) {
 				app.note(`Could not save this Quick turn. ${(error as Error).message}`);
@@ -985,6 +1019,18 @@ async function quickMode(
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				sessions.command(command, args) ||
+				contextCommand(
+					app,
+					command,
+					args,
+					() => {
+						const context = session?.context ?? pendingContext;
+						return context ? [context] : [];
+					},
+					() => {
+						if (!sending) persistQuick(lastStatus);
+					},
+				) ||
 				missionCommand(app, command, args, {
 					workspace,
 					strictGate: Boolean(
@@ -1011,6 +1057,7 @@ async function quickMode(
 			guidance: string,
 			sessionId: Id<"session"> = activeSessionId as Id<"session">,
 			initialMessages?: QuickSessionOptions["initialMessages"],
+			compactUntil?: number,
 		) =>
 			new QuickSession({
 				ai: runtime.ai,
@@ -1021,6 +1068,7 @@ async function quickMode(
 				web: cli.web,
 				sessionId,
 				initialMessages,
+				compactUntil,
 				systemPrompt: quickPrompt(guidance),
 				onEvent: (event) => {
 					app.setCost(chatCost());
@@ -1050,6 +1098,7 @@ async function quickMode(
 				}
 				const liveFork = source === "fork" && payload.meta.parentSessionId === activeSessionId;
 				origin = payload.meta;
+				lastStatus = origin.status;
 				startingSpend = runtime.ai.cost.usd;
 				activeSessionId = origin.sessionId;
 				activeTitle = origin.title;
@@ -1064,19 +1113,30 @@ async function quickMode(
 				}
 				// Browsing a session must work offline. Bind the model only when the user sends a prompt.
 				session = undefined;
+				const transcript = payload.fullTranscript ?? payload.transcript;
 				pendingMessages =
 					payload.messages.length > 0
 						? payload.messages
-						: payload.transcript.length > 0
+						: transcript.length > 0
 							? [
 									{
 										role: "user",
-										content: `Restored context from session ${payload.meta.sessionId} (${payload.meta.title}):\n${payload.transcript.slice(-12).join("\n")}`,
+										content: `Restored context from session ${payload.meta.sessionId} (${payload.meta.title}):\n${transcript.join("\n")}`,
 										timestamp: Date.now(),
 									},
 								]
 							: undefined;
 				replaySessionTranscript(app, payload);
+				app.setCost(chatCost());
+				let budget: number | undefined;
+				try {
+					const model = runtime.ai.resolve("worker").model;
+					if (model.contextWindow) budget = Math.floor(model.contextWindow * 0.6);
+				} catch {
+					// Session browsing and manual compaction also work offline.
+				}
+				pendingContext = restoredChatContext(pendingMessages ?? [], payload.compactUntil, budget);
+				app.view.contextLabel = contextLabel(pendingContext.inspect());
 			},
 		});
 		const send = async (text: string) => {
@@ -1096,6 +1156,7 @@ async function quickMode(
 				const guidance = skills.context();
 				const previous = session?.agent.state.model;
 				let carryMessages = pendingMessages;
+				let compactUntil = (session?.context ?? pendingContext)?.compactUntil;
 				if (previous && (previous.provider !== model.provider || previous.id !== model.id)) {
 					app.note(`Starting a fresh chat for ${model.provider}/${model.id}; previous messages won't be sent.`);
 					activeSessionId = createId("session");
@@ -1105,13 +1166,15 @@ async function quickMode(
 					activeTitle = text;
 					createdAt = new Date().toISOString();
 					turns = 0;
+					compactUntil = undefined;
 					session = undefined;
 				} else if (session && (accessChanged || guidance !== lastGuidance)) {
 					if (guidance !== lastGuidance) app.note("Applying updated skill selection to conversation.");
 					carryMessages = session.exportMessages();
 					session = undefined;
 				}
-				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages);
+				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages, compactUntil);
+				pendingContext = undefined;
 				pendingMessages = undefined;
 				accessChanged = false;
 				lastGuidance = guidance;
@@ -1120,6 +1183,7 @@ async function quickMode(
 				turns += 1;
 				const status = generation === turnGeneration ? session.lastTurnStatus : "cancelled";
 				persistQuick(status);
+				app.view.contextLabel = contextLabel(session.context.inspect());
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {

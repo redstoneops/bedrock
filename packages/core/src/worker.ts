@@ -23,7 +23,8 @@ import type { AgentEvent, AgentMessage, AgentTool, ThinkingLevel } from "@earend
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AdvisorVerdict } from "./advisor.ts";
-import { compactContext, compactHistory, isContextOverflowError } from "./compaction.ts";
+import { ChatContext } from "./chat-context.ts";
+import { compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
 import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
@@ -476,13 +477,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			tools,
 		},
 		streamFn: withIdleLimit(ai.models.streamSimple.bind(ai.models)),
-		transformContext: options.contextBudgetTokens
-			? async (messages) =>
-					compactContext(messages, {
-						maxTokens: options.contextBudgetTokens ?? 0,
-						ai: options.compactWithModel ? ai : undefined,
-					})
-			: undefined,
+		transformContext: (messages) => chatContext.prepare(messages, options.compactWithModel ? ai : undefined),
 		finishTurn: async (turn) => {
 			if (finished) return { action: "end" as const };
 			const usedTools = toolsThisTurn > 0;
@@ -645,7 +640,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			return undefined;
 		},
 	});
-	options.controller?.attach(agent);
+	const chatContext = new ChatContext(() => agent.state.messages, options.contextBudgetTokens);
+	options.controller?.attach(agent, chatContext);
 
 	let visibleResponse = false;
 	const stream = workerEventStream((event) => {
@@ -718,6 +714,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				overflowCompactions += 1;
 				const withoutError = agent.state.messages.slice(0, -1);
 				const compactTarget = Math.max(8_000, Math.floor((options.contextBudgetTokens ?? 60_000) * 0.5));
+				chatContext.restore();
 				agent.state.messages = await compactHistory(withoutError, {
 					maxTokens: compactTarget,
 					force: true,

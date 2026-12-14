@@ -28,11 +28,13 @@ const groups: Record<string, Command[]> = {
 		{ name: "checks", description: "Inspect check status and duration", missionOnly: true },
 		{ name: "gate", description: "Show check results", missionOnly: true },
 		{ name: "proof", description: "Review the answer, files and checks", missionOnly: true },
-		{ name: "agents", description: "Toggle the agent hub (Ctrl+K)", missionOnly: true },
+		{ name: "agents", description: "Toggle the agent hub", missionOnly: true },
 		{ name: "ledger", description: "Toggle evidence (Ctrl+L)", missionOnly: true },
 		{ name: "sidebar", description: "Toggle plan and gate details (Ctrl+B)", missionOnly: true },
 	],
 	SESSION: [
+		{ name: "context", description: "Inspect the model window or undo manual compaction", argumentHint: "[full]" },
+		{ name: "compact", description: "Condense earlier turns and keep the original chat" },
 		{ name: "history", description: "Search prompts to edit (Ctrl+R)", argumentHint: "[query]" },
 		{ name: "resume", description: "Reopen a project session", argumentHint: "[session-id]" },
 		{ name: "fork", description: "Branch from a session", argumentHint: "[title|session-id]" },
@@ -62,8 +64,8 @@ export function shortcuts(layout: "mission" | "chat"): string[] {
 		"Ctrl+R  Search prompts     ↑ / ↓   Recall prompts",
 		"Ctrl+U  Clear search in a picker",
 		"Esc     Interrupt when working or back out of a menu",
-		"Ctrl+C  Press twice within 1.5s to interrupt, or quit when idle",
-		...(layout === "mission" ? ["Ctrl+K  Agents   Ctrl+L  Evidence   Ctrl+B  Strategy and gate"] : []),
+		"Ctrl+K / Cmd+K  Clear draft    Ctrl+C  Twice to clear, four times to quit",
+		...(layout === "mission" ? ["/agents  Agents   Ctrl+L  Evidence   Ctrl+B  Strategy and gate"] : []),
 	];
 }
 

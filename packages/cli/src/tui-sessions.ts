@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { toolDescription, toolPreview } from "@bedrock/core";
 import {
 	forkGlobalSession,
 	formatSessionAge,
@@ -8,6 +9,7 @@ import {
 	loadGlobalSession,
 	quickTranscript,
 } from "@bedrock/memory";
+import type { Id } from "@bedrock/protocol";
 import type { MissionApp } from "@bedrock/tui";
 import type { SelectItem } from "@earendil-works/pi-tui";
 
@@ -38,27 +40,47 @@ export function formatSessionBadge(meta: Pick<GlobalSessionMeta, "sessionId" | "
 	return meta.parentSessionId ? `${id} ⑂ fork` : id;
 }
 
-/** Replays a saved session's compact transcript into the TUI conversation view. */
+/** Replays a saved session's public transcript into the TUI conversation view. */
 export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionPayload): void {
+	app.view.reset();
 	app.view.conversation = [];
 	const parentNote = payload.meta.parentSessionId ? ` (fork of ${payload.meta.parentSessionId})` : "";
 	app.note(
 		`session ${payload.meta.sessionId}${parentNote} · ${payload.meta.kind} · ${payload.meta.status} · ${payload.meta.turns} turns`,
 	);
 	// Older headless chats only saved user prompts in their preview. Rebuild it from the actual turns.
-	const turns =
-		payload.meta.kind === "quick" && payload.messages.some((message) => message.role === "assistant")
-			? quickTranscript(payload.messages)
-			: [];
-	for (const line of (turns.length ? turns : payload.transcript).slice(-24)) {
-		if (line.startsWith("you: ")) {
-			app.view.conversation.push({ kind: "user", text: line.slice(5) });
-		} else if (payload.meta.kind === "quick" && line.startsWith("assistant: ")) {
-			app.view.note(line.slice("assistant: ".length), "text");
-		} else {
-			app.view.note(line);
+	const replay = (line: string) => {
+		if (line.startsWith("you: ")) app.view.note(line.slice(5), "user");
+		else if (line.startsWith("assistant: ")) app.view.note(line.slice("assistant: ".length), "text");
+		else app.view.note(line);
+	};
+	if (payload.meta.kind === "quick" && payload.messages.some((m) => m.role === "assistant")) {
+		const calls = new Map<string, unknown>();
+		for (const message of payload.messages) {
+			if (message.role === "assistant" && Array.isArray(message.content)) {
+				for (const part of message.content) if (part?.type === "toolCall") calls.set(part.id, part.arguments);
+			}
+			if (
+				message.role === "toolResult" &&
+				typeof message.toolName === "string" &&
+				typeof message.toolCallId === "string"
+			) {
+				const name = message.toolName;
+				app.view.replayTool({
+					workerId: "worker_archive" as Id<"worker">,
+					toolCallId: message.toolCallId,
+					name,
+					...toolDescription(name, calls.get(message.toolCallId)),
+					status: message.isError ? "error" : "ok",
+					startedAt: "",
+					preview: Array.isArray(message.content)
+						? toolPreview(message, false, name === "bash", !!message.isError)
+						: [],
+				});
+				calls.delete(message.toolCallId);
+			} else for (const line of quickTranscript([message])) replay(line);
 		}
-	}
+	} else for (const line of payload.fullTranscript ?? payload.transcript) replay(line);
 	if (payload.meta.model) app.view.model = payload.meta.model;
 	app.view.sessionLabel = formatSessionBadge(payload.meta);
 	app.tui.requestRender();

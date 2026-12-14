@@ -78,8 +78,10 @@ export class BtwPopup {
 		}
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
-		if (!this.#question) this.#input.handleInput(data);
-		else if (matchesKey(data, "up")) this.scroll(-1);
+		if (!this.#question) {
+			if (matchesKey(data, "ctrl+k") || matchesKey(data, "super+k")) this.#input.setValue("");
+			else this.#input.handleInput(data);
+		} else if (matchesKey(data, "up")) this.scroll(-1);
 		else if (matchesKey(data, "down")) this.scroll(1);
 		else if (matchesKey(data, "pageUp")) this.scroll(-this.#page);
 		else if (matchesKey(data, "pageDown")) this.scroll(this.#page);

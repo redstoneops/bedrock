@@ -20,10 +20,12 @@ import {
 	GREEN,
 	ITALIC,
 	MAGENTA,
+	MINT,
 	paint,
 	RED,
 	REDSTONE,
 	RESET,
+	STEEL,
 	STRIKE,
 	UNDERLINE,
 	YELLOW,
@@ -39,16 +41,16 @@ export { renderWelcome } from "./welcome.ts";
 
 /** The Markdown theme for assistant messages. */
 export const MARKDOWN_THEME: MarkdownTheme = {
-	heading: (text) => paint(text, `${BOLD}${CYAN}`),
-	link: (text) => paint(text, `${UNDERLINE}${BLUE}`),
+	heading: (text) => paint(text, `${BOLD}${AMBER}`),
+	link: (text) => paint(text, `${UNDERLINE}${STEEL}`),
 	linkUrl: (text) => paint(text, GRAY),
-	code: (text) => paint(text, YELLOW),
-	codeBlock: (text) => paint(text, GREEN),
+	code: (text) => paint(text, AMBER),
+	codeBlock: (text) => paint(text, MINT),
 	codeBlockBorder: (text) => paint(text, GRAY),
 	quote: (text) => paint(text, ITALIC),
 	quoteBorder: (text) => paint(text, GRAY),
 	hr: (text) => paint(text, GRAY),
-	listBullet: (text) => paint(text, CYAN),
+	listBullet: (text) => paint(text, REDSTONE),
 	bold: (text) => paint(text, BOLD),
 	italic: (text) => paint(text, ITALIC),
 	strikethrough: (text) => paint(text, STRIKE),
@@ -137,7 +139,7 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 		return fit(`${title}  ${paint(view.status, DIM)}`, width);
 	}
 	if (!view.busy && open && view.sideChat.focus === "sidechat") {
-		const title = paint("SIDE CHAT", BOLD + CYAN);
+		const title = paint("SIDE CHAT", BOLD + STEEL);
 		const controls = [
 			" · parallel read-only (main: idle) · Ctrl+O main · Esc back · /sidechat close",
 			" · read-only (main: idle) · Ctrl+O main · Esc back",
@@ -146,8 +148,13 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 		].find((hint) => visibleWidth(title) + visibleWidth(hint) <= width);
 		return fit(title + paint(controls ?? "", DIM), width);
 	}
-	if (!view.busy || view.accountPending) return fit(paint(view.status, DIM), width);
-	if (view.interrupted) return fit(paint("Stopping…", YELLOW), width);
+	if (!view.busy || view.accountPending) {
+		const label = view.contextLabel;
+		if (label && !view.accountPending && visibleWidth(view.status) + visibleWidth(label) + 5 <= width)
+			return fit(paint(view.status, DIM), width - visibleWidth(label) - 2) + paint("◫ ", STEEL) + paint(label, GRAY);
+		return fit(paint(view.status, DIM), width);
+	}
+	if (view.interrupted) return fit(paint("Stopping…", BOLD + AMBER), width);
 	const tool = toolText(view.activity()?.name ?? "");
 	const phase = activityLabel(view, tool);
 	const elapsed = duration(view.elapsedMs(now));
@@ -187,10 +194,10 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 }
 
 const STATUS_ICON: Record<string, string> = {
-	review: paint("◇", CYAN),
-	passed: paint("✓", GREEN),
-	failed: paint("✗", RED),
-	running: paint("◐", YELLOW),
+	review: paint("◇", STEEL),
+	passed: paint("✓", MINT),
+	failed: paint("✗", REDSTONE),
+	running: paint("◐", AMBER),
 	planned: paint("○", DIM),
 	pruned: paint("✗", DIM),
 	abandoned: paint("·", DIM),
@@ -205,7 +212,7 @@ export function renderStrategy(view: MissionView, width: number): string[] {
 	if (milestones.length) {
 		const done = milestones.filter((item) => item.status === "passed").length;
 		lines.push(
-			`${paint("MILESTONES", BOLD)} ${bar(done / milestones.length, 6, GREEN)} ${done}/${milestones.length}`,
+			`${paint("MILESTONES", BOLD + STEEL)} ${bar(done / milestones.length, 6, GREEN)} ${done}/${milestones.length}`,
 		);
 		for (const item of milestones) lines.push(`  ${STATUS_ICON[item.status] ?? "○"} ${item.title}`);
 	}
@@ -223,18 +230,18 @@ export function renderStrategy(view: MissionView, width: number): string[] {
 export function renderGate(view: MissionView, width: number): string[] {
 	const passed = view.gate.filter((row) => row.status === "passed").length;
 	if (!view.gate.length) return [fit(paint("No automated checks recorded.", DIM), width)];
-	const lines = [paint(`GATE ${passed}/${view.gate.length}`, BOLD)];
+	const lines = [paint(`GATE ${passed}/${view.gate.length}`, BOLD + STEEL)];
 	for (const row of view.gate.slice(0, 14)) {
-		const label = row.holdout ? `${row.name} ${paint("🔒", DIM)}` : row.name;
+		const label = row.holdout ? `${row.name} ${paint("▣ holdout", STEEL)}` : row.name;
 		const time = row.durationMs !== undefined ? paint(` ${(row.durationMs / 1000).toFixed(1)}s`, DIM) : "";
-		if (row.status === "passed") lines.push(`  ${paint("✓", GREEN)} ${label}${time}`);
-		else if (row.status === "failed") lines.push(`  ${paint("✗", RED)} ${label}${time}`);
-		else if (row.status === "error") lines.push(`  ${paint("!", YELLOW)} ${label}${time}`);
+		if (row.status === "passed") lines.push(`  ${paint("✓", MINT)} ${label}${time}`);
+		else if (row.status === "failed") lines.push(`  ${paint("✗", REDSTONE)} ${label}${time}`);
+		else if (row.status === "error") lines.push(`  ${paint("!", AMBER)} ${label}${time}`);
 		else lines.push(`  ${paint("·", DIM)} ${label}`);
 	}
 	if (view.gate.length > 14) lines.push(paint(`  +${view.gate.length - 14} more`, DIM));
 	if (view.gate.some((row) => row.holdout && row.status === "not_run"))
-		lines.push(paint("  🔒 holdout runs only at verification", DIM));
+		lines.push(paint("  ▣ holdout runs only at verification", DIM));
 	else if (view.gate.length > 0 && !view.gate.some((row) => row.holdout))
 		lines.push(paint("  no holdout checks", DIM));
 	return lines.map((line) => fit(line, width));
@@ -271,7 +278,7 @@ function renderLine(view: MissionView, line: ConversationLine, width: number, no
 			const start = Math.max(0, rows.length - limit);
 			const visible = [""];
 			for (let index = start; index < rows.length; index++) {
-				visible.push(`${paint(" ▌", CYAN)} ${index === 0 ? paint(rows[index], BOLD) : rows[index]}`);
+				visible.push(`${paint(" ▌", REDSTONE)} ${index === 0 ? paint(rows[index], BOLD) : rows[index]}`);
 			}
 			visible.push("");
 			return visible;
@@ -281,7 +288,8 @@ function renderLine(view: MissionView, line: ConversationLine, width: number, no
 				? []
 				: [
 						...renderMarkdown(line, width - 2 - (badge(view, line) ? 3 : 0)).map(
-							(row, index) => `  ${index === 0 ? badge(view, line) : badge(view, line) ? "   " : ""}${row}`,
+							(row, index) =>
+								`${index === 0 ? paint("◆ ", REDSTONE) : "  "}${index === 0 ? badge(view, line) : badge(view, line) ? "   " : ""}${row}`,
 						),
 						"",
 					];
@@ -291,15 +299,15 @@ function renderLine(view: MissionView, line: ConversationLine, width: number, no
 			return card ? renderToolCard(card, width, badge(view, line), false, now) : [toolText(line.text)];
 		}
 		case "advisor": {
-			const color = line.tag === "blocker" ? RED : line.tag === "concern" ? YELLOW : MAGENTA;
+			const color = line.tag === "blocker" ? REDSTONE : line.tag === "concern" ? AMBER : STEEL;
 			return wrap(`${line.tag}: ${line.text}`, width - 4).map((row, index) =>
 				paint(`${index === 0 ? "  ✦ " : "    "}${row}`, color),
 			);
 		}
 		case "verification": {
 			const passed = line.text.startsWith("PASSED");
-			const color = passed ? GREEN : RED;
-			return ["", paint(`  ${passed ? "✔" : "✘"} verification · ${line.text}`, `${BOLD}${color}`), ""];
+			const color = passed ? MINT : REDSTONE;
+			return ["", paint(`  ${passed ? "✓" : "✗"} verification · ${line.text}`, `${BOLD}${color}`), ""];
 		}
 		default: {
 			const warn = /^(warning|error): /.test(line.text);
@@ -317,12 +325,12 @@ export function renderTasksStrip(view: MissionView, width: number): string[] {
 	const active = view.todos.find((item) => item.status === "in_progress");
 	const next = view.todos.find((item) => item.status === "pending");
 	const summary = active
-		? `${paint("▸", CYAN)} ${active.text}`
+		? `${paint("▸", AMBER)} ${active.text}`
 		: next
 			? `${paint("○", DIM)} ${next.text}`
-			: paint("✓ all tasks done", GREEN);
+			: paint("✓ all tasks done", MINT);
 	return wrap(
-		`${paint("TASKS", BOLD)} ${bar(done / view.todos.length, 5, GREEN)} ${done}/${view.todos.length}  ${summary}`,
+		`${paint("TASKS", BOLD + STEEL)} ${bar(done / view.todos.length, 5, GREEN)} ${done}/${view.todos.length}  ${summary}`,
 		width,
 	).map((line) => fit(line, width));
 }
@@ -340,7 +348,7 @@ export function renderMissionHud(view: MissionView, width: number): string[] {
 			.join("  ");
 		lines.push(
 			...wrap(
-				`${paint("MILESTONES", BOLD)} ${bar(done / milestones.length, 5, GREEN)} ${done}/${milestones.length}  ${items}`,
+				`${paint("MILESTONES", BOLD + STEEL)} ${bar(done / milestones.length, 5, GREEN)} ${done}/${milestones.length}  ${items}`,
 				width,
 			),
 		);
@@ -359,19 +367,19 @@ export function renderMissionHud(view: MissionView, width: number): string[] {
 			.map((row) => {
 				const icon =
 					row.status === "passed"
-						? paint("✓", GREEN)
+						? paint("✓", MINT)
 						: row.status === "failed"
-							? paint("✗", RED)
+							? paint("✗", REDSTONE)
 							: row.status === "error"
-								? paint("!", YELLOW)
+								? paint("!", AMBER)
 								: paint("·", DIM);
-				const lock = row.holdout ? ` ${paint("🔒", DIM)}` : "";
+				const lock = row.holdout ? ` ${paint("▣ holdout", STEEL)}` : "";
 				const time = row.durationMs !== undefined ? paint(` ${(row.durationMs / 1000).toFixed(1)}s`, DIM) : "";
 				return `${icon} ${row.name}${lock}${time}`;
 			})
 			.join("  ");
 		const more = view.gate.length > 8 ? paint(` +${view.gate.length - 8}`, DIM) : "";
-		lines.push(...wrap(`${paint(`GATE ${passed}/${view.gate.length}`, BOLD)}  ${checks}${more}`, width));
+		lines.push(...wrap(`${paint(`GATE ${passed}/${view.gate.length}`, BOLD + STEEL)}  ${checks}${more}`, width));
 	}
 	if (lines.length > 0) lines.push(paint("─".repeat(width), GRAY));
 	return lines.map((line) => fit(line, width));
@@ -392,8 +400,9 @@ export function renderConversation(view: MissionView, width: number, height: num
 	const tail: string[] = [];
 	const want = height + view.scroll;
 	let trimGap = !!view.proof?.review;
-	for (let index = view.conversation.length - 1; index >= 0 && tail.length < want; index--) {
-		const block = renderLine(view, view.conversation[index], width, now, want - tail.length);
+	for (const line of view.newestFirst()) {
+		if (tail.length >= want) break;
+		const block = renderLine(view, line, width, now, want - tail.length);
 		for (let i = block.length - 1; i >= 0 && tail.length < want; i--) {
 			if (trimGap) {
 				trimGap = false;
@@ -430,7 +439,7 @@ export function renderLedger(view: MissionView, width: number): string {
 	}
 	if (view.panel) {
 		const canStop = (view.busy && !view.interrupted) || view.sideChat.busy;
-		const hint = canStop && remaining >= 37 ? " Esc close panel  Ctrl+C ×2 interrupt" : " Esc close panel";
+		const hint = canStop && remaining >= 37 ? " Esc close panel  Ctrl+C ×4 quit" : " Esc close panel";
 		return fit(access + paint(hint, DIM), width);
 	}
 	if (view.busy && view.interrupted && view.sideChat.focus === "main") {
@@ -441,8 +450,8 @@ export function renderLedger(view: MissionView, width: number): string {
 	}
 	if (!view.busy && !view.sideChat.open && !view.proof && !view.ledger.total && !view.workers.size) {
 		const hint =
-			remaining >= 65
-				? " Enter send   / commands   Ctrl+P menu   Ctrl+R history   /help"
+			remaining >= 71
+				? " Enter send   / commands   Ctrl+P menu   Ctrl+R history   Ctrl+K clear"
 				: remaining >= 40
 					? " / commands  Ctrl+P menu  Ctrl+R history"
 					: remaining >= 24
@@ -464,7 +473,7 @@ export function renderLedger(view: MissionView, width: number): string {
 		view.sideChat.open && view.sideChat.focus === "sidechat"
 			? "sidechat focused · Ctrl+O main · /sidechat close"
 			: view.busy
-				? `type to steer · Esc interrupt · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat · Ctrl+K"}`
+				? `type to steer · Esc interrupt · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat · Ctrl+K clear"}`
 				: `Ctrl+R history · Ctrl+P commands · ${view.sideChat.open ? "Ctrl+O sidechat" : "/sidechat"}`;
 	const shortKey =
 		view.sideChat.focus === "sidechat" ? "Ctrl+O main" : view.busy ? "Esc interrupt" : "Ctrl+P commands";
@@ -497,7 +506,8 @@ export function renderAgents(view: MissionView, width: number): string[] {
 	const lines = [paint("AGENTS", BOLD)];
 	if (view.workers.size === 0) lines.push(paint("  (none)", DIM));
 	for (const worker of view.workers.values()) {
-		const icon = STATUS_ICON[worker.status] ?? (worker.status === "crashed" ? paint("✗", RED) : paint("◐", YELLOW));
+		const icon =
+			STATUS_ICON[worker.status] ?? (worker.status === "crashed" ? paint("✗", REDSTONE) : paint("◐", YELLOW));
 		lines.push(`  ${icon} ${worker.id.slice(0, 10)} ${worker.status} · ${worker.turns} turns`);
 	}
 	return lines.map((line) => fit(line, width));
@@ -506,7 +516,7 @@ export function renderAgents(view: MissionView, width: number): string[] {
 /** The plain input line, for surfaces without pi-tui's Editor (tests, dumb terminals). */
 export function renderInput(view: MissionView, width: number): string {
 	const prompt = paint(view.question ? "? " : "> ", BOLD);
-	const hint = paint(" [Enter] send  [Esc] interrupt  [Ctrl+K] agents  [Ctrl+L] ledger", DIM);
+	const hint = paint(" [Enter] send  [Esc] interrupt  [Ctrl+K] clear  [Ctrl+L] ledger", DIM);
 	const room = Math.max(8, width - visibleWidth(hint));
 	return `${fit(`${prompt}${view.steering}`, room)}${hint}`;
 }
@@ -583,8 +593,8 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	const focused = view.sideChat.focus === "sidechat";
 	const spin = view.sideChat.busy ? `${spinner(view, now, view.sideChat.startedAt)} ` : "";
 	const clock = sideTime(view, now);
-	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}${clock ? paint(clock, GRAY) : ""}`;
-	const divider = paint("─".repeat(Math.max(1, width)), focused ? CYAN : GRAY);
+	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? STEEL : GRAY}`)}${focused ? paint(" ●", MINT) : ""}${clock ? paint(clock, GRAY) : ""}`;
+	const divider = paint("─".repeat(Math.max(1, width)), focused ? STEEL : GRAY);
 	const bodyHeight = Math.max(1, height - 2);
 	const content: string[] = [];
 	if (view.sideChat.messages.length === 0) {
@@ -606,7 +616,7 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 				const start = Math.max(0, rows.length - bodyHeight - (view.sideChat.scroll ?? 0));
 				for (let index = start; index < rows.length; index++) {
 					const row = rows[index];
-					content.push(index === 0 ? `${paint("›", CYAN)} ${paint(row, BOLD)}` : `  ${row}`);
+					content.push(index === 0 ? `${paint("›", REDSTONE)} ${paint(row, BOLD)}` : `  ${row}`);
 				}
 			} else if (entry.role === "notice") {
 				for (const row of wrap(entry.text, Math.max(10, width - 2))) content.push(paint(`· ${row}`, YELLOW));
@@ -788,8 +798,6 @@ export class MissionControl {
 			this.onInterrupt?.();
 		} else if (action === "toggle-ledger") {
 			this.view.expanded = this.view.expanded === "ledger" ? "none" : "ledger";
-		} else if (action === "toggle-agents") {
-			this.view.expanded = this.view.expanded === "agents" ? "none" : "agents";
 		}
 	}
 }

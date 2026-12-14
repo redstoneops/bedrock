@@ -16,6 +16,8 @@ export function ansiColor(index: number): string {
 }
 export const REDSTONE = ansiColor(203);
 export const AMBER = ansiColor(215);
+export const STEEL = ansiColor(110);
+export const MINT = ansiColor(115);
 export const GRAY = "\u001b[90m";
 
 // NO_COLOR disables color, but keeps non-color cues such as bold and underlines.

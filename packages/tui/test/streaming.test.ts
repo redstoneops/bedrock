@@ -1,6 +1,6 @@
 import { createId } from "@bedrock/protocol";
 import { describe, expect, it } from "vitest";
-import { MissionView } from "../src/index.ts";
+import { MissionView, renderConversation } from "../src/index.ts";
 
 function setup() {
 	const view = new MissionView();
@@ -42,4 +42,16 @@ describe("streamed responses", () => {
 		expect(view.conversation).toHaveLength(400);
 		expect(view.conversation[0].text).toBe("reply 50");
 	});
+});
+
+it("can scroll to the first archived reply beyond the active buffer, then clear both", () => {
+	const { view, a, send } = setup();
+	for (let index = 0; index < 450; index++) send(a, `response #${index}.`, false);
+	view.scroll = 10000;
+	expect(renderConversation(view, 80, 10).join("\n")).toContain("response #0.");
+	view.conversation = [];
+	view.note("New conversation");
+	view.scroll = 10000;
+	expect(renderConversation(view, 80, 10).join("\n")).not.toContain("response #");
+	expect(view.scroll).toBe(0);
 });

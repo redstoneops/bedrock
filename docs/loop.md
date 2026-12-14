@@ -39,7 +39,10 @@ remain effective. Lab trials retain finite limits for reproducible comparisons.
 Workers and Quick compact older observations into checkpoints for the model.
 The model still has a physical context window. A single oversized request
 can exceed it. Compaction preserves the opening request and recent exchanges
-but can lose detail from older turns.
+but can lose detail from older turns. The local checkpoint includes excerpts from recent
+user corrections, tool observations and earlier replies. In Quick, the full chat stays
+available for scrolling or restoring with `/context full`. The model can still need automatic
+compaction afterward. See [ADR 0026](adr/0026-conversation-window.md).
 
 A thinking-only turn is a completed model response containing reasoning
 blocks without a tool call or visible text. Count each response once. A tool

@@ -504,7 +504,7 @@ describe("command discovery", () => {
 
 describe("interrupt confirmation", () => {
 	it.each(["mission", "chat"] as const)(
-		"warns first, resets on timeout or typing and interrupts without quitting in %s",
+		"clears after two Ctrl+C presses and exits after four even while busy in %s",
 		(layout) => {
 			const onInterrupt = vi.fn();
 			const onQuit = vi.fn();
@@ -514,23 +514,44 @@ describe("interrupt confirmation", () => {
 				instance.setBusy(true);
 				terminal.type("\x03");
 				flush(instance);
-				expect(terminal.screen().join("\n")).toContain("Press Ctrl+C again to interrupt");
-				expect(onInterrupt).not.toHaveBeenCalled();
+				expect(terminal.screen().join("\n")).toContain("Press Ctrl+C again to clear text");
 				vi.advanceTimersByTime(1501);
 				expect(instance.view.interruptHint).toBeUndefined();
 				terminal.type("\x03");
 				terminal.type("x");
 				terminal.type("\x03");
-				expect(onInterrupt).not.toHaveBeenCalled();
-				terminal.type("\x03");
-				expect(onInterrupt).toHaveBeenCalledTimes(1);
-				expect(onQuit).not.toHaveBeenCalled();
+				terminal.type("\x1b[99;5:2u");
+				terminal.type("\x1b[99;5:3u");
 				expect(instance.editor.getText()).toBe("x");
 				terminal.type("\x03");
-				instance.setBusy(false);
+				expect(instance.editor.getText()).toBe("");
+				expect(instance.view.interruptHint).toContain("×2 to quit");
+				expect(instance.view.interrupted).toBe(false);
 				terminal.type("\x03");
 				expect(onQuit).not.toHaveBeenCalled();
-				expect(instance.view.interruptHint).toContain("to quit");
+				expect(instance.view.interruptHint).toContain("again to quit");
+				terminal.type("\x03");
+				expect(onQuit).toHaveBeenCalledTimes(1);
+				expect(onInterrupt).not.toHaveBeenCalled();
+				expect(instance.view.interruptHint).toBeUndefined();
+			} finally {
+				instance.stop();
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each(["mission", "chat"] as const)(
+		"requires four consecutive presses even on an empty idle %s prompt",
+		(layout) => {
+			const onQuit = vi.fn();
+			const { app: instance, terminal } = app({ layout, onQuit });
+			vi.useFakeTimers();
+			try {
+				for (let i = 0; i < 3; i++) terminal.type("\x03");
+				vi.advanceTimersByTime(1501);
+				for (let i = 0; i < 3; i++) terminal.type("\x03");
+				expect(onQuit).not.toHaveBeenCalled();
 				terminal.type("\x03");
 				expect(onQuit).toHaveBeenCalledTimes(1);
 			} finally {
@@ -539,6 +560,50 @@ describe("interrupt confirmation", () => {
 			}
 		},
 	);
+
+	it.each(["\x0b", "\x1b[107;9u"])("clears only the focused draft with %j", async (key) => {
+		const { app: instance, terminal } = app();
+		const ask = vi.fn(async (question: string) => question);
+		try {
+			instance.editor.setText("main\nkeep");
+			terminal.type("\x0f");
+			instance.editor.setText("side\ndraft");
+			terminal.type(key);
+			expect(instance.editor.getText()).toBe("");
+			expect(instance.view.expanded).toBe("none");
+			terminal.type("\x0f");
+			expect(instance.editor.getText()).toBe("main\nkeep");
+			const secret = instance.askSecret("login");
+			terminal.type("abc");
+			terminal.type(key);
+			terminal.type("new");
+			terminal.type("\r");
+			expect(await secret).toBe("new");
+			const choice = instance.choose("pick", [
+				{ label: "alpha", value: "a" },
+				{ label: "beta", value: "b" },
+			]);
+			terminal.type("beta");
+			terminal.type(key);
+			terminal.type("\r");
+			expect(await choice).toBe("a");
+			instance.openBtw("", ask);
+			terminal.type("discard");
+			terminal.type(key);
+			terminal.type("keep");
+			terminal.type("\r");
+			expect(ask.mock.calls[0]?.[0]).toBe("keep");
+			terminal.type("\x03");
+			terminal.type("\x03");
+			expect(instance.editor.getText()).toBe("main\nkeep");
+			terminal.type(key);
+			expect(instance.editor.getText()).toBe("");
+			typeLine(terminal, "/agents");
+			expect(instance.view.expanded).toBe("agents");
+		} finally {
+			instance.stop();
+		}
+	});
 
 	it("leaves a hidden answer and a permission popup untouched on the first press", async () => {
 		const { app: instance, terminal } = app();

@@ -148,11 +148,17 @@ missions also read `AGENTS.md`, `.agents/CONTEXT.md` and `.bedrock/CONTEXT.md`. 
 ## Global sessions (`~/.sessions`)
 
 Every interactive and headless session (`bedrock`, `bedrock run`, `bedrock quick`) records a compact
-index summary in `~/.sessions/projects/<hash>/index.jsonl` alongside a stripped, middle-truncated,
-gzip-compressed conversation snapshot in `~/.sessions/projects/<hash>/data/<sessionId>.json.gz` so
-large histories stay small across many runs and processes. New mission snapshots keep the full
-editable goal, including line breaks, for resume and fork. Picker titles and transcript previews
-remain short. A previously truncated snapshot cannot recover the missing text.
+index summary in `~/.sessions/projects/<hash>/index.jsonl` and a gzip snapshot in
+`~/.sessions/projects/<hash>/data/<sessionId>.json.gz`. Quick retains all public text, including
+multiline prompts, tool arguments and tool results received by the agent. Provider signatures,
+private thinking, binary images and system prompts are excluded. Missions retain their editable
+goal and public transcript across retries. Picker previews stay short. Earlier releases may
+already have discarded text, which cannot be recovered from those snapshots.
+
+These local files may contain sensitive project data. Keep the directory private. Sessions remain
+until removed unless an embedding application specifies a retention limit. Long sessions use
+more disk space. In Quick, `/compact` saves a message boundary. `/context full` removes that boundary.
+Both leave the original conversation available to `/resume` and `/fork`.
 
 - Running `bedrock --resume` (or `bedrock quick --resume`) inside a project directory opens an
   interactive picker listing every saved session for that directory. Browsing a Quick chat is

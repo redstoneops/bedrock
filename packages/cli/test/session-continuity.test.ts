@@ -123,7 +123,7 @@ describe("session continuity in the CLI", () => {
 			["quick"],
 			[
 				["Bedrock", `/resume ${mission.meta.sessionId}\r`],
-				["Press Enter to resume", "\x03\x03"],
+				["Press Enter to resume", "\x03\x03\x03\x03"],
 			],
 		);
 		expect(app.load(mission.meta.sessionId)).toEqual(mission);
@@ -167,6 +167,7 @@ describe("session continuity in the CLI", () => {
 		expect(resumed?.meta.createdAt).toBe(source.meta.createdAt);
 		expect(resumed?.meta.missionId).not.toBe(source.meta.missionId);
 		expect(resumed?.lastGoal).toBe(source.lastGoal);
+		expect(resumed?.fullTranscript).toContain("assistant: Scripted answer");
 		expect(
 			app
 				.list()
@@ -327,7 +328,7 @@ describe("session continuity in the CLI", () => {
 		await app.run(
 			["quick", "Check the cache"],
 			[
-				["Scripted", "\x03\x03"],
+				["Scripted", "\x1b"],
 				["interrupted · type another prompt", "/quit\r"],
 			],
 		);
@@ -370,3 +371,40 @@ describe("session continuity in the CLI", () => {
 		]);
 	});
 });
+
+it("keeps a manual checkpoint across CLI launches and restores the original requests on demand", async () => {
+	const app = terminal("local");
+	const text = `${"a".repeat(4200)}keep-exact-instructions${"b".repeat(4200)}`;
+	const first = app.seed("quick", "Preserve the original task");
+	await app.run(["quick", "--no-tui", ...localModel, "--resume", text]);
+	await app.run(["quick", "--no-tui", ...localModel, "--resume", "Use the previous request"]);
+	expect(JSON.stringify(app.requests().at(-1))).toContain(text);
+	await app.run(
+		["quick", ...localModel],
+		[
+			["Bedrock", `/resume ${first.meta.sessionId}\r`],
+			["Use the previous request", "/compact\r"],
+			["Context compacted", "/quit\r"],
+		],
+	);
+	const saved = app.load(first.meta.sessionId);
+	expect(saved?.compactUntil).toBe(5);
+	expect(JSON.stringify(saved?.messages)).toContain(text);
+	await app.run(["quick", "--no-tui", ...localModel, "--resume", "Keep working"]);
+	const request = JSON.stringify(app.requests().at(-1));
+	expect(request).toContain("harness context checkpoint");
+	expect(request).toContain("Preserve the original task");
+	expect(request).toContain("Keep working");
+	expect(request).not.toContain("keep-exact-instructions");
+	await app.run(
+		["quick", ...localModel],
+		[
+			["Bedrock", `/resume ${first.meta.sessionId}\r`],
+			["Keep working", "/context full\r"],
+			["Manual checkpoint removed", "/quit\r"],
+		],
+	);
+	await app.run(["quick", "--no-tui", ...localModel, "--resume", "Show the original"]);
+	expect(JSON.stringify(app.requests().at(-1))).toContain(text);
+	expect(app.load(first.meta.sessionId)?.compactUntil).toBeUndefined();
+}, 20000);

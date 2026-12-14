@@ -24,7 +24,7 @@ The TUI can allow one request, decline it or approve later requests for this ses
 Re-enabling the sandbox clears automatic approval. In the protected CLI, a tool request
 that needs a human is declined when no interactive approval handler is available.
 A question from the agent is separate from a permission request. Esc cancels a prompt or
-interrupts an active task. Two Ctrl+C presses within 1.5 seconds confirm an interrupt.
+interrupts an active task. In the TUI editor, Ctrl+C twice clears the draft and four times exits.
 
 `--no-sandbox` and `--dangerously-skip-permissions` explicitly select local access for one run.
 They do not disable gate checks, log redaction, workspace scoping of structured file tools

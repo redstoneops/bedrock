@@ -40,6 +40,7 @@ export interface CompactedFacts {
 	commands: string[];
 	errors: string[];
 	notes: string[];
+	requests: string[];
 }
 
 const EDIT_TOOLS = new Set(["code", "edit", "write", "str_replace", "apply_patch"]);
@@ -73,7 +74,8 @@ function messageText(message: AgentMessage): string {
  * Returns the original array when nothing needs masking, so callers can detect a no-op.
  */
 export function maskOldObservations(messages: AgentMessage[], options: MaskOptions): AgentMessage[] {
-	if (estimateTokens(messages) <= options.maxTokens) return messages;
+	let remaining = estimateTokens(messages);
+	if (remaining <= options.maxTokens) return messages;
 	const keepRecent = options.keepRecent ?? 6;
 	const resultIndexes: number[] = [];
 	messages.forEach((message, index) => {
@@ -105,7 +107,8 @@ export function maskOldObservations(messages: AgentMessage[], options: MaskOptio
 				},
 			],
 		};
-		if (estimateTokens(next) <= options.maxTokens) break;
+		remaining -= estimateTokens([message]) - estimateTokens([next[index]]);
+		if (remaining <= options.maxTokens) break;
 	}
 	return next;
 }
@@ -120,11 +123,15 @@ export function extractCompactionFacts(messages: readonly AgentMessage[]): Compa
 	const commands: string[] = [];
 	const errors = new Set<string>();
 	const notes: string[] = [];
+	const requests: string[] = [];
 	const callById = new Map<string, { name: string; args: Record<string, unknown> }>();
 
 	for (const message of messages) {
 		if (!("role" in message)) continue;
-		if (message.role === "assistant" && Array.isArray(message.content)) {
+		if (message.role === "user") {
+			const text = messageText(message).trim();
+			if (text) requests.push(text.length <= 480 ? text : `${text.slice(0, 320)} … ${text.slice(-150)}`);
+		} else if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const block of message.content) {
 				if (block.type === "text" && block.text.trim()) {
 					notes.push(block.text.trim().replace(/\s+/g, " ").slice(0, 220));
@@ -174,6 +181,7 @@ export function extractCompactionFacts(messages: readonly AgentMessage[]): Compa
 		commands: commands.slice(-10),
 		errors: [...errors].slice(-6),
 		notes: notes.slice(-4),
+		requests: requests.slice(-10),
 	};
 }
 
@@ -189,6 +197,8 @@ function safeTailStart(messages: readonly AgentMessage[], minIndex: number, targ
 
 function formatCheckpoint(compactedCount: number, facts: CompactedFacts, modelSummary?: string): string {
 	const sections: string[] = [`[harness context checkpoint: ${compactedCount} earlier messages compacted]`];
+	if (facts.requests.length)
+		sections.push(`## Earlier user requests (in order)\n${facts.requests.map((r) => `- ${r}`).join("\n")}`);
 	if (modelSummary) sections.push(`## Summary\n${modelSummary.trim()}`);
 	if (facts.filesTouched.length > 0)
 		sections.push(`## Files modified\n${facts.filesTouched.map((f) => `- ${f}`).join("\n")}`);
@@ -198,33 +208,62 @@ function formatCheckpoint(compactedCount: number, facts: CompactedFacts, modelSu
 		sections.push(`## Recent commands & checks\n${facts.commands.map((c) => `- ${c}`).join("\n")}`);
 	if (facts.errors.length > 0) sections.push(`## Errors encountered\n${facts.errors.map((e) => `- ${e}`).join("\n")}`);
 	if (!modelSummary && facts.notes.length > 0)
-		sections.push(`## Recent reasoning\n${facts.notes.map((n) => `- ${n}`).join("\n")}`);
+		sections.push(`## Earlier replies\n${facts.notes.map((n) => `- ${n}`).join("\n")}`);
 	sections.push(
 		"Continue from the current workspace state. Re-read any file before editing if you need fresh line tags, and check `git diff --stat` or `checks` to verify exact state.",
 	);
 	return sections.join("\n\n");
 }
 
-/**
- * Tier 2: collapses older turns into an artifact-preserving checkpoint while
- * preserving the initial brief and recent complete tool-call/result turns.
- */
-export async function compactHistory(messages: AgentMessage[], options: CompactOptions): Promise<AgentMessage[]> {
+/** Plan one checkpoint for both interactive previews and provider requests. */
+function planCompaction(messages: AgentMessage[], options: CompactOptions) {
 	const masked = maskOldObservations(messages, {
 		maxTokens: options.maxTokens,
 		keepRecent: options.keepRecentTools ?? 6,
 	});
 	const hardLimit = options.hardMaxTokens ?? Math.floor(options.maxTokens * 1.25);
-	if (!options.force && estimateTokens(masked) <= hardLimit) return masked;
+	if (!options.force && estimateTokens(masked) <= hardLimit) return { masked };
 
-	const keepHead = masked.length > 0 && "role" in masked[0] && masked[0].role === "user" ? 1 : 0;
+	// The opening task follows pi's system prompt and tool declarations.
+	const firstUser = masked.findIndex((message) => message.role === "user");
+	const keepHead =
+		1 +
+		Math.max(
+			firstUser,
+			masked.findLastIndex((message) => message.role === "system"),
+		);
 	const keepRecent = Math.max(2, options.keepRecentMessages ?? 8);
 	const rawTailStart = Math.max(keepHead, masked.length - keepRecent);
 	const tailStart = safeTailStart(masked, keepHead, rawTailStart);
 	const middle = masked.slice(keepHead, tailStart);
-	if (middle.length < 2) return masked;
+	if (middle.length === 0) return { masked };
 
 	const facts = extractCompactionFacts(middle);
+	return { masked, facts, keepHead, tailStart, count: middle.length };
+}
+
+function applyPlan(plan: ReturnType<typeof planCompaction>, modelSummary?: string): AgentMessage[] {
+	const { masked, facts, keepHead, tailStart, count } = plan;
+	if (!facts) return masked;
+	const checkpoint: AgentMessage = {
+		role: "user",
+		content: formatCheckpoint(count, facts, modelSummary),
+		timestamp: masked[keepHead].timestamp,
+	};
+	return [...masked.slice(0, keepHead), checkpoint, ...masked.slice(tailStart)];
+}
+
+/** The local path never needs credentials or an extra model call. */
+export function compactLocally(messages: AgentMessage[], options: CompactOptions): AgentMessage[] {
+	const plan = planCompaction(messages, options);
+	const result = applyPlan(plan);
+	return plan.facts && estimateTokens(result) >= estimateTokens(plan.masked) ? plan.masked : result;
+}
+
+export async function compactHistory(messages: AgentMessage[], options: CompactOptions): Promise<AgentMessage[]> {
+	const plan = planCompaction(messages, options);
+	const { facts } = plan;
+	if (!facts) return plan.masked;
 	let modelSummary: string | undefined;
 	if (options.ai) {
 		try {
@@ -247,12 +286,7 @@ export async function compactHistory(messages: AgentMessage[], options: CompactO
 		}
 	}
 
-	const checkpoint: AgentMessage = {
-		role: "user",
-		content: formatCheckpoint(middle.length, facts, modelSummary),
-		timestamp: Date.now(),
-	};
-	return [...masked.slice(0, keepHead), checkpoint, ...masked.slice(tailStart)];
+	return applyPlan(plan, modelSummary);
 }
 
 /** Convenience entry point for worker `transformContext`: Tier 1 masking, then Tier 2 compaction if still over budget. */

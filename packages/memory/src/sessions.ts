@@ -1,11 +1,10 @@
 // @bedrock/memory: lightweight cross-process global session store in ~/.sessions/.
 //
-// Two-tier layout keeps storage tiny and listing fast even across thousands of sessions:
+// Keep listing independent of the length of each conversation.
 // 1. `<root>/projects/<hash>/index.jsonl`: append-only single-line summaries (~250 B each),
 //    auto-compacted when redundant updates build up, so `--resume` lists all project
 //    sessions without decompressing payloads.
-// 2. `<root>/projects/<hash>/data/<sessionId>.json.gz`: stripped and truncated message +
-//    transcript snapshots compressed with gzip (~1-8 KiB per session).
+// 2. `<root>/projects/<hash>/data/<sessionId>.json.gz`: complete public history and a bounded preview.
 
 import { createHash } from "node:crypto";
 import {
@@ -60,18 +59,17 @@ export interface GlobalSessionPayload {
 	version: 1;
 	meta: GlobalSessionMeta;
 	messages: StoredMessage[];
+	/** Bounded display preview for legacy readers and pickers. */
 	transcript: string[];
+	/** Full display history. Quick sessions derive this from messages when possible. */
+	fullTranscript?: string[];
+	/** Number of initial messages covered by manual compaction. Original messages remain intact. */
+	compactUntil?: number;
 	lastGoal?: string;
 }
 
-const MAX_STORED_MESSAGES = 120;
-const MAX_TOOL_RESULT_CHARS = 1_600;
-const MAX_TOOL_ARG_CHARS = 1_200;
-const MAX_THINKING_CHARS = 600;
-const MAX_TEXT_CHARS = 6_000;
 const MAX_TRANSCRIPT_LINES = 60;
 const MAX_TRANSCRIPT_LINE_CHARS = 300;
-const DEFAULT_MAX_SESSIONS_PER_PROJECT = 300;
 
 /** Root directory for cross-process agent sessions (`BEDROCK_SESSIONS_DIR` or `$HOME/.sessions`). */
 export function defaultSessionsRoot(): string {
@@ -98,48 +96,24 @@ function projectDir(workspace: string, root = defaultSessionsRoot()): string {
 	return join(root, "projects", projectSessionKey(workspace));
 }
 
-function truncateMiddle(text: string, limit: number): string {
-	if (text.length <= limit) return text;
-	const head = Math.floor(limit * 0.6);
-	const tail = Math.max(0, limit - head - 32);
-	const omitted = text.length - head - tail;
-	return `${text.slice(0, head)}\n… (${omitted} chars trimmed) …\n${tail > 0 ? text.slice(-tail) : ""}`;
+function publicPart(input: unknown): Record<string, unknown>[] {
+	if (!input || typeof input !== "object") return [];
+	const part = input as Record<string, unknown>;
+	if (part.type === "text" && typeof part.text === "string") return [{ type: "text", text: part.text }];
+	if (part.type === "toolCall") {
+		return [{ type: "toolCall", id: part.id, name: part.name, arguments: part.arguments ?? {} }];
+	}
+	if (part.type === "image") return [{ type: "text", text: "[image omitted from session archive]" }];
+	return [];
 }
 
-function compactPart(part: Record<string, unknown>, isToolResult: boolean): Record<string, unknown> {
-	const type = part.type;
-	if (type === "text" && typeof part.text === "string") {
-		const limit = isToolResult ? MAX_TOOL_RESULT_CHARS : MAX_TEXT_CHARS;
-		return { type: "text", text: truncateMiddle(part.text, limit) };
-	}
-	if (type === "thinking" && typeof part.thinking === "string") {
-		return { type: "thinking", thinking: truncateMiddle(part.thinking, MAX_THINKING_CHARS) };
-	}
-	if (type === "toolCall") {
-		const rawArgs =
-			part.arguments && typeof part.arguments === "object" ? (part.arguments as Record<string, unknown>) : {};
-		const compactArgs: Record<string, unknown> = {};
-		for (const [key, value] of Object.entries(rawArgs)) {
-			compactArgs[key] = typeof value === "string" ? truncateMiddle(value, MAX_TOOL_ARG_CHARS) : value;
-		}
-		return { type: "toolCall", id: part.id, name: part.name, arguments: compactArgs };
-	}
-	if (type === "image") {
-		return { type: "text", text: "[image omitted from session archive]" };
-	}
-	return { ...part };
-}
-
-/**
- * Strips system prompts, cryptographic signatures, and oversized tool payloads so stored
- * conversations take a few kilobytes while staying resumable.
- */
+/** Strip private provider data while preserving all public turns and tool exchanges. */
 export function compactSessionMessages(messages: ReadonlyArray<Record<string, unknown>>): StoredMessage[] {
-	const nonSystem = messages.filter((message) => typeof message.role === "string" && message.role !== "system");
-	const sliced = nonSystem.length > MAX_STORED_MESSAGES ? nonSystem.slice(-MAX_STORED_MESSAGES) : nonSystem;
-	return sliced.map((message) => {
+	const publicMessages = messages.filter(
+		(message) => message.role === "user" || message.role === "assistant" || message.role === "toolResult",
+	);
+	return publicMessages.map((message) => {
 		const role = String(message.role);
-		const isToolResult = role === "toolResult";
 		const compact: StoredMessage = { role };
 		if (typeof message.timestamp === "number") compact.timestamp = message.timestamp;
 		if (typeof message.toolCallId === "string") compact.toolCallId = message.toolCallId;
@@ -149,19 +123,14 @@ export function compactSessionMessages(messages: ReadonlyArray<Record<string, un
 		if (typeof message.provider === "string") compact.provider = message.provider;
 		if (typeof message.model === "string") compact.model = message.model;
 		if (typeof message.stopReason === "string") compact.stopReason = message.stopReason;
-		if (typeof message.errorMessage === "string") compact.errorMessage = truncateMiddle(message.errorMessage, 600);
-		if (typeof message.content === "string") {
-			compact.content = truncateMiddle(message.content, isToolResult ? MAX_TOOL_RESULT_CHARS : MAX_TEXT_CHARS);
-		} else if (Array.isArray(message.content)) {
-			compact.content = message.content.map((item) =>
-				item && typeof item === "object" ? compactPart(item as Record<string, unknown>, isToolResult) : item,
-			);
-		}
+		if (typeof message.errorMessage === "string") compact.errorMessage = message.errorMessage;
+		if (typeof message.content === "string") compact.content = message.content;
+		else if (Array.isArray(message.content)) compact.content = message.content.flatMap(publicPart);
 		return compact;
 	});
 }
 
-/** Keeps the tail of rendered transcript notes for quick TUI context restoration. */
+/** Keep the preview compact without limiting archived text or the replay window. */
 export function compactTranscriptLines(lines: readonly string[]): string[] {
 	return lines
 		.slice(-MAX_TRANSCRIPT_LINES)
@@ -194,7 +163,11 @@ export function quickTranscript(messages: readonly StoredMessage[]): string[] {
 			lines.push(`error: ${message.errorMessage}`);
 		}
 	}
-	return compactTranscriptLines(lines);
+	return lines;
+}
+
+function validPrefix(count: number | undefined, length: number): count is number {
+	return count !== undefined && Number.isSafeInteger(count) && count >= 0 && count <= length;
 }
 
 function readIndexFile(indexPath: string): { entries: Map<string, GlobalSessionMeta>; totalLines: number } {
@@ -237,6 +210,7 @@ export function saveGlobalSession(
 		messages?: ReadonlyArray<Record<string, unknown>>;
 		transcript?: readonly string[];
 		lastGoal?: string;
+		compactUntil?: number;
 		maxSessionsPerProject?: number;
 	},
 	root = defaultSessionsRoot(),
@@ -249,15 +223,19 @@ export function saveGlobalSession(
 		pid: input.meta.pid ?? process.pid,
 	};
 	const messages = compactSessionMessages(input.messages ?? []);
+	const derived = meta.kind === "quick" ? quickTranscript(messages) : [];
+	const fullTranscript = input.transcript ? [...input.transcript] : derived;
+	const storeTranscript =
+		input.transcript &&
+		(fullTranscript.length !== derived.length || fullTranscript.some((line, i) => line !== derived[i]));
+	const until = input.compactUntil;
 	const payload: GlobalSessionPayload = {
 		version: 1,
 		meta,
 		messages,
-		transcript: input.transcript
-			? compactTranscriptLines(input.transcript)
-			: meta.kind === "quick"
-				? quickTranscript(messages)
-				: [],
+		transcript: compactTranscriptLines(fullTranscript),
+		...(storeTranscript ? { fullTranscript } : {}),
+		...(validPrefix(until, messages.length) ? { compactUntil: until } : {}),
 		// The editor submits this text again. Keep every requirement, even when the previews are shorter.
 		...(input.lastGoal ? { lastGoal: input.lastGoal } : {}),
 	};
@@ -271,7 +249,7 @@ export function saveGlobalSession(
 
 	const { entries, totalLines } = readIndexFile(indexPath);
 	entries.set(meta.sessionId, meta);
-	const cap = input.maxSessionsPerProject ?? DEFAULT_MAX_SESSIONS_PER_PROJECT;
+	const cap = input.maxSessionsPerProject ?? Number.POSITIVE_INFINITY;
 
 	if (entries.size > cap || (totalLines > 100 && totalLines > entries.size * 2)) {
 		const ordered = sortedSessions(entries.values());
@@ -282,7 +260,7 @@ export function saveGlobalSession(
 	} else {
 		appendFileSync(indexPath, `${JSON.stringify(meta)}\n`, { mode: 0o600 });
 	}
-	return payload;
+	return { ...payload, fullTranscript };
 }
 
 /** Lists all sessions recorded for `workspace` directly from the lightweight index, newest first. */
@@ -327,7 +305,18 @@ export function loadGlobalSession(
 	if (!existsSync(payloadPath)) return undefined;
 	try {
 		const parsed = JSON.parse(gunzipSync(readFileSync(payloadPath)).toString("utf8")) as GlobalSessionPayload;
-		return parsed?.version === 1 && parsed.meta ? parsed : undefined;
+		if (parsed?.version !== 1 || !parsed.meta) return undefined;
+		// Older snapshots may include thinking blocks and a preview with only user prompts.
+		parsed.messages = compactSessionMessages(parsed.messages ?? []);
+		if (!validPrefix(parsed.compactUntil, parsed.messages.length)) delete parsed.compactUntil;
+		if (!parsed.fullTranscript) {
+			const lines = parsed.meta.kind === "quick" ? quickTranscript(parsed.messages) : [];
+			// Some older archives only stored replies in the rendered transcript.
+			const hasReplies = parsed.messages.some((message) => message.role === "assistant");
+			parsed.fullTranscript =
+				lines.length && (hasReplies || lines.length >= parsed.transcript.length) ? lines : parsed.transcript;
+		}
+		return parsed;
 	} catch {
 		return undefined;
 	}
@@ -335,7 +324,7 @@ export function loadGlobalSession(
 
 /**
  * Forks an existing session into a brand-new session ID while linking `parentSessionId`
- * and preserving compact history up to `upToMessages` (defaults to all messages).
+ * and preserving public history up to `upToMessages` (defaults to all messages).
  */
 export function forkGlobalSession(
 	workspace: string,
@@ -373,7 +362,8 @@ export function forkGlobalSession(
 		{
 			meta: newMeta,
 			messages,
-			transcript: partial ? undefined : source.transcript,
+			transcript: partial ? undefined : (source.fullTranscript ?? source.transcript),
+			compactUntil: source.compactUntil,
 			lastGoal: partial ? undefined : source.lastGoal,
 		},
 		root,

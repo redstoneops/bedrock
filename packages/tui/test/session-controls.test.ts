@@ -17,8 +17,7 @@ it.for(["chat", "mission"] as const)(
 		onTestFinished(() => app.stop());
 		app.start();
 		app.setBusy(true);
-		terminal.type("\x03");
-		terminal.type("\x03");
+		terminal.type("\x1b");
 		const text = Array.from({ length: 25 }, (_, i) => `Review ${i}`).join("\n");
 		terminal.type(`\x1b[200~${text}\x1b[201~`);
 		const compact = app.editor.getText();
@@ -50,33 +49,31 @@ it("sends a single cancellation while waiting for the same turn to stop", ({ onT
 	onTestFinished(() => app.stop());
 	app.start();
 	app.setBusy(true);
-	terminal.type("\x03");
-	terminal.type("\x03");
-	expect(app.view.interrupted).toBe(true);
-	terminal.type("\x03");
-	expect(app.view.interruptHint).toBeUndefined();
-	terminal.type("\x03");
 	terminal.type("\x1b");
+	expect(app.view.interrupted).toBe(true);
+	terminal.type("\x1b");
+	terminal.type("\x03");
+	terminal.type("\x03");
 	expect(interrupts).toBe(1);
 	expect(exits).toBe(0);
 	app.setBusy(false);
 	terminal.type("\x03");
-	expect(app.view.interruptHint).toContain("to quit");
+	expect(app.view.interruptHint).toContain("clear text");
 	expect(exits).toBe(0);
 });
 
-it("expires a pending interrupt when a side reply finishes", ({ onTestFinished }) => {
+it("expires pending confirmation when a side reply finishes", ({ onTestFinished }) => {
 	const terminal = new VirtualTerminal(60, 18);
 	const app = new MissionApp({ terminal, tickMs: 0 });
 	onTestFinished(() => app.stop());
 	app.start();
 	app.setSideChatBusy(true);
 	terminal.type("\x03");
-	expect(app.view.interruptHint).toContain("interrupt");
+	expect(app.view.interruptHint).toContain("clear text");
 	app.setSideChatBusy(false);
 	expect(app.view.interruptHint).toBeUndefined();
 	terminal.type("\x03");
-	expect(app.view.interruptHint).toContain("to quit");
+	expect(app.view.interruptHint).toContain("clear text");
 });
 
 it("echoes quick steering once without finishing the running turn", ({ onTestFinished }) => {

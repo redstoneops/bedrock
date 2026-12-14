@@ -7,7 +7,15 @@
 
 import type { Agent } from "@earendil-works/pi-agent-core";
 
+import type { ChatContext } from "./chat-context.ts";
+
 export class MissionController {
+	#contexts = new Map<Agent, ChatContext>();
+
+	get contexts(): ChatContext[] {
+		return [...this.#contexts.values()];
+	}
+
 	#agents = new Set<Agent>();
 	#queued: string[] = [];
 	#cancelled = false;
@@ -37,7 +45,8 @@ export class MissionController {
 	}
 
 	/** Called by the mission loop when a worker's agent starts. */
-	attach(agent: Agent): void {
+	attach(agent: Agent, context?: ChatContext): void {
+		if (context) this.#contexts.set(agent, context);
 		this.#agents.add(agent);
 		for (const text of this.#queued.splice(0)) this.#deliver(agent, text);
 		if (this.#cancelled) agent.abort();
@@ -46,6 +55,7 @@ export class MissionController {
 	/** Called by the mission loop when a worker's agent finishes. */
 	detach(agent: Agent): void {
 		this.#agents.delete(agent);
+		this.#contexts.delete(agent);
 	}
 
 	/** Aborted on `cancel()`; pass it to long-running checks so Esc stops them too. */

@@ -20,6 +20,7 @@ import type {
 	WorkerStatus,
 } from "@bedrock/protocol";
 
+import { matchesKey } from "@earendil-works/pi-tui";
 import type { LivePanel } from "./live-panel.ts";
 
 export interface WorkerRow {
@@ -141,7 +142,33 @@ export class MissionView {
 		nodes: {},
 	};
 	workers = new Map<string, WorkerRow>();
-	conversation: ConversationLine[] = [];
+	#recent: ConversationLine[] = [];
+	#earlier: ConversationLine[] = [];
+	contextLabel?: string;
+
+	/** Bound live stream lookups while keeping earlier turns reachable by scrolling. */
+	get conversation(): ConversationLine[] {
+		return this.#recent;
+	}
+
+	set conversation(lines: ConversationLine[]) {
+		this.#streams.clear();
+		this.#earlier = [];
+		this.#recent = lines;
+		this.scroll = 0;
+	}
+
+	*newestFirst(): IterableIterator<ConversationLine> {
+		for (const block of [this.#recent, this.#earlier]) {
+			for (let i = block.length - 1; i >= 0; i--) yield block[i];
+		}
+	}
+
+	/** Replay public cards without incrementing live progress or running tools. */
+	replayTool(card: ToolCallCard): void {
+		this.#push({ kind: "tool", text: card.label, card });
+	}
+
 	gate: GateRow[] = [];
 	previousChecks?: GateRow[];
 	awaitingChecks = false;
@@ -519,7 +546,7 @@ export class MissionView {
 
 	#push(line: ConversationLine): void {
 		this.conversation.push(line);
-		if (this.conversation.length > 400) this.conversation.splice(0, this.conversation.length - 400);
+		if (this.#recent.length > 400) this.#earlier.push(...this.#recent.splice(0, this.#recent.length - 400));
 	}
 
 	#pushUserIfNew(text: string): void {
@@ -592,10 +619,13 @@ export class MissionView {
 	}
 
 	/** Handles one key or printable chunk from the input line. */
-	handleInput(data: string): "submit" | "interrupt" | "toggle-ledger" | "toggle-agents" | "none" {
+	handleInput(data: string): "submit" | "interrupt" | "toggle-ledger" | "none" {
 		if (data === "\r" || data === "\n") return "submit";
 		if (data === "\u001b") return "interrupt";
-		if (data === "\u000b") return "toggle-agents";
+		if (matchesKey(data, "ctrl+k") || matchesKey(data, "super+k")) {
+			this.steering = "";
+			return "none";
+		}
 		if (data === "\u000c") return "toggle-ledger";
 		if (data === "\u007f" || data === "\b") {
 			this.steering = this.steering.slice(0, -1);

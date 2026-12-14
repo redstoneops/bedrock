@@ -121,7 +121,7 @@ LEDGER  facts 4 · hyp 1 open · evidence 9 · risks 0 · next: widen
 ```
 
 When the mission finishes, a result card appears below the transcript. Small terminals prioritize
-the last lines of the response. Use `/proof` for the complete result. Press Ctrl+K for agents, Ctrl+L
+the last lines of the response. Use `/proof` for the complete result. Use `/agents` for agents, Ctrl+L
 for the ledger or Ctrl+B for strategy and gate details.
 
 ## Keys
@@ -130,8 +130,12 @@ for the ledger or Ctrl+B for strategy and gate details.
 | --- | --- |
 | Enter | send: a new mission goal when idle, steering while busy, an answer when asked |
 | Esc | close the active panel or picker, decline a question, or return from Side Chat. In the main prompt, stop the current task |
-| Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
-| Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
+| Ctrl+K / Cmd+K | clear the focused draft or filter. Cmd+K requires terminal forwarding |
+| Ctrl+C | in the editor, press twice to clear the draft or four times to quit, with up to 1.5 seconds between presses |
+| `/agents` / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy and gate drawer |
+| `/context` | inspect history size, estimated model input and the soft token budget in Quick or for each running mission worker |
+| `/compact` | summarize older messages locally for the next request, preserving the opening task and recent turns |
+| `/context full` | remove a manual checkpoint and keep automatic compaction enabled |
 | `/relentless` | toggle autonomous never-give-up mode |
 | Wheel or trackpad | scroll the focused chat or popup. Set `BEDROCK_MOUSE=0` for native selection |
 | PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
@@ -178,8 +182,7 @@ of at most 20,000 characters each.
 
 While the main task says **Stopping…**, you can draft the next prompt. Enter holds it
 in the editor until the current step stops. Press Enter again when idle to send it.
-Slash commands such as `/status` remain available. Extra Esc or Ctrl+C presses while
-stopping leave the original interruption in progress. A pending Ctrl+C confirmation
+Slash commands such as `/status` remain available. Extra Esc presses while stopping leave the original interruption in progress. A pending Ctrl+C confirmation
 expires when a turn finishes, including a reply in Side Chat.
 
 A worker question arriving while you search a menu waits for the menu to close. The
@@ -262,8 +265,11 @@ query: arrows and Enter suffice. A Quick chat starts a fresh model conversation 
 model changes. Changes to skills or sandbox policy keep the same conversation.
 
 Typing another key or switching between working and idle clears a pending Ctrl+C confirmation.
+Two Ctrl+C presses in a picker or question cancel that interaction. The editor sequence starts fresh afterward.
+Scrolling reaches the start of a restored conversation. `/clear` only clears the visible transcript.
+The status row in Quick shows the conversation count and estimated tokens when space permits.
 Esc still closes the current menu, dismisses a suggestion or interrupts active work. In an
-interactive `run --no-tui` or `quick --no-tui`, Ctrl+C also requires two presses. A single
+interactive `run --no-tui` or `quick --no-tui`, two Ctrl+C presses interrupt work. A single
 SIGINT cancels a non-interactive command.
 
 ## Rendering rules

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -13,22 +13,26 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function terminal() {
+const localModel = ["--model", "ollama/session-test"];
+
+function terminal(provider: "script" | "local" = "script") {
 	const home = mkdtempSync(join(tmpdir(), "bedrock-session-home-"));
 	const workspace = mkdtempSync(join(tmpdir(), "bedrock-session-work-"));
 	roots.push(home, workspace);
 	const sessions = join(home, ".sessions");
 	const script = join(home, "script.json");
+	const trace = join(home, "requests.jsonl");
 	writeFileSync(script, JSON.stringify({ steps: [{ text: "Scripted answer" }] }));
 
 	// Pipes carry deterministic key sequences. The CLI and pi-tui still drive the whole interactive lifecycle.
-	const run = async (args: string[], steps: [string, string][]) => {
+	const run = async (args: string[], steps: [string, string][] = [], expectedCode = 0) => {
 		const child = spawn(
 			process.execPath,
 			[
 				"--conditions=bedrock-source",
 				"--import",
 				"data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true",
+				...(provider === "local" ? ["--import", join(import.meta.dirname, "session-provider.ts")] : []),
 				join(import.meta.dirname, "../src/main.ts"),
 				...args,
 			],
@@ -39,7 +43,8 @@ function terminal() {
 					HOME: home,
 					BEDROCK_HOME: join(home, ".bedrock"),
 					BEDROCK_SESSIONS_DIR: sessions,
-					BEDROCK_SCRIPT: script,
+					BEDROCK_SCRIPT: provider === "script" ? script : undefined,
+					SESSION_TRACE: trace,
 					BEDROCK_REDUCED_MOTION: "1",
 					TERM: "xterm-256color",
 					LINES: "36",
@@ -62,7 +67,7 @@ function terminal() {
 			errors += chunk;
 		});
 		const [code] = await once(child, "close");
-		expect(code, errors + output).toBe(0);
+		expect(code, errors + output).toBe(expectedCode);
 		expect(steps, output).toEqual([]);
 	};
 	const seed = (kind: GlobalSessionKind, title: string) => {
@@ -91,6 +96,11 @@ function terminal() {
 	return {
 		seed,
 		run,
+		requests: () =>
+			readFileSync(trace, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line) as { role: string; content: unknown }[]),
 		load: (id: string) => loadGlobalSession(workspace, id, sessions),
 		list: () => listProjectSessions(workspace, sessions),
 	};
@@ -204,5 +214,30 @@ describe("session continuity in the CLI", () => {
 		expect(app.list()).toHaveLength(2);
 		const child = app.list().find((item) => item.parentSessionId === parent.meta.sessionId);
 		expect(child && app.load(child.sessionId)?.lastGoal).toBe("Audit scheduler in parallel");
+	});
+
+	it("sends compact Quick history through the provider adapter when resuming", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Keep the cache key"]);
+		await app.run(["quick", "--no-tui", ...localModel, "--resume", "Continue"]);
+		const requests = app.requests();
+		expect(requests).toHaveLength(2);
+		expect(requests[1].map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+		expect(JSON.stringify(requests[1][0].content)).toContain("Keep the cache key");
+		expect(JSON.stringify(requests[1][1].content)).toContain("Local reply");
+		expect(JSON.stringify(requests[1][2].content)).toContain("Continue");
+		expect(app.list()[0].status).toBe("finished");
+	});
+
+	it("returns failure and records the failed turn when the adapter reports an error", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Simulate failure"], [], 1);
+		expect(app.list()[0].status).toBe("failed");
+	});
+
+	it("keeps the failed outcome when leaving Quick after a provider error", async () => {
+		const app = terminal("local");
+		await app.run(["quick", ...localModel, "Simulate failure"], [["Fixture rejected the turn", "/quit\r"]]);
+		expect(app.list()[0].status).toBe("failed");
 	});
 });

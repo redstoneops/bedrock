@@ -869,6 +869,7 @@ async function quickMode(
 				active = session;
 				if (interrupted) return 130;
 				await session.send(prompt);
+				const status = interrupted ? "cancelled" : session.lastTurnStatus;
 				const model = runtime.ai.resolve("worker").model;
 				saveGlobalSession({
 					meta: {
@@ -881,14 +882,14 @@ async function quickMode(
 						model: `${model.provider}/${model.id}`,
 						turns: (resumedPayload?.meta.turns ?? 0) + 1,
 						costUsd: runtime.ai.cost.usd,
-						status: interrupted ? "cancelled" : "finished",
+						status,
 						parentSessionId: resumedPayload?.meta.parentSessionId,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
 					transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
 				});
 				process.stdout.write("\n");
-				return interrupted ? 130 : 0;
+				return status === "cancelled" ? 130 : status === "failed" ? 1 : 0;
 			} catch (error) {
 				if (interrupted) return 130;
 				throw error;
@@ -953,7 +954,7 @@ async function quickMode(
 				sideChat.cancel();
 				turnGeneration += 1;
 				session?.abort();
-				persistQuick("finished");
+				persistQuick(session?.lastTurnStatus ?? "finished");
 				finished();
 			},
 			onCommand: (command, args) =>
@@ -984,7 +985,7 @@ async function quickMode(
 					start:
 						command === "cheering-goal"
 							? (goal) => {
-									persistQuick("finished");
+									persistQuick(session?.lastTurnStatus ?? "finished");
 									sideChat.cancel();
 									handoff = { goal };
 									finished();
@@ -1118,7 +1119,8 @@ async function quickMode(
 				if (!activeTitle) activeTitle = text;
 				await session.send(text);
 				turns += 1;
-				persistQuick(generation === turnGeneration ? "active" : "cancelled");
+				const status = generation === turnGeneration ? session.lastTurnStatus : "cancelled";
+				persistQuick(status === "finished" ? "active" : status);
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {

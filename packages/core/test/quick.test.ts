@@ -19,6 +19,40 @@ import { QuickSession } from "../src/quick.ts";
 import { discoverProjectSkills, readContextFiles } from "../src/scout.ts";
 
 describe("QuickSession", () => {
+	it("keeps background jobs across prompts, reports completion, and cancels them on close", async () => {
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		const events: BedrockEvent[] = [];
+		const session = new QuickSession({
+			ai: new Ai({ config: defaultConfig(), models }),
+			workspace: process.cwd(),
+			sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			onEvent: (event) => events.push(event),
+		});
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("bash", { command: "printf final-output", background: true })]),
+			fauxAssistantMessage("Started"),
+			fauxAssistantMessage([fauxToolCall("task", { action: "wait", id: "task-1" })]),
+			fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30", background: true })]),
+			fauxAssistantMessage("Working"),
+		]);
+		try {
+			await session.send("Start one command");
+			await session.send("Wait and launch another");
+			expect(session.jobs.output("task-1")).toContain("final-output");
+			expect(events.some((e) => e.type === "notice" && e.text.includes("task-1 · bash completed · exit 0"))).toBe(
+				true,
+			);
+			expect(session.jobs.list()[1]?.status).toBe("running");
+		} finally {
+			await session.close();
+		}
+		expect(session.jobs.list()[1]?.status).toBe("cancelled");
+		await expect(session.send("More")).rejects.toThrow("closed");
+	});
+
 	it("forwards activity between tools and text without disclosing private blocks", async () => {
 		const faux = fauxProvider();
 		const models = createModels();

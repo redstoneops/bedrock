@@ -30,6 +30,13 @@ interrupts an active task. In the TUI editor, Ctrl+C twice clears the draft and 
 They do not disable gate checks, log redaction, workspace scoping of structured file tools
 or the separate configuration of web tools.
 
+Background commands use the same shell policy and timeout as foreground commands.
+Detached work cannot approve permission or network changes. The browser uses a
+temporary Chrome profile, blocks service workers and direct networking, and requests
+public same-host HTTPS resources through the harness only during actions. Never submit
+credentials, private HTML or sensitive values to the agent. Arguments and page content
+can enter model context and saved chat history. See [the tool limits](tools.md#web-research).
+
 ## OS sandbox (`seatbelt.ts`, `sandbox.ts`)
 
 With protection enabled, macOS uses `/usr/bin/sandbox-exec` when available. The Seatbelt

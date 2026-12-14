@@ -62,6 +62,21 @@ describe("per-agent check feedback", () => {
 		expect(checks.map((check) => check.attempt)).toEqual([1, 2, 1]);
 	});
 
+	it("counts a background check once on observed exit, never on launch or cancellation", async () => {
+		const events: CheckFeedback[] = [];
+		const hook = createCheckFeedback((e) => events.push(e));
+		for (const status of ["cancelled", "completed"]) {
+			const details = { background: true, id: status, status: "running" };
+			await hook(call("bash", { command, background: true }, details));
+			await hook(call("task", { action: "status" }, details));
+			expect(events).toHaveLength(0);
+			const done = call("task", { action: "wait" }, { ...details, status, exitCode: 0 });
+			await hook(done);
+			await hook(done);
+		}
+		expect(events).toEqual([{ command, status: "passed", attempt: 1, exitCode: 0 }]);
+	});
+
 	it("deduplicates guidance and only closes the failure on a successful rerun in the same directory", async () => {
 		const events: CheckFeedback[] = [];
 		const hook = createCheckFeedback((e) => events.push(e));

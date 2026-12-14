@@ -300,6 +300,21 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
+	/** Keep a job log current even between prompts. Do not keep the event loop alive. */
+	showJobPanel(title: string, read: () => { lines: string[]; running: boolean }): void {
+		const first = read();
+		this.showPanel(title, first.lines);
+		const panel = this.view.panel;
+		const update = () => {
+			if (!this.#started || !panel || this.view.panel !== panel) return;
+			const { lines, running } = read();
+			panel.lines = lines;
+			this.tui.requestRender();
+			if (running) setTimeout(update, 500).unref();
+		};
+		if (first.running) setTimeout(update, 500).unref();
+	}
+
 	/** True after the human chose "allow all" in a permission popup; later requests pass without asking. */
 	get allowAll(): boolean {
 		return this.#allowAll;

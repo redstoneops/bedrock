@@ -34,7 +34,7 @@ edits:
 permissions: standard        # this example enables protection. The default is yolo.
 isolation: worktree          # worktree | copy | container; --isolation
 network: none                # none | all: shell network in the sandbox; --network, /network on|off
-web: full                    # full | search | off: web_search + web_fetch; --[no-]web
+web: full                    # full | search | off: web_search + web_fetch + browser; --[no-]web
 containerImage: node:22
 memory:
   playbook: true             # recall lessons and reflect at the end

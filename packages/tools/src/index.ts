@@ -2,7 +2,9 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createArtifactTool } from "./artifact-tool.ts";
+import { BackgroundTasks, createTaskTool } from "./background.ts";
 import { createBashTool } from "./bash.ts";
+import { createBrowserTool } from "./browser.ts";
 import { createCodeTool } from "./code.ts";
 import { createComputeTool } from "./compute.ts";
 import { createEditTool, createReadTool, createWriteTool } from "./files.ts";
@@ -28,6 +30,8 @@ export interface ToolRegistryOptions {
 /** The single-file code tool is available alongside the selected patch formats. */
 export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {}): AgentTool[] {
 	const edits = options.edits ?? ["hashline"];
+	const excluded = new Set(options.exclude ?? []);
+	if (!excluded.has("task")) ctx.background ??= new BackgroundTasks(ctx.artifacts);
 	const tools: AgentTool[] = [
 		createReadTool(ctx),
 		createCodeTool(ctx) as AgentTool,
@@ -42,18 +46,27 @@ export function createTools(ctx: ToolContext, options: ToolRegistryOptions = {})
 		createGrepTool(ctx),
 		createFindTool(ctx),
 		createListTool(ctx),
-		createBashTool(ctx),
+		createBashTool(excluded.has("task") ? { ...ctx, background: undefined } : ctx),
+		...(!excluded.has("task") ? [createTaskTool(ctx) as AgentTool] : []),
 		createTodoTool(ctx),
 		createAskTool(ctx),
 		...(options.web?.search || options.web?.braveKey ? [createWebSearchTool(ctx, options.web.braveKey)] : []),
-		...(options.web?.hosts?.length ? [createWebFetchTool(ctx, options.web.hosts)] : []),
+		...(options.web?.hosts?.length
+			? [createWebFetchTool(ctx, options.web.hosts), createBrowserTool(ctx, options.web.hosts)]
+			: []),
 	];
-	const excluded = new Set(options.exclude ?? []);
 	return tools.filter((tool) => !excluded.has(tool.name));
 }
 
+/** Release the resources owned by a registry when its session or worker ends. */
+export async function closeTools(ctx: ToolContext): Promise<void> {
+	await Promise.all([ctx.background?.close(), ctx.browser?.close()]);
+}
+
 export { createArtifactTool } from "./artifact-tool.ts";
+export { type BackgroundTaskRow, BackgroundTasks, createTaskTool } from "./background.ts";
 export { createBashTool, extractErrorDigest, looksLikeNetworkDenial } from "./bash.ts";
+export { BrowserSession, createBrowserTool } from "./browser.ts";
 export { createCodeTool } from "./code.ts";
 export { createComputeTool } from "./compute.ts";
 export { describeToolCall, patchPaths, patchPathsFromApplyPatch } from "./describe.ts";

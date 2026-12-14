@@ -56,6 +56,10 @@ When a recognized check fails, Bedrock prompts the worker to find the cause. A f
 change marks the check **Recheck**. **Recovered** appears only after the same command
 succeeds. The panel lists independent checks separately.
 
+Ask Bedrock to run independent commands or delegate work [in the background](docs/tools.md#background-jobs).
+For a page that needs JavaScript it can [open a browser](docs/tools.md#web-research),
+read the page, click controls and inspect the result. Use `--no-web` to disable web tools.
+
 **In a folder without tests**, the first model call starts the task. Bedrock returns an
 **ANSWER** or files **FOR REVIEW**. The saved verdict stays `unverified`. In an empty folder,
 a newly initialized Git repository or a subfolder, changes stay in that folder. At a Git root
@@ -72,6 +76,7 @@ which returns zero only for a verified pass. [How open tasks work](docs/adr/0021
 | `/goal Fix the parser when the last field is empty` | Start a mission using available project checks. |
 | `/cheering-goal Fix the parser when the last field is empty` | Get feedback in Brazilian Portuguese after each attempt. |
 | `/progress` | Follow current work, test failures, retries and pending items. |
+| `/jobs` · `/jobs task-1` · `/jobs stop task-1` | List, follow or cancel background commands and subagents. |
 | `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |
 | `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
 | `/resume` · `/fork` | Reopen saved work or branch from a session. |

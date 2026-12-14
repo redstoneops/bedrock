@@ -38,6 +38,8 @@ const READ_TOOLS = new Set([
 	"history",
 	"ledger",
 	"web_search",
+	"task",
+	"browser",
 	"web_fetch",
 	"fetch",
 	"artifact",
@@ -45,7 +47,7 @@ const READ_TOOLS = new Set([
 ]);
 
 function isWebTool(tool: string): boolean {
-	return tool === "web_search" || tool === "web_fetch";
+	return tool === "web_search" || tool === "web_fetch" || tool === "browser";
 }
 
 /** Files never readable or writable by a worker, regardless of preset. */

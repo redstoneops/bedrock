@@ -83,6 +83,7 @@ import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { contextCommand, contextLabel } from "./tui-context.ts";
 import { showExtensions } from "./tui-extensions.ts";
+import { showJobs } from "./tui-jobs.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
@@ -130,8 +131,8 @@ Options:
   --pr                 commit, push the branch and open a pull request
   --auto-merge         request automatic merge for the pull request
   --[no-]web           web_search (arXiv, GitHub, Stack Overflow, Wikipedia, npm; Brave with
-                       BRAVE_SEARCH_API_KEY) and web_fetch for any public host (default on)
-  --web-host <host>    restrict web_fetch to these exact hostnames; repeatable
+                       BRAVE_SEARCH_API_KEY), web_fetch and browser (default on)
+  --web-host <host>    restrict web_fetch and browser to these exact hostnames; repeatable
   --sandbox            enable the protected policy and request approvals for this run
   --no-sandbox         local access (default). Commands run as you with network and no approval
   --dangerously-skip-permissions
@@ -765,6 +766,7 @@ async function missionMode(
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			if (sessions.command(command, args)) return true;
+			if (command === "jobs") return showJobs(app, controller?.jobs ?? [], args);
 			if (command === "extensions") return showExtensions(app, live, workspace, config, args);
 			if (contextCommand(app, command, args, () => controller?.contexts ?? [])) return true;
 			return missionCommand(app, command, args, {
@@ -810,7 +812,12 @@ async function missionMode(
 			}
 		},
 	});
-	const start = async (missionGoal: string, cheeringGoal = false) => {
+	let activeRun: Promise<void> | undefined;
+	const start = (goal: string, cheering = false) => {
+		activeRun = run(goal, cheering);
+		return activeRun;
+	};
+	const run = async (missionGoal: string, cheeringGoal = false) => {
 		// A resume applies to one submission. Later goals on this screen own independent archives.
 		const restoredSession =
 			pending && (pending.fork || pending.goal.trim() === missionGoal.trim()) ? pending.meta : undefined;
@@ -864,6 +871,8 @@ async function missionMode(
 	else if (goal) void start(goal, initial.cheering);
 	else if (cli.values.resume === true) void sessions.pickAndResume();
 	const code = await done;
+	controller?.cancel();
+	await activeRun;
 	app.stop();
 	if (switchToQuickSessionId)
 		return quickMode(handoffCli(cli, skills.selected()), config, workspace, switchToQuickSessionId);
@@ -945,6 +954,7 @@ async function quickMode(
 				throw error;
 			} finally {
 				stopWatching();
+				await active?.close();
 			}
 		}
 		let finished: () => void = () => {};
@@ -952,6 +962,12 @@ async function quickMode(
 			finished = resolve;
 		});
 		let session: QuickSession | undefined;
+		const closing = new Set<Promise<void>>();
+		const retireSession = () => {
+			if (!session) return;
+			const pending = session.close().finally(() => closing.delete(pending));
+			closing.add(pending);
+		};
 		let pendingMessages: QuickSessionOptions["initialMessages"];
 		let pendingContext: ChatContext | undefined;
 		let live = new LiveSession();
@@ -1026,6 +1042,7 @@ async function quickMode(
 							preset: config.permissions,
 							network: config.network,
 						});
+						retireSession();
 						accessChanged = true;
 					},
 				}) ||
@@ -1036,6 +1053,7 @@ async function quickMode(
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				sessions.command(command, args) ||
+				(command === "jobs" && showJobs(app, session ? [session.jobs] : [], args)) ||
 				(command === "extensions" && showExtensions(app, live, workspace, config, args)) ||
 				contextCommand(
 					app,
@@ -1131,6 +1149,7 @@ async function quickMode(
 					return;
 				}
 				// Browsing a session must work offline. Bind the model only when the user sends a prompt.
+				retireSession();
 				session = undefined;
 				live = new LiveSession(payload.live);
 				const transcript = payload.fullTranscript ?? payload.transcript;
@@ -1188,10 +1207,12 @@ async function quickMode(
 					turns = 0;
 					compactUntil = undefined;
 					live = new LiveSession();
+					await session?.close();
 					session = undefined;
 				} else if (session && (accessChanged || guidance !== lastGuidance)) {
 					if (guidance !== lastGuidance) app.note("Applying updated skill selection to conversation.");
 					carryMessages = session.exportMessages();
+					await session.close();
 					session = undefined;
 				}
 				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages, compactUntil);
@@ -1224,6 +1245,8 @@ async function quickMode(
 			app.editor.onSubmit?.(prompt);
 		} else if (cli.values.resume === true) void sessions.pickAndResume();
 		await done;
+		retireSession();
+		await Promise.all(closing);
 		selectedSkills = skills.selected();
 		app.stop();
 	} finally {
@@ -1243,7 +1266,7 @@ function announceAccess(app: MissionApp, cli: Cli, config: BedrockConfig): void 
 		config.roles.roles.worker?.model ?? (config.roles.default ? `auto (${config.roles.default})` : undefined);
 	app.view.relentless = Boolean(cli.relentless);
 	app.view.web = cli.web
-		? `search${cli.web.hosts?.length ? ` + fetch ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
+		? `search${cli.web.hosts?.length ? ` + fetch + browser ${cli.web.hosts.includes("*") ? "any public host" : cli.web.hosts.join(", ")}` : ""}`
 		: "off";
 	app.setAllowAll(config.permissions === "yolo");
 	displayAccess(app, config);
@@ -1260,6 +1283,7 @@ function quickPrompt(guidance: string): string {
 
 function permissionLabel(request: PermissionRequest): string {
 	const target = request.args?.query ?? request.args?.url;
+	if (request.tool === "browser") return `browser ${request.args?.action} on ${request.hosts?.[0] ?? "offline HTML"}`;
 	if (request.hosts?.length && typeof target === "string")
 		return `${request.tool} to ${request.hosts.join(", ")}: ${target}`;
 	return request.command ?? request.tool;

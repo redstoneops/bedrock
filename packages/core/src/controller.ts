@@ -5,6 +5,7 @@
 // delivered at the next turn boundary of the next worker, so nothing a human
 // says is silently dropped.
 
+import type { BackgroundTasks } from "@bedrock/tools";
 import type { Agent } from "@earendil-works/pi-agent-core";
 
 import type { ChatContext } from "./chat-context.ts";
@@ -14,6 +15,11 @@ export class MissionController {
 
 	get contexts(): ChatContext[] {
 		return [...this.#contexts.values()];
+	}
+
+	#jobs = new Map<Agent, BackgroundTasks>();
+	get jobs(): BackgroundTasks[] {
+		return [...this.#jobs.values()];
 	}
 
 	#agents = new Set<Agent>();
@@ -40,12 +46,14 @@ export class MissionController {
 	cancel(): void {
 		this.#cancelled = true;
 		this.#abort.abort();
+		for (const jobs of this.#jobs.values()) jobs.cancelAll();
 		for (const agent of this.#agents) agent.abort();
 		for (const listener of this.#listeners) listener({ type: "cancel" });
 	}
 
 	/** Called by the mission loop when a worker's agent starts. */
-	attach(agent: Agent, context?: ChatContext): void {
+	attach(agent: Agent, context?: ChatContext, jobs?: BackgroundTasks): void {
+		if (jobs) this.#jobs.set(agent, jobs);
 		if (context) this.#contexts.set(agent, context);
 		this.#agents.add(agent);
 		for (const text of this.#queued.splice(0)) this.#deliver(agent, text);
@@ -56,6 +64,7 @@ export class MissionController {
 	detach(agent: Agent): void {
 		this.#agents.delete(agent);
 		this.#contexts.delete(agent);
+		this.#jobs.delete(agent);
 	}
 
 	/** Aborted on `cancel()`; pass it to long-running checks so Esc stops them too. */

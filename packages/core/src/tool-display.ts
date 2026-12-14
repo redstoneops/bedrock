@@ -65,6 +65,8 @@ export function toolDescription(name: string, input: unknown) {
 	const args =
 		name === "code"
 			? { path: typeof raw.path === "string" ? clean(raw.path) : "", dryRun: raw.dryRun === true }
-			: raw;
+			: name === "browser"
+				? { action: typeof raw.action === "string" ? clean(raw.action) : "" }
+				: raw;
 	return { label, args, ...(reason ? { reason } : {}) };
 }

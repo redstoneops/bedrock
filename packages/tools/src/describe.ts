@@ -55,7 +55,25 @@ export function describeToolCall(name: string, args: unknown): string {
 				`apply_patch ${patchPathsFromApplyPatch(str(record.patch) ?? str(record.input) ?? "").join(", ") || "?"}`,
 			);
 		case "bash":
-			return clip(`$ ${str(record.command) ?? "?"}${str(record.cwd) ? ` in ${record.cwd}` : ""}`);
+			return clip(
+				`${record.background === true ? "background " : ""}$ ${str(record.command) ?? "?"}${str(record.cwd) ? ` in ${record.cwd}` : ""}`,
+			);
+		case "task":
+			return clip(`task ${str(record.action) ?? "list"} ${str(record.id) ?? ""}`);
+		case "subagent":
+			return clip(`subagent ${record.background === true ? "background " : ""}${str(record.task) ?? ""}`);
+		case "browser": {
+			const action = str(record.action) ?? "?";
+			let target = str(record.ref) ?? "";
+			if (action === "open") {
+				try {
+					target = new URL(str(record.url) ?? "").hostname;
+				} catch {
+					target = "?";
+				}
+			}
+			return clip(`browser ${action} ${target}`);
+		}
 		case "web_search":
 			return clip(`web search ${str(record.query) ?? "?"}`);
 		case "web_fetch":

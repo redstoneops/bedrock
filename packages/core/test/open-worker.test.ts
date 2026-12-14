@@ -126,6 +126,26 @@ describe("open task worker", () => {
 		expect(JSON.stringify(events)).not.toContain("hidden");
 		expect(result.report.summary).toBe("Result");
 	});
+	it.each(["finish", "text"])("requires the worker to settle running tasks before accepting %s", async (mode) => {
+		const controller = new MissionController();
+		const logs: string[] = [];
+		const result = await run(
+			[
+				fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30", background: true })]),
+				mode === "finish" ? finish : fauxAssistantMessage("Done"),
+				(context) => {
+					logs.push(JSON.stringify(context.messages));
+					return fauxAssistantMessage([fauxToolCall("task", { action: "stop", id: "task-1" })]);
+				},
+				finish,
+			],
+			{ controller },
+		);
+		expect(logs[0]).toContain("Still running: task-1");
+		expect(result.reportSource).toBe("finish");
+		expect(controller.jobs).toHaveLength(0);
+	});
+
 	it("accepts a finish report and preserves the limitations", async () => {
 		const result = await run([finish]);
 		expect(result.reportSource).toBe("finish");

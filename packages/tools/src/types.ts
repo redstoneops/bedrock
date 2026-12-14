@@ -7,6 +7,8 @@ import type { PermissionDecision, PermissionRequest } from "@bedrock/protocol";
 import type { Sandbox, WrappedCommand } from "@bedrock/sandbox";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
+import type { BackgroundTasks } from "./background.ts";
+import type { BrowserSession } from "./browser.ts";
 
 export interface ToolContext {
 	/** Absolute workspace root. Paths outside it are refused by the sandbox. */
@@ -26,6 +28,9 @@ export interface ToolContext {
 	requestNetwork?: (command: string) => Promise<boolean>;
 	/** Per-session todo list, owned by the todo tool. */
 	todos?: TodoItem[];
+	/** Session-owned resources, closed by the host before disposing the workspace. */
+	background?: BackgroundTasks;
+	browser?: BrowserSession;
 	/** Background processes started by the bash tool. */
 	processes?: Map<string, { command: string; startedAt: number; kill: () => void }>;
 }
@@ -120,23 +125,41 @@ export function readTextFile(
 	};
 }
 
+type ShellOptions = { timeoutMs?: number; signal?: AbortSignal; onOutput?: (chunk: string) => void };
+type ShellOutcome = { ok: true; outcome: ReturnType<Sandbox["run"]>; wrapped: WrappedCommand };
+type ShellRefusal = { ok: false; error: string; decision: PermissionDecision };
+
+/** Ask before advertising a launch. The returned function is bound to the exact
+ * command and directory that were approved, and still uses Sandbox.runAsync. */
+export async function prepareSandboxed(
+	ctx: ToolContext,
+	command: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<ShellRefusal | { ok: true; run: (options: ShellOptions) => Promise<ShellOutcome> }> {
+	const request: PermissionRequest = { tool: "bash", command, cwd };
+	const decision = ctx.sandbox.check(request);
+	if (decision.effect === "deny") return { ok: false, error: `denied: ${decision.reason}`, decision };
+	if (decision.effect === "ask") {
+		const approved = ctx.onPermission && !signal?.aborted ? await ctx.onPermission(request, decision) : false;
+		if (!approved) return { ok: false, error: `not approved: ${decision.reason}`, decision };
+	}
+	return {
+		ok: true,
+		run: async (options) => {
+			const wrapped = ctx.sandbox.wrap(command);
+			const outcome = await ctx.sandbox.runAsync(command, { ...options, cwd });
+			return { ok: true, outcome, wrapped };
+		},
+	};
+}
+
 /** Runs a command through the sandbox only when the permission decision allows it. */
 export async function runSandboxed(
 	ctx: ToolContext,
 	command: string,
-	options: { timeoutMs?: number; cwd?: string; signal?: AbortSignal; onOutput?: (chunk: string) => void } = {},
-): Promise<
-	| { ok: true; outcome: ReturnType<Sandbox["run"]>; wrapped: WrappedCommand }
-	| { ok: false; error: string; decision: PermissionDecision }
-> {
-	const request: PermissionRequest = { tool: "bash", command, cwd: options.cwd ?? ctx.workspace };
-	const decision = ctx.sandbox.check(request);
-	if (decision.effect === "deny") return { ok: false, error: `denied: ${decision.reason}`, decision };
-	if (decision.effect === "ask") {
-		const approved = ctx.onPermission ? await ctx.onPermission(request, decision) : false;
-		if (!approved) return { ok: false, error: `not approved: ${decision.reason}`, decision };
-	}
-	const wrapped = ctx.sandbox.wrap(command);
-	const outcome = await ctx.sandbox.runAsync(command, options);
-	return { ok: true, outcome, wrapped };
+	options: ShellOptions & { cwd?: string } = {},
+): Promise<ShellRefusal | ShellOutcome> {
+	const ready = await prepareSandboxed(ctx, command, options.cwd ?? ctx.workspace, options.signal);
+	return ready.ok ? ready.run(options) : ready;
 }

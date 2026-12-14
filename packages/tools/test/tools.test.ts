@@ -526,6 +526,7 @@ describe("registry and helpers", () => {
 			"find",
 			"ls",
 			"bash",
+			"task",
 			"todo",
 			"ask",
 		]);

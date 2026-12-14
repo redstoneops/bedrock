@@ -52,12 +52,17 @@ describe("public web transport policy", () => {
 });
 
 describe("opt-in web tools", () => {
-	it("registers search and fetch independently and leaves both off by default", () => {
+	it("registers the browser with fetch hosts only and keeps all web tools opt-in", () => {
 		const ctx = context();
 		const names = (web?: WebToolsOptions) => createTools(ctx, { web }).map((item) => item.name);
 		expect(names().filter((name) => name.startsWith("web_"))).toEqual([]);
 		expect(names({ braveKey: "faux" }).slice(-1)).toEqual(["web_search"]);
-		expect(names({ hosts: ["example.com"] }).slice(-1)).toEqual(["web_fetch"]);
+		expect(names()).not.toContain("browser");
+		expect(names({ search: true })).not.toContain("browser");
+		expect(names({ hosts: ["example.com"] }).slice(-2)).toEqual(["web_fetch", "browser"]);
+		expect(createTools(ctx, { web: { hosts: ["*"] }, exclude: ["browser"] }).map((t) => t.name)).not.toContain(
+			"browser",
+		);
 	});
 
 	it("sends the Brave key only in its header and returns usable citations", async () => {

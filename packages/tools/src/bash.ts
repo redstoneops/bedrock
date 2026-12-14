@@ -5,8 +5,8 @@ import { truncateOutput } from "@bedrock/context";
 import { failureRows } from "@bedrock/protocol";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { failure, resolveInside, runSandboxed, type ToolContext, toDetails } from "./types.ts";
+import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { failure, prepareSandboxed, resolveInside, runSandboxed, type ToolContext, toDetails } from "./types.ts";
 
 const BASH_DESCRIPTION = `Run a shell command in the workspace. Returns exit code, stdout and stderr.
 
@@ -30,6 +30,11 @@ const bashParameters = obj({
 		int({ description: "Timeout in milliseconds (default 120000, max 600000).", minimum: 1000, maximum: 600_000 }),
 	),
 	cwd: opt(str({ description: "Working directory relative to the workspace." })),
+	background: opt(
+		bool({
+			description: "Start without waiting for completion. Read the result and exit code with task(action=wait,id).",
+		}),
+	),
 });
 
 export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameters, JsonValue | undefined> {
@@ -50,66 +55,83 @@ export function createBashTool(ctx: ToolContext): AgentTool<typeof bashParameter
 				if (!resolved.ok) return failure(resolved.error);
 				cwd = resolved.absolute;
 			}
-			let streamed = "";
-			let lastUpdate = 0;
-			const run = () =>
-				runSandboxed(ctx, params.command, {
+			if (params.background && !ctx.background) return failure("background tasks are unavailable in this context");
+			const ready = await prepareSandboxed(ctx, params.command, cwd, signal);
+			if (!ready.ok) return failure(ready.error);
+			const execute = async (
+				stop?: AbortSignal,
+				output?: (chunk: string) => void,
+			): Promise<AgentToolResult<JsonValue | undefined>> => {
+				let streamed = "";
+				let lastUpdate = 0;
+				const options = {
 					timeoutMs: params.timeoutMs,
-					cwd,
-					signal,
-					onOutput: (chunk) => {
-						streamed = (streamed + chunk).slice(-4000);
-						const now = Date.now();
-						// Throttle partial updates: a chatty build must not flood the event stream.
-						if (onUpdate && now - lastUpdate > 150) {
-							lastUpdate = now;
-							onUpdate({ content: [{ type: "text", text: streamed }], details: undefined });
-						}
-					},
-				});
-			let outcome = await run();
-			if (!outcome.ok) return failure(outcome.error);
-			let networkNote = "";
-			if (
-				ctx.sandbox.backend !== "none" &&
-				ctx.sandbox.policy.network === "none" &&
-				looksLikeNetworkDenial(outcome.outcome)
-			) {
-				const granted = ctx.requestNetwork ? await ctx.requestNetwork(params.command) : false;
-				if (granted) {
-					ctx.sandbox.setNetwork("all");
-					outcome = await run();
-					if (!outcome.ok) return failure(outcome.error);
-					networkNote = "\n[harness] network access was granted by the human and the command was re-run";
-				} else {
-					networkNote =
-						"\n[harness] network access is disabled in this sandbox, so this failure is the sandbox, not the remote. Work offline if you can; otherwise record it as a blocker. The human can enable it with --network all or /network on.";
+					signal: stop,
+					onOutput:
+						output ??
+						((chunk: string) => {
+							streamed = (streamed + chunk).slice(-4000);
+							const now = Date.now();
+							// Throttle partial updates: a chatty build must not flood the event stream.
+							if (onUpdate && now - lastUpdate > 150) {
+								lastUpdate = now;
+								onUpdate({ content: [{ type: "text", text: streamed }], details: undefined });
+							}
+						}),
+				};
+				let outcome = await ready.run(options);
+				let networkNote = "";
+				if (
+					!stop?.aborted &&
+					ctx.sandbox.backend !== "none" &&
+					ctx.sandbox.policy.network === "none" &&
+					looksLikeNetworkDenial(outcome.outcome)
+				) {
+					// A detached job cannot open a modal after its host has moved on.
+					const granted =
+						!params.background && ctx.requestNetwork ? await ctx.requestNetwork(params.command) : false;
+					if (stop?.aborted) return failure("network request cancelled");
+					if (granted) {
+						ctx.sandbox.setNetwork("all");
+						const retry = await runSandboxed(ctx, params.command, { ...options, cwd });
+						if (!retry.ok) return failure(retry.error);
+						outcome = retry;
+						networkNote = "\n[harness] network access was granted by the human and the command was re-run";
+					} else {
+						networkNote =
+							"\n[harness] network access is disabled in this sandbox, so this failure is the sandbox, not the remote. Work offline if you can; otherwise record it as a blocker. The human can enable it with --network all or /network on.";
+					}
 				}
-			}
-			const result = outcome.outcome;
-			const combined = [result.stdout.trimEnd(), result.stderr.trimEnd()]
-				.filter((part) => part.length > 0)
-				.join("\n");
-			const truncated = truncateOutput(combined, { maxLines: 400, maxBytes: 32_000 });
-			const artifact = truncated.truncated ? ctx.artifacts.put(combined) : undefined;
-			const digest = result.exitCode !== 0 && truncated.truncated ? extractErrorDigest(combined) : [];
-			const digestBlock =
-				digest.length > 0 ? `Key errors:\n${digest.map((line) => `  ${line}`).join("\n")}\n---\n` : "";
-			const header = `exit ${result.exitCode} · ${result.durationMs}ms${
-				result.sandboxDenied ? ` · sandbox denied (${result.denialSignal}); ask the human to widen the policy` : ""
-			}`;
-			const note = `${artifact ? `\nfull output: artifact ${artifact.id}` : ""}${networkNote}`;
-			return {
-				content: [{ type: "text", text: `${header}\n${digestBlock}${truncated.text}${note}`.trimEnd() }],
-				details: toDetails({
-					exitCode: result.exitCode,
-					durationMs: result.durationMs,
-					sandboxDenied: result.sandboxDenied,
-					truncated: truncated.truncated,
-					artifact: artifact?.id,
-				}),
-				isError: result.exitCode !== 0,
+				const result = outcome.outcome;
+				const combined = [result.stdout.trimEnd(), result.stderr.trimEnd()]
+					.filter((part) => part.length > 0)
+					.join("\n");
+				const truncated = truncateOutput(combined, { maxLines: 400, maxBytes: 32_000 });
+				const artifact = truncated.truncated ? ctx.artifacts.put(combined) : undefined;
+				const digest = result.exitCode !== 0 && truncated.truncated ? extractErrorDigest(combined) : [];
+				const digestBlock =
+					digest.length > 0 ? `Key errors:\n${digest.map((line) => `  ${line}`).join("\n")}\n---\n` : "";
+				const header = `exit ${result.exitCode} · ${result.durationMs}ms${
+					result.sandboxDenied
+						? ` · sandbox denied (${result.denialSignal}); ask the human to widen the policy`
+						: ""
+				}`;
+				const note = `${artifact ? `\nfull output: artifact ${artifact.id}` : ""}${networkNote}`;
+				return {
+					content: [{ type: "text", text: `${header}\n${digestBlock}${truncated.text}${note}`.trimEnd() }],
+					details: toDetails({
+						exitCode: result.exitCode,
+						durationMs: result.durationMs,
+						sandboxDenied: result.sandboxDenied,
+						truncated: truncated.truncated,
+						artifact: artifact?.id,
+					}),
+					isError: result.exitCode !== 0,
+				};
 			};
+			if (params.background && ctx.background)
+				return ctx.background.start("bash", params.reason?.trim() || params.command, execute, signal);
+			return execute(signal);
 		},
 	};
 }

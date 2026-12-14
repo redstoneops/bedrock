@@ -8,13 +8,21 @@ import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore } from "@bedrock/context";
 import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
-import { createTools, type EditTool, LiveSession, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
+import {
+	BackgroundTasks,
+	closeTools,
+	createTools,
+	type EditTool,
+	LiveSession,
+	type ToolContext,
+	type WebToolsOptions,
+} from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { ChatContext } from "./chat-context.ts";
 import { createCheckFeedback } from "./feedback.ts";
 import { bindLiveAgent, LIVE_GUIDANCE } from "./live-agent.ts";
 import { forwardWorkerEvent } from "./mission.ts";
-import { CODE_GUIDANCE } from "./prompts.ts";
+import { ASYNC_GUIDANCE, CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { withIdleLimit } from "./stream.ts";
 import { createSubagentTool } from "./subagent.ts";
@@ -25,6 +33,7 @@ export const QUICK_SYSTEM_PROMPT = [
 	"You are Bedrock in quick mode: a careful coding and mathematical reasoning agent working directly in the user's workspace.",
 	"Orient fast with `outline` before reading huge files. Make the smallest change that solves the request. Read before you edit: reads return tagged lines and edit patches must carry the tag; a stale tag is rejected, so re-read and retry.",
 	CODE_GUIDANCE,
+	ASYNC_GUIDANCE,
 	LIVE_GUIDANCE,
 	"Verify non-trivial arithmetic, combinatorics, recurrences, bigints, and edge cases with `compute` instead of mental math, and adversarially check boundary cases before claiming completion.",
 	"After changing code, run the command that proves it (tests, build, or the reproduction) and report its exit code. Never claim a command passed unless you ran it.",
@@ -84,6 +93,9 @@ export function restoredChatContext(
 export class QuickSession {
 	readonly agent: Agent;
 	readonly context: ChatContext;
+	readonly jobs: BackgroundTasks;
+	#tools: ToolContext;
+	#closed = false;
 	readonly live: LiveSession;
 	readonly missionId: Id<"mission"> = createId("mission");
 	readonly workerId: Id<"worker"> = createId("worker");
@@ -98,7 +110,19 @@ export class QuickSession {
 		this.live = options.live ?? new LiveSession();
 		this.sessionId = options.sessionId ?? createId("session");
 		const resolved = options.ai.resolve("worker");
+		this.jobs = new BackgroundTasks(options.artifacts, (job) => {
+			if (this.#closed) return;
+			const exit = job.exitCode === undefined ? "" : ` · exit ${job.exitCode}`;
+			options.onEvent({
+				type: "notice",
+				level: job.status === "failed" ? "warning" : "info",
+				missionId: this.missionId,
+				text: `${job.id} · ${job.kind} ${job.status}${exit} · /jobs ${job.id}`,
+				at: new Date().toISOString(),
+			});
+		});
 		const context: ToolContext = {
+			background: this.jobs,
 			workspace: options.workspace,
 			sandbox: options.sandbox,
 			artifacts: options.artifacts,
@@ -107,6 +131,7 @@ export class QuickSession {
 			onPermission: options.onPermission,
 			requestNetwork: options.requestNetwork,
 		};
+		this.#tools = context;
 		const tools = [
 			...createTools(context, { edits: options.edits, web: options.web }),
 			createSubagentTool({
@@ -188,6 +213,7 @@ export class QuickSession {
 
 	/** Sends a message: a new prompt when idle, steering when a turn is running. */
 	async send(text: string): Promise<void> {
+		if (this.#closed) throw new Error("Quick session closed");
 		this.#thinking.reset();
 		this.#loopStopped = false;
 		if (this.busy) {
@@ -216,6 +242,14 @@ export class QuickSession {
 
 	abort(): void {
 		this.agent.abort();
+		this.jobs.cancelAll();
+	}
+
+	/** A chat can keep jobs and a page between prompts, but never beyond its lifetime. */
+	async close(): Promise<void> {
+		this.#closed = true;
+		this.agent.abort();
+		await closeTools(this.#tools);
 	}
 
 	/** Non-system messages from this session for lightweight persistence and forking. */

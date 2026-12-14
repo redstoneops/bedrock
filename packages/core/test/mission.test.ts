@@ -312,6 +312,32 @@ describe("completion guarantees", () => {
 	const writeProgress = () =>
 		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
 
+	it("records a background command once, only after it exits, even if polled twice", async () => {
+		const root = worktreeRoot();
+		const task = mission(root);
+		const ledger = new Ledger({ path: ":memory:" });
+		const command = "printf verified; exit 7";
+		const evidence = () =>
+			ledger.query({ missionId: task.id }).filter((entry) => entry.kind === "evidence" && entry.command === command);
+		const counts: number[] = [];
+		try {
+			const { ai } = aiWith([
+				fauxAssistantMessage([fauxToolCall("bash", { command, background: true })]),
+				() => {
+					counts.push(evidence().length);
+					return fauxAssistantMessage([fauxToolCall("task", { action: "wait", id: "task-1" })]);
+				},
+				fauxAssistantMessage([fauxToolCall("task", { action: "output", id: "task-1" })]),
+				finish("The command failed."),
+			]);
+			await run(root, ai, { mission: task, ledger, minEffortTurns: 0 });
+			expect(counts).toEqual([0]);
+			expect(evidence()).toMatchObject([{ exitCode: 7 }]);
+		} finally {
+			ledger.close();
+		}
+	});
+
 	it("keeps a productive worker past 120 turns while compacting old context", async () => {
 		const root = worktreeRoot();
 		let compacted = false;

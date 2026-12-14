@@ -17,6 +17,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `save_skill` | `skill-tool.ts` | saves a session skill or writes validated kebab-case `SKILL.md` into `<workspace>/.agents/skills/<name>/SKILL.md` and preserves existing [skills](skills.md) unless `overwrite: true` |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
 | `grep` / `find` / `ls` | `grep.ts`, `search.ts` | grep streams ripgrep JSON with a built-in fallback. File discovery uses a directory walker |
+| `task` | `background.ts` | list, inspect, wait for or stop background commands and subagents |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, surfaces key compiler/test errors above truncated output with artifact handle |
 | `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
@@ -24,6 +25,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 16 per run (max 60 turns), no nesting |
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true`, `--kernel`, or auto in `--hours`/`--relentless` when `python3` exists) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
+| `browser` | `browser.ts` | drive a disposable Chromium page with accessibility snapshots, element references and keyboard input |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |
 
 ## Searching a project
@@ -152,6 +154,27 @@ handle for the full patch via `artifact`. For edits with nonempty input and outp
 search stops at 2,048 line additions plus deletions. Split larger rewrites into smaller batches.
 The single-file batch design draws on [oh-my-pi's edit schemas](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/edit/schemas.ts).
 
+## Background jobs
+
+Set `background: true` on `bash` or `subagent` to receive a session-local ID.
+Do other work and call `task` with that ID. A launch confirms only that work started.
+
+```json
+{"command":"npm test","background":true,"timeoutMs":300000}
+{"action":"wait","id":"task-1","timeoutMs":30000}
+```
+
+The control actions are `list`, `status`, `output`, `wait` and `stop`. A wait timeout leaves
+the job running. Read the final status and exit code. Treat subagent reports as claims.
+In Quick or Mission Control, use `/jobs`, `/jobs task-1` and `/jobs stop task-1`.
+A worker can retain 128 jobs with up to 64 running. Subagent limits still apply.
+Background subagents cannot ask for permission, delegate again or manage the parent's jobs.
+
+Quick keeps jobs across prompts. Replacing or closing the session, ending a headless run
+or finishing a worker cancels outstanding work. A mission asks the agent to wait or stop
+before finishing. Applications embedding the tools should await `closeTools(ctx)` or
+`quickSession.close()` when done. Job handles do not survive a restart.
+
 ## Web research
 
 Web tools are on by default (`web: full` in config; `--no-web` turns them off):
@@ -163,6 +186,22 @@ Web tools are on by default (`web: full` in config; `--no-web` turns them off):
   redirects re-checked against the same policy, converts HTML to readable text (`raw: true` for source),
   and caps bodies at 2 MiB, stored as an artifact when truncated.
 
-Both run in the harness, not in the shell: they pin a public IPv4 answer and refuse private addresses.
+- `browser` uses Chrome on macOS or an installed Playwright Chromium
+  (`npx playwright-core@1.66.0 install chromium`). Use `open` with a public HTTPS
+  `url`, or `preview` with self-contained `html` (256 KiB maximum) for offline JavaScript.
+  Inspect the returned accessibility tree and use `click`, `fill` or `press` with an
+  element `ref` or CSS `selector`. Call `snapshot` to refresh and `close` when finished.
+  The browser resets on a new page or after 120 seconds of inactivity.
+
+```json
+{"action":"preview","html":"<button onclick=\"this.textContent='42'\">Calculate</button>"}
+{"action":"click","selector":"button"}
+{"action":"close"}
+```
+
+Browser traffic is limited to same-host HTTPS GET requests during an action, with 48 requests
+and 12 MiB per page and 2 MiB per response. Open final URLs directly. Redirects, third-party
+assets, network form submissions, downloads and authentication are unsupported.
+Search, fetch and browser network requests pin a public IPv4 answer and refuse private addresses.
 Search queries and fetched URLs leave your machine; never put secrets in them. `--no-sandbox` additionally
 removes the OS sandbox and turns on shell networking. See [ADR-0013](adr/0013-long-horizon-and-open-access.md).

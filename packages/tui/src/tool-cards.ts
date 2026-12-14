@@ -23,6 +23,7 @@ function actionMark(name: string): string {
 		case "grep":
 			return paint("⌕", STEEL);
 		case "web_search":
+		case "browser":
 		case "web_fetch":
 			return paint("◎", STEEL);
 		case "create_extension":
@@ -30,6 +31,7 @@ function actionMark(name: string): string {
 		case "save_skill":
 		case "use_skill":
 			return paint("▥", MINT);
+		case "task":
 		case "subagent":
 			return paint("◈", REDSTONE);
 		case "checks":

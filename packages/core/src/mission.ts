@@ -684,6 +684,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					extraTools.push(createPythonTool(worker.kernel) as AgentTool);
 				}
 				const pendingArgs = new Map<string, unknown>();
+				const pendingCommands = new Map<string, string>();
 				const outcome = await runWorker({
 					live,
 					liveProject,
@@ -785,16 +786,31 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						forwardWorkerEvent(event, worker.workerId, pendingArgs, emit, mission.id);
 						if (openTask && event.type === "check_feedback" && event.feedback.status !== "recheck")
 							observations.record(event.feedback.command, event.feedback.exitCode);
-						if (event.type === "tool_end" && event.name === "bash") {
-							const args = pendingArgs.get(event.toolCallId) as { command?: string } | undefined;
-							const details = event.details as { exitCode?: number; durationMs?: number } | undefined;
+						if (event.type !== "tool_end") return;
+						const args = pendingArgs.get(event.toolCallId) as { command?: string } | undefined;
+						pendingArgs.delete(event.toolCallId);
+						const details = event.details as
+							| { id?: string; exitCode?: number; durationMs?: number; background?: boolean }
+							| undefined;
+						if (event.name === "bash" && details?.background && details.id && args?.command) {
+							pendingCommands.set(details.id, args.command);
+							return;
+						}
+						const command =
+							event.name === "bash"
+								? args?.command
+								: event.name === "task" && details?.id
+									? pendingCommands.get(details.id)
+									: undefined;
+						if (command && typeof details?.exitCode === "number") {
+							if (details.id) pendingCommands.delete(details.id);
 							appendEntry({
 								id: createId("entry"),
 								missionId: mission.id,
 								kind: "evidence",
 								author: "harness",
 								createdAt: now(),
-								command: args?.command,
+								command,
 								exitCode: details?.exitCode,
 								durationMs: details?.durationMs,
 								outputHash: createHash("sha256").update(event.head).digest("hex"),
@@ -802,7 +818,6 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 								tags: ["bash"],
 							});
 						}
-						if (event.type === "tool_end") pendingArgs.delete(event.toolCallId);
 					},
 				});
 				await worker.kernel?.stop();

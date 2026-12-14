@@ -31,6 +31,8 @@ export interface WebResponse {
 	status: number;
 	contentType: string;
 	body: string;
+	/** The original bytes let an intercepted browser response preserve images and fonts. */
+	bytes?: Buffer;
 	/** Redirect target, for 3xx responses. */
 	location?: string;
 }
@@ -112,7 +114,10 @@ export const requestPublicWeb: WebRequest = async (url, headers, externalSignal)
 					}
 					chunks.push(chunk);
 				});
-				response.on("end", () => resolve({ status, contentType, body: Buffer.concat(chunks).toString("utf8") }));
+				response.on("end", () => {
+					const bytes = Buffer.concat(chunks);
+					resolve({ status, contentType, bytes, body: bytes.toString("utf8") });
+				});
 			},
 		);
 		req.on("error", reject);

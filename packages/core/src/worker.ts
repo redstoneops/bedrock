@@ -10,6 +10,8 @@ import type { ArtifactStore } from "@bedrock/context";
 import type { CheckFeedback, Gate, Id, LedgerEntry, Mission, WorkerActivity, WorkerSpec } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import {
+	BackgroundTasks,
+	closeTools,
 	createFinishTool,
 	createLedgerTool,
 	createTools,
@@ -29,7 +31,7 @@ import { compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
 import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { bindLiveAgent, LIVE_GUIDANCE } from "./live-agent.ts";
-import { CODE_GUIDANCE, gateText } from "./prompts.ts";
+import { ASYNC_GUIDANCE, CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
@@ -186,6 +188,7 @@ export function workerSystemPrompt(options: {
 		"- Leave commits, branch changes, pushes and pull requests to the harness. Keep the candidate in your working tree.",
 		CODE_GUIDANCE,
 		LIVE_GUIDANCE,
+		ASYNC_GUIDANCE,
 		"- Read before you edit. The read tool returns tagged lines; your edit patch must carry the tag it saw. A stale tag is rejected: re-read and retry.",
 		"- Never guess math, bit-twiddling, recurrences, bigints, probabilities, or tricky edge cases in prose: verify them with `compute` (or the persistent `python` kernel when available) and compare brute-force vs optimized implementations on small/random cases.",
 		"- Before calling `finish`, adversarially test your own change against boundary inputs (empty, zero, negative, overflow, non-ASCII, error paths) — never rely on only happy-path smoke tests.",
@@ -377,7 +380,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	const { spec, mission, gate, ai, sandbox, artifacts, ledger } = options;
 	const openTask = options.openTask === true && !gate.checks.length && !options.verifyFinish;
 	const resolved = ai.resolve(spec.role);
+	const jobs = new BackgroundTasks(artifacts);
 	const toolContext: ToolContext = {
+		background: jobs,
 		workspace: options.workspace,
 		sandbox,
 		artifacts,
@@ -462,6 +467,13 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	let stoppedReason: string | undefined;
 	let finishRejections = 0;
 	let nudges = 0;
+	const pendingJobs = () =>
+		jobs
+			.list()
+			.filter((job) => job.status === "running")
+			.map((job) => job.id);
+	const pendingMessage = (ids: string[]) =>
+		`[harness] Still running: ${ids.join(", ")}. Use task to wait for results or stop these jobs before finishing.`;
 	let toolsThisTurn = 0;
 	let edits = 0;
 	let effortRejections = 0;
@@ -527,6 +539,15 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					.join("");
 				const queued = agent.hasQueuedMessages();
 				const enough = stats.turns >= (options.minEffortTurns ?? 0);
+				const pending = pendingJobs();
+				if (!queued && pending.length) {
+					if (stats.turns >= turnLimit || nudges++ >= maxNudges) {
+						stoppedReason = pendingMessage(pending);
+						return { action: "end" as const };
+					}
+					agent.steer({ role: "user", content: pendingMessage(pending), timestamp: Date.now() });
+					return { action: "continue" as const };
+				}
 				if (!queued && text.trim() && enough) {
 					report = { summary: text, checks: [], unverified: [] };
 					reportSource = "text";
@@ -608,6 +629,12 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		},
 		afterToolCall: async (context, signal) => {
 			if (context.toolCall.name !== "finish") return checkFeedback?.(context, signal);
+			// A background writer could still be changing the tree that the verifier sees.
+			const pending = pendingJobs();
+			if (pending.length) {
+				report = undefined;
+				return { content: [{ type: "text", text: pendingMessage(pending) }], isError: true, terminate: false };
+			}
 			if (
 				!options.verifyFinish &&
 				effortRejections < 4 &&
@@ -651,7 +678,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	});
 	const chatContext = new ChatContext(() => agent.state.messages, options.contextBudgetTokens);
 	bindLiveAgent(agent, live, toolContext, options.liveProject);
-	options.controller?.attach(agent, chatContext);
+	options.controller?.attach(agent, chatContext, jobs);
 
 	let visibleResponse = false;
 	const stream = workerEventStream((event) => {
@@ -781,6 +808,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	} finally {
 		unsubscribe();
 		options.controller?.detach(agent);
+		await closeTools(toolContext);
 	}
 	const aborted = providerAborted || (options.controller?.cancelled ?? false);
 	if (error && !aborted) options.onEvent?.({ type: "error", message: error });

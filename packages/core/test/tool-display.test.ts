@@ -11,6 +11,22 @@ import { expect, it } from "vitest";
 import { QuickSession } from "../src/quick.ts";
 import { toolDescription, toolPreview } from "../src/tool-display.ts";
 
+it("keeps form values, HTML and query strings off browser cards", () => {
+	for (const action of ["open", "preview", "fill"]) {
+		const card = toolDescription("browser", {
+			action,
+			url: "https://example.org/path?secret=hidden",
+			html: "hidden",
+			value: "hidden",
+		});
+		expect(card.args).toEqual({ action });
+		expect(JSON.stringify(card)).not.toContain("hidden");
+		if (action === "open") expect(card.label).toBe("browser open example.org");
+	}
+	expect(toolDescription("bash", { command: "sleep 5", background: true }).label).toBe("background $ sleep 5");
+	expect(toolDescription("task", { action: "wait", id: "task-1" }).label).toBe("task wait task-1");
+});
+
 it("bounds previews, strips terminal escapes and redacts credential-shaped output", () => {
 	const sample = (text: string) => ({ content: [{ type: "text", text }] });
 	const example = `\x1b[31mhello\x1b[0m\u202e\x07\nTOKEN=${"x".repeat(20)}`;

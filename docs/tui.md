@@ -145,6 +145,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | `/help [topic]` / `/shortcuts` | search commands or display keyboard controls |
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
 | `/progress` | follow the current task, recent actions and checks in either layout |
+| `/jobs [id]` · `/jobs stop <id>` | list background jobs, follow their output or cancel one. Use the full worker prefix when IDs overlap. |
 | `/tools [filter]` | inspect tool calls, live output, timing and edit previews, newest first |
 | `/checks` | inspect status and duration of recorded verification checks |
 | `/goal <task>` | start a mission in Mission Control |

@@ -6,7 +6,8 @@ import { Ai } from "@bedrock/ai";
 import { ArtifactStore } from "@bedrock/context";
 import { defaultConfig } from "@bedrock/protocol";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
-import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { BackgroundTasks } from "@bedrock/tools";
+import { createModels, fauxAssistantMessage, fauxProvider, getCurrentTools } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
 import { createSubagentTool } from "../src/index.ts";
 
@@ -32,6 +33,41 @@ function setup() {
 	const ai = new Ai({ config, models });
 	return { context, ai, faux };
 }
+
+it("returns an ID before the report, enforces concurrent limits and isolates child tools", async () => {
+	const { ai, context, faux } = setup();
+	const background = new BackgroundTasks(context.artifacts);
+	const tools: string[][] = [];
+	const tool = createSubagentTool({ ai, context: { ...context, background }, maxConcurrent: 1, maxTotal: 1 });
+	let release = () => {};
+	const ready = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	faux.setResponses([
+		async (ctx) => {
+			tools.push(getCurrentTools(ctx.messages).map((t) => t.name));
+			await ready;
+			return fauxAssistantMessage("Reviewed independently");
+		},
+	]);
+	try {
+		const [accepted, refused] = await Promise.all(
+			["first", "second"].map((id) => tool.execute(id, { task: id, background: true })),
+		);
+		expect(accepted.details).toMatchObject({ status: "running", id: "task-1" });
+		expect(refused.isError).toBe(true);
+		release();
+		const result = await background.control({ action: "wait", id: "task-1" });
+		expect(result.details).toMatchObject({ status: "completed", kind: "subagent" });
+		expect(JSON.stringify(result.content)).toContain("Reviewed independently");
+		expect(tools[0]).not.toContain("subagent");
+		expect(tools[0]).not.toContain("task");
+		expect((await tool.execute("third", { task: "third" })).isError).toBe(true);
+	} finally {
+		release();
+		await background.close();
+	}
+});
 
 it.each(["role", "parent", "relentless", "default"] as const)(
 	"uses the worker's model policy for side tasks (%s)",

@@ -18,6 +18,7 @@ const groups: Record<string, Command[]> = {
 		{ name: "goal", description: "Start a mission", argumentHint: "<goal>", missionOnly: true },
 		{ name: "plan", description: "Inspect the plan or preview a task offline", argumentHint: "[goal]" },
 		{ name: "tasks", description: "Show the live checklist" },
+		{ name: "jobs", description: "Follow background commands and agents", argumentHint: "[id | stop <id>]" },
 		{ name: "progress", description: "Track work, checks and next steps" },
 		{ name: "tools", description: "Inspect calls, output and diffs", argumentHint: "[filter]" },
 		{ name: "btw", description: "Ask a question without steering", argumentHint: "<question>" },

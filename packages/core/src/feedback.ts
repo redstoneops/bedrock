@@ -26,6 +26,7 @@ function guide(result: AgentToolResult<unknown>, instruction: string): AfterTool
 /** Per agent. Only completed, allowlisted shell commands from the workspace root are tracked. */
 export function createCheckFeedback(emit: (feedback: CheckFeedback) => void) {
 	const attempts = new Map<string, number>();
+	const jobs = new Map<string, string>();
 	const pending = new Map<string, "failed" | "recheck">();
 	return async (
 		{ toolCall, args, result, isError }: AfterToolCallContext,
@@ -35,6 +36,9 @@ export function createCheckFeedback(emit: (feedback: CheckFeedback) => void) {
 		const input = args as { command?: unknown; cwd?: unknown; dryRun?: boolean } | undefined;
 		const details = result.details as
 			| {
+					id?: string;
+					status?: string;
+					background?: boolean;
 					exitCode?: number;
 					sandboxDenied?: boolean;
 					dryRun?: boolean;
@@ -43,9 +47,20 @@ export function createCheckFeedback(emit: (feedback: CheckFeedback) => void) {
 					created?: boolean;
 			  }
 			| undefined;
-		if (toolCall.name === "bash") {
+		if (toolCall.name === "bash" || toolCall.name === "task") {
 			if (input?.cwd !== undefined && input.cwd !== ".") return;
-			const command = recognizedCheck(input?.command);
+			const id = details?.background && details.id;
+			const command = toolCall.name === "bash" ? recognizedCheck(input?.command) : id && jobs.get(id);
+			if (command && id) {
+				if (toolCall.name === "bash") {
+					if (jobs.size >= 128) jobs.delete(jobs.keys().next().value ?? "");
+					jobs.set(id, command);
+					return;
+				}
+				if (details?.status === "running") return;
+				jobs.delete(id);
+				if (details?.status === "cancelled") return;
+			}
 			const exitCode = details?.exitCode;
 			if (
 				!command ||

@@ -1,6 +1,6 @@
 // @bedrock/core: Crafter, Repeater, Pistons, Strategist, Advisor and the scout.
 
-export { LiveSession, type LiveSnapshot } from "@bedrock/tools";
+export { BackgroundTasks, LiveSession, type LiveSnapshot } from "@bedrock/tools";
 export * from "./advisor.ts";
 export * from "./archive.ts";
 export * from "./budget-policy.ts";

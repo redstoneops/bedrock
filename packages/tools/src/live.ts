@@ -59,6 +59,8 @@ const reserved = new Set([
 	"grep",
 	"find",
 	"ls",
+	"task",
+	"browser",
 	"web_fetch",
 	"web_search",
 	"save_skill",

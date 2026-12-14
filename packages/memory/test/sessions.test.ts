@@ -107,6 +107,39 @@ describe("global sessions (~/.sessions)", () => {
 		expect(loaded?.transcript).toContain("you: fix polynomial fft overflow");
 	});
 
+	it("keeps the full editable mission goal across resume and fork while bounding previews", () => {
+		const sessionsRoot = tempDir("bedrock-sessions-goal-");
+		const workspace = tempDir("bedrock-proj-goal-");
+		const sessionId = createId("session");
+		const goal = `Analyze the cache.\n${"Preserve precisão and 測定.\n".repeat(250)}Keep this final requirement.`;
+		const now = new Date().toISOString();
+		saveGlobalSession(
+			{
+				meta: {
+					sessionId,
+					kind: "mission",
+					workspace,
+					title: goal,
+					createdAt: now,
+					updatedAt: now,
+					turns: 1,
+					costUsd: 0,
+					status: "cancelled",
+				},
+				lastGoal: goal,
+				transcript: [`you: ${goal}`],
+			},
+			sessionsRoot,
+		);
+
+		const restored = loadGlobalSession(workspace, sessionId, sessionsRoot);
+		expect(restored?.lastGoal).toBe(goal);
+		expect(restored?.transcript[0].length).toBeLessThanOrEqual(300);
+		expect(listProjectSessions(workspace, sessionsRoot)[0].title.length).toBeLessThanOrEqual(120);
+		const child = forkGlobalSession(workspace, sessionId, {}, sessionsRoot);
+		expect(child?.lastGoal).toBe(goal);
+	});
+
 	it("compacts redundant index updates cleanly and supports hundreds of sessions cheaply", () => {
 		const sessionsRoot = tempDir("bedrock-sessions-many-");
 		const project = tempDir("bedrock-proj-many-");

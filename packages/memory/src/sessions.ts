@@ -226,7 +226,8 @@ export function saveGlobalSession(
 		meta,
 		messages: compactSessionMessages(input.messages ?? []),
 		transcript: compactTranscriptLines(input.transcript ?? []),
-		...(input.lastGoal ? { lastGoal: input.lastGoal.slice(0, 500) } : {}),
+		// The editor submits this text again. Keep every requirement, even when the previews are shorter.
+		...(input.lastGoal ? { lastGoal: input.lastGoal } : {}),
 	};
 
 	const dir = projectDir(workspace, root);

@@ -60,6 +60,7 @@ import { btwCommand } from "./btw.ts";
 import { applyGlobalModel, applyOverrides, loadConfig } from "./config.ts";
 import { appendHistory, loadHistory } from "./history.ts";
 import { watchInterrupt } from "./interrupt.ts";
+import { validateLimits } from "./limits.ts";
 import { showProviders, signIn, signOut, terminalAsker } from "./login.ts";
 import {
 	assertExternalAuth,
@@ -299,6 +300,7 @@ async function main(): Promise<number> {
 	let cli: Cli;
 	try {
 		cli = parseCli();
+		if (!cli.values.help && !cli.values.version) validateLimits(cli.values);
 	} catch (error) {
 		process.stderr.write(`${(error as Error).message}\n\n${HELP}\n`);
 		return 2;

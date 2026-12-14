@@ -40,6 +40,12 @@ memory:
   playbook: true             # recall lessons and reflect at the end
 ```
 
+The CLI checks limits before starting a mission. Pass positive whole counts to
+`--turns`, `--max-attempts`, `--attempts` and `--parallel`. Fractional hours and
+dollar amounts work, for example `--hours 0.25 --max-usd 0.30`. A blank amount
+is invalid. An explicit `--max-usd 0` keeps the zero budget. The duration must
+round to at least one millisecond.
+
 Roles resolve to models through pi-ai's catalog. A stale unpinned cloud model ID falls back to the default
 cloud model, then to an available cloud provider. An empty catalog is an error.
 `requireDifferentFamily` drops same-provider fallbacks for that role. Local models stay pinned.

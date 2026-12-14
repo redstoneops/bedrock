@@ -65,8 +65,13 @@ bedrock skills list
 bedrock quick --skill check-csv "Check the importer against the project fixtures"
 ```
 
-The installer copies one Markdown file, including when the source is a directory with a `SKILL.md`.
-The document must fit in 24 KiB. Use a lowercase kebab-case name of at most 64 characters matching
+Pass a single file to install just the main document. Pass a directory to install
+`SKILL.md` and Markdown documents under `references/`, including nested references.
+Each file must fit in 24 KiB. Hidden files and scripts are omitted. Linked paths are
+rejected. The initial prompt includes the document path so the worker can follow
+relative links on demand. It does not preload the reference text.
+
+Use a lowercase kebab-case name of at most 64 characters matching
 the installed folder. Without `--local`, the installer uses the project's `.agents/skills/` when
 `.agents/` exists and the user store otherwise. The UI accepts `/skills add --local ./check-csv.md`.
 

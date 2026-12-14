@@ -86,3 +86,25 @@ it("streams a running command and attaches one reason, an actual diff and an exi
 		rmSync(workspace, { recursive: true, force: true });
 	}
 });
+
+it("keeps the middle of a failed command readable without hiding gaps or changing a successful preview", () => {
+	const lines = Array.from({ length: 250 }, (_, i) => `line ${i}`);
+	lines[100] = "\x1b[33mAssertionError: item total\x1b[0m";
+	lines[110] = "actual: 31";
+	lines[119] = "expected: 42";
+	const result = { content: [{ type: "text", text: lines.join("\n") }] };
+	const output = toolPreview(result, false, true, true);
+	expect(output.length).toBeLessThanOrEqual(80);
+	expect(output[0]).toBe("line 0");
+	expect(output.at(-1)).toBe("line 249");
+	expect(output.filter((row) => row.includes("truncated"))).toHaveLength(4);
+	expect(output.filter((row) => row.includes(":"))).toEqual([
+		"AssertionError: item total",
+		"actual: 31",
+		"expected: 42",
+	]);
+	expect(output).toContain("line 99");
+	expect(output).toContain("line 120");
+	expect(toolPreview(result, false, true)).not.toContain("actual: 31");
+	expect(toolPreview(result, true, true, true)).toEqual(lines.slice(-4));
+});

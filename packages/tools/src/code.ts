@@ -17,9 +17,9 @@ import type { AgentTool, AgentToolParams } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
-import { exactStart } from "./exact.ts";
+import { applyTextSpans, exactStart } from "./exact.ts";
 import { contentTag, normalize, sectionHeader } from "./hashline.ts";
-import { failure, resolveInside, type ToolContext, text } from "./types.ts";
+import { failure, resolveInside, type ToolContext, text, textPrefix } from "./types.ts";
 
 const codeParameters = obj({
 	reason: str({ description: "Why this change is needed, in one sentence." }),
@@ -49,28 +49,26 @@ type CodeParams = AgentToolParams<typeof codeParameters>;
 const MAX_BYTES = 10 * 1024 * 1024;
 
 function replaceSpans(source: string, edits: NonNullable<CodeParams["edits"]>): string {
-	const newline = source.match(/\r?\n/)?.[0] ?? "\n";
-	const adapt = (value: string) => normalize(value).replaceAll("\n", newline);
+	const view = normalize(source);
 	const spans = edits
 		.map((edit, index) => {
 			const label = `edit ${index + 1}`;
 			if (!edit.old || typeof edit.new !== "string")
 				throw new Error(`${label}: supply non-empty old and a literal new string`);
-			const old = adapt(edit.old);
-			const start = exactStart(source, old, label, edit.line);
-			return { start, end: start + old.length, replacement: adapt(edit.new), label };
+			if (!edit.old.isWellFormed() || !edit.new.isWellFormed())
+				throw new Error(`${label}: supply valid Unicode text.`);
+			const old = normalize(edit.old);
+			const start = exactStart(view, old, label, edit.line);
+			return { start, end: start + old.length, replacement: normalize(edit.new), label };
 		})
 		.sort((a, b) => a.start - b.start);
 
-	const chunks: string[] = [];
 	let cursor = 0;
 	for (const span of spans) {
 		if (span.start < cursor) throw new Error(`${span.label}: overlapping edits. Combine them into one replacement.`);
-		chunks.push(source.slice(cursor, span.start), span.replacement);
 		cursor = span.end;
 	}
-	chunks.push(source.slice(cursor));
-	return chunks.join("");
+	return applyTextSpans(source, spans);
 }
 
 // Check every component, including dangling links and parents of new files.
@@ -142,6 +140,7 @@ export function createCodeTool(ctx: ToolContext): AgentTool<typeof codeParameter
 				if (file && params.tag?.replace(/^#/, "").toUpperCase() !== contentTag(before))
 					return failure(`${relative} changed since read. Re-read and retry.`);
 				const after = params.content ?? replaceSpans(before, params.edits ?? []);
+				if (!after.isWellFormed()) return failure("Supply valid Unicode text.");
 				if (after.includes("\0") || Buffer.byteLength(after) > MAX_BYTES)
 					return failure("Supply UTF-8 text up to 10 MiB.");
 				if (file && after === before) return failure("No change. The result matches the original file.");
@@ -169,7 +168,7 @@ export function createCodeTool(ctx: ToolContext): AgentTool<typeof codeParameter
 					}
 				const diff = formatPatch(patch, FILE_HEADERS_ONLY);
 				const artifact = diff.length > 24000 ? ctx.artifacts.put(diff) : undefined;
-				const excerpt = artifact ? `${diff.slice(0, 24000)}\n[full diff: ${artifact.id}]` : diff;
+				const excerpt = artifact ? `${textPrefix(diff, 24000)}\n[full diff: ${artifact.id}]` : diff;
 				const dryRun = params.dryRun ?? false;
 				if (!dryRun) save(absolute, before, after, file?.mode);
 				const tag = dryRun ? (file ? contentTag(before) : undefined) : contentTag(after);

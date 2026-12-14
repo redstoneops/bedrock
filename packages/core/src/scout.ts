@@ -13,6 +13,7 @@ import {
 	readSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { type PackageMetadata, readPackageMetadata } from "@bedrock/gate";
 import type { Mission, ScoutReport } from "@bedrock/protocol";
 
 /** Directories that say nothing about the language mix. */
@@ -151,24 +152,18 @@ function countLanguages(
 	return { languages, total };
 }
 
-interface PackageJson {
-	scripts?: Record<string, string>;
-	workspaces?: unknown;
-	packageManager?: string;
-}
+export const PACKAGE_WARNING =
+	"Could not read package.json as a JSON object. Package scripts were skipped during discovery.";
 
 /** The canonical commands for the repository, preferring scripts the project defines. */
 export function detectCommands(workspace: string): ScoutReport["commands"] {
+	return projectCommands(workspace, readPackageMetadata(workspace));
+}
+
+function projectCommands(workspace: string, pkg: PackageMetadata): ScoutReport["commands"] {
 	const commands: ScoutReport["commands"] = {};
-	const pkgPath = join(workspace, "package.json");
-	if (existsSync(pkgPath)) {
-		let pkg: PackageJson = {};
-		try {
-			pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as PackageJson;
-		} catch {
-			pkg = {};
-		}
-		const scripts = pkg.scripts ?? {};
+	if (pkg.status === "ready") {
+		const { scripts } = pkg;
 		const hasBun = existsSync(join(workspace, "bun.lockb")) || existsSync(join(workspace, "bun.lock"));
 		const hasPnpm = existsSync(join(workspace, "pnpm-lock.yaml"));
 		const hasYarn = existsSync(join(workspace, "yarn.lock"));
@@ -247,9 +242,8 @@ function probeEnvironment(selection: ScoutOptions["probes"]): ScoutReport["servi
 		});
 }
 
-function buildSystem(workspace: string): string | undefined {
-	if (existsSync(join(workspace, "package.json"))) {
-		const pkg = JSON.parse(readFileSync(join(workspace, "package.json"), "utf8")) as PackageJson;
+function buildSystem(workspace: string, pkg: PackageMetadata): string | undefined {
+	if (pkg.status === "ready") {
 		if (pkg.workspaces) return "npm workspaces";
 		return pkg.packageManager ?? "npm";
 	}
@@ -271,12 +265,14 @@ export function scout(options: ScoutOptions): ScoutReport {
 	const { languages, total } = countLanguages(workspace, options.maxFiles);
 	const vcs = scoutRevision(workspace);
 	const contextFiles = CONTEXT_FILES.filter((file) => projectPath(workspace, file, "file"));
-	const commands = detectCommands(workspace);
+	const pkg = readPackageMetadata(workspace);
+	const commands = projectCommands(workspace, pkg);
 	const notes: string[] = [];
+	if (pkg.status === "invalid") notes.push(PACKAGE_WARNING);
 	if (total > 20_000) notes.push(`large repository: ${total} source files; reads should be scoped`);
 	if (languages[0] && languages[0].files > 0)
 		notes.push(`primary language: ${languages[0].name} (${languages[0].files} files)`);
-	if (!commands.test) notes.push("no test command detected; the gate will need a --gate command");
+	if (!commands.test) notes.push("no test command detected");
 	if (contextFiles.length > 0) notes.push(`context files present: ${contextFiles.join(", ")}`);
 	const projectSkills = discoverProjectSkills(workspace);
 	for (const skill of projectSkills) {
@@ -291,7 +287,7 @@ export function scout(options: ScoutOptions): ScoutReport {
 		root: workspace,
 		vcs,
 		languages,
-		buildSystem: buildSystem(workspace),
+		buildSystem: buildSystem(workspace, pkg),
 		commands,
 		contextFiles,
 		notes,

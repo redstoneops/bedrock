@@ -1,9 +1,17 @@
 import { stripVTControlCharacters as strip } from "node:util";
 import { createId, type ToolCallCard } from "@bedrock/protocol";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { MissionApp, MissionView, renderMission, VirtualTerminal } from "../src/index.ts";
-import { renderToolCard, toolDetails } from "../src/tool-cards.ts";
+import { plainToolCall, renderToolCard, toolDetails } from "../src/tool-cards.ts";
+
+// Exercise the actual color codes even when the test runner inherits NO_COLOR.
+vi.hoisted(() => {
+	vi.stubEnv("NO_COLOR", "");
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+});
 
 const workerId = createId("worker");
 const missionId = createId("mission");
@@ -162,4 +170,73 @@ it("keeps the running duration current during a silent command without rebuildin
 	expect(reads).toBe(count);
 	expect(render(3500)).toContain("3.5s");
 	expect(reads).toBe(count);
+});
+
+it.each([
+	[
+		"node",
+		[
+			"throw error;",
+			"AssertionError [ERR_ASSERTION]: item total",
+			"31 !== 42",
+			"at orders.cjs:4:3",
+			"actual: 31,",
+			"expected: 42,",
+			"diff: 'simple'",
+			"}",
+			"Node.js v26",
+		],
+		["AssertionError", "actual: 31", "expected: 42"],
+	],
+	[
+		"typescript",
+		["src/orders.ts(24,6): error TS2345: wrong type", "Found 1 error.", "npm run failed", "footer"],
+		["error TS2345"],
+	],
+	[
+		"python",
+		['File "totals.py", line 9', "ValueError: bad amount", "0.1s", "summary", "footer"],
+		['File "totals.py"', "ValueError: bad amount"],
+	],
+	[
+		"rust",
+		["error[E0308]: mismatched types", "  --> lib.rs:7:3", "build failed", "footer"],
+		["error[E0308]", "lib.rs:7:3"],
+	],
+	[
+		"diff",
+		["AssertionError: values differ", "+ actual - expected", "+ 4", "- 8", "at verify.js:8", "}", "footer"],
+		["values differ", "+ 4", "- 8"],
+	],
+	["shell", ["before", "x", "y", "z"], ["x", "y", "z"]],
+] as const)("shows the %s failure before boilerplate in both plain and terminal cards", (_, preview, expected) => {
+	const card: ToolCallCard = { ...bash, status: "error", exitCode: 1, preview: [...preview] };
+	const plain = plainToolCall(card);
+	const tui = strip(renderToolCard(card, 82, "", false, now).join("\n"));
+	for (const line of expected) {
+		expect(plain).toContain(line);
+		expect(tui).toContain(line);
+	}
+	expect(plain.split("\n").length).toBeLessThanOrEqual(4);
+	expect(plain + tui).not.toContain("footer");
+	expect(strip(renderToolCard(card, 82, "", true, now).join("\n"))).toContain(preview.at(-1));
+});
+
+it("does not diagnose text from a passing command", () => {
+	const card: ToolCallCard = { ...bash, status: "ok", exitCode: 0, preview: ["Error: example", "done", "ok"] };
+	expect(plainToolCall(card)).not.toContain("example");
+});
+
+it("never attributes a second assertion's values to the first error", () => {
+	const preview = [
+		"TypeError: bad input",
+		"at a.js:2:1",
+		"AssertionError: different test",
+		"actual: 3",
+		"expected: 5",
+	];
+	const plain = plainToolCall({ ...bash, status: "error", exitCode: 1, preview });
+	expect(plain).toContain("TypeError: bad input");
+	expect(plain).toContain("a.js:2");
+	expect(plain).not.toMatch(/actual: 3|expected: 5/);
 });

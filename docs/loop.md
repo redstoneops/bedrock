@@ -177,3 +177,11 @@ Workspace discovery uses [Git porcelain v2 branch headers](https://git-scm.com/d
 and a commit subject read at that revision. It avoids optional index writes. These
 values describe a point in time. The verifier and delivery path each inspect the
 workspace again before relying on it.
+
+An incomplete or unreadable `package.json` produces a warning during discovery.
+Bedrock can still take a repair request and discover unrelated checks such as
+Cargo tests. Discovery considers only nonempty string entries in the
+[npm scripts map](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#scripts).
+A user-specified npm gate still has to bind to a readable manifest before work
+begins. To verify the repair itself, supply a separate check such as
+`--gate "node verify-manifest.mjs"` with an independent verifier.

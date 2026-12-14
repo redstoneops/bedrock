@@ -66,9 +66,17 @@ Use `¶path#TAG` for every section to avoid ambiguity with arrays in code. Legac
 remains source text unless it looks like a left-aligned path followed by another
 operation.
 
-Hashline edits follow the first newline convention of the file. A patch ending in a
+Hashline edits keep the line endings of surviving rows, including in files with
+both CRLF and LF. Insertions follow the ending of their anchor. A nonempty
+result keeps the original UTF-8 byte order mark. A patch ending in a
 single newline terminates its last row. A second newline adds an explicit blank row.
 Deleting all rows leaves an empty file.
+
+Run `npx vitest run packages/tools/test/line-endings.test.ts` to compare 1,280
+edits with independently constructed byte splices. The grid covers each row
+and operation on a five-row document, all 32 line-ending patterns and both
+choices for the byte order mark. See the [batch recovery rules](../packages/tools/README.md)
+if a multi-file edit encounters a write error.
 
 ## Reviewing changes
 
@@ -79,6 +87,11 @@ line additions plus deletions, these tools show a labeled full replacement. The 
 then include every line of both versions, including any unchanged rows.
 
 ## Reading command results
+
+On a failed command with truncated output, `Key errors` includes the first
+recognizable failure and nearby comparison values or source location, within
+the existing limit of 12 digest lines. The digest omits terminal escape
+sequences. Use the artifact for the captured output in its original order.
 
 The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.
 If a test fails in `node --test | tail -20`, the tool returns a failure. Run checks directly

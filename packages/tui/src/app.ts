@@ -23,12 +23,10 @@ import { InterruptConfirmation } from "./interrupt.ts";
 import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
+import { CYAN, GRAY } from "./style.ts";
 import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
 import { WELCOME_FRAMES, WELCOME_INTERVAL } from "./welcome.ts";
-
-const GRAY = "\u001b[90m";
-const CYAN = "\u001b[36m";
 
 const EDITOR_THEME: EditorTheme = {
 	borderColor: (text) => paint(text, GRAY),
@@ -95,7 +93,10 @@ export class MissionApp {
 		this.#options = options;
 		this.view = new MissionView();
 		this.view.animate =
-			options.tickMs !== 0 && process.env.TERM !== "dumb" && process.env.BEDROCK_NO_ANIMATION !== "1";
+			options.tickMs !== 0 &&
+			process.env.TERM !== "dumb" &&
+			process.env.BEDROCK_NO_ANIMATION !== "1" &&
+			process.env.BEDROCK_REDUCED_MOTION !== "1";
 		this.view.layout = options.layout ?? "mission";
 		this.view.status =
 			this.view.layout === "chat" ? "quick mode · no verification gate" : "describe a mission to start";
@@ -155,7 +156,6 @@ export class MissionApp {
 		if (
 			this.view.animate &&
 			!process.env.NO_COLOR &&
-			process.env.BEDROCK_REDUCED_MOTION !== "1" &&
 			!this.view.busy &&
 			!this.view.conversation.length &&
 			this.terminal.columns >= 52 &&

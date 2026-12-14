@@ -205,8 +205,14 @@ indicator and total elapsed time, even during a long pause before the first toke
 Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
 the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new
 attempt. Private reasoning stays out of the indicator.
-Set `BEDROCK_NO_ANIMATION=1` to keep a static dot and an updating clock. This is automatic for
-`TERM=dumb`.
+
+When there is room, a signal travels back and forth on a short wire beside the clock.
+It indicates ongoing work. Its position says nothing about how much work remains.
+The signal gives way to check results, worker counts and controls on small screens.
+
+Use `BEDROCK_REDUCED_MOTION=1 bedrock` for a static dot and a clock that updates once
+per second. `BEDROCK_NO_ANIMATION=1` and `TERM=dumb` also select this mode. You can
+combine it with `NO_COLOR=1`.
 
 A second row shows the current tool target and purpose or the last completed action. After 12 seconds
 without new activity it shows the quiet interval. A heartbeat alone does not reset that clock.
@@ -238,6 +244,9 @@ SIGINT cancels a non-interactive command.
 
 ## Rendering rules
 
+Use `NO_COLOR=1 bedrock` to disable terminal colors. Any nonempty value works,
+including `0`. Icons, emphasis, keyboard controls and the clock remain available.
+
 - Every line is clipped with pi-tui's ANSI-aware `truncateToWidth`; tests assert no line exceeds the width.
 - The transcript renders from the end until the pane is full, so long missions stay cheap.
 - Tool cards update in place using the pair of `workerId` and `toolCallId`. Late progress after completion is ignored.
@@ -265,6 +274,19 @@ per condition was 403.70 ms without reuse and 1.37 ms with reuse. The four first
 frames took 402 to 444 ms. Opening a long history still takes work. This stress
 case measures only formatting. It excludes model calls and terminal drawing.
 Timing varies with machine load and is not a pass criterion.
+
+### Reading failed checks
+
+Failed shell cards use up to three lines to show the first recognizable
+diagnostic, compared values or the source location. Unknown formats retain
+the last three lines. The plain CLI uses the same selection. Open `/tools bash`
+for more context. The exit code comes directly from execution. These display
+hints cannot change it.
+
+The 80-line display window keeps nearby lines around a recognized failure
+even in the middle of a command result. Each gap is labelled. Live progress
+uses a four-line tail. For larger logs the shell tool itself may already have
+shortened the result. Its artifact holds the captured output.
 
 ### Prompt retention
 

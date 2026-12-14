@@ -16,7 +16,16 @@ import {
 	renderTaggedFile,
 	sectionHeader,
 } from "./hashline.ts";
-import { failure, readTextFile, resolveInside, type ToolContext, toDetails } from "./types.ts";
+import { type FileEdit, saveEdits } from "./save-edits.ts";
+import {
+	decodeSource,
+	failure,
+	readTextFile,
+	resolveInside,
+	type ToolContext,
+	textPrefix,
+	toDetails,
+} from "./types.ts";
 
 const READ_DESCRIPTION = `Read a text file. Lines are numbered and the first line is a section header with a content tag, for example:
 
@@ -48,7 +57,7 @@ export function createReadTool(ctx: ToolContext): AgentTool<typeof readParameter
 			const limit = rendered.text.indexOf("\n") + 1 + (ctx.maxReadChars ?? 400_000);
 			const clipped = rendered.text.length > limit;
 			const output = clipped
-				? `${rendered.text.slice(0, limit)}\n... (output clipped, read with offset) ...`
+				? `${textPrefix(rendered.text, limit)}\n... (output clipped, read with offset) ...`
 				: rendered.text;
 			return {
 				content: [{ type: "text", text: output }],
@@ -63,16 +72,16 @@ export function createReadTool(ctx: ToolContext): AgentTool<typeof readParameter
 	};
 }
 
-const WRITE_DESCRIPTION = `Write a file. For a new file use the header ¶path (no tag) followed by the content with no line numbers:
+const WRITE_DESCRIPTION = `Write a whole file. Replacing an existing file requires ¶path#TAG as the first line of content. Copy the exact header from read or the latest successful write, edit or code. Example for an existing file:
 
-¶src/new.ts
+¶src/app.ts#A3F1
 export const x = 1;
 
-For an existing file, use the header from read or your latest successful edit or write. A mismatch is rejected. Returns the saved header. Prefer edit for changes to existing files.`;
+For a new file, send plain content or a ¶path header without a tag. Omit line numbers. Terminate a header with a newline. An empty body clears the file. Prefer edit or code for partial changes. Returns the saved header.`;
 
 const writeParameters = obj({
 	path: str({ description: "Path relative to the workspace." }),
-	content: str({ description: "Section header line, then the full file content with no line numbers." }),
+	content: str({ description: "Existing file requires ¶path#TAG, a newline, then the complete unnumbered body." }),
 });
 
 export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParameters, JsonValue | undefined> {
@@ -97,20 +106,27 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 			}
 
 			// The patch body is the header line plus unnumbered content.
+			if (!params.content.isWellFormed() || params.content.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			const normalized = normalize(params.content);
 			const header = parseSectionHeader(normalized.split("\n")[0] ?? "");
 			let body = normalized;
 			let tag: string | undefined;
 			if (header && (header.path === params.path || header.path === resolved.relative)) {
-				body = normalized.slice(normalized.indexOf("\n") + 1);
+				const separator = normalized.indexOf("\n");
+				if (separator < 0) return failure("Missing body. End the header with a newline before the file content.");
+				body = normalized.slice(separator + 1);
 				tag = header.tag;
 			}
 			let oldText = "";
-			if (existsSync(resolved.absolute)) {
-				oldText = normalize(readFileSync(resolved.absolute, "utf8"));
+			const created = !existsSync(resolved.absolute);
+			if (!created) {
+				const source = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+				if (!source.ok) return failure(source.error);
+				oldText = normalize(source.content);
 				if (!tag)
 					return failure(
-						`${resolved.relative} exists; read it first and include its tag in the header, or use edit`,
+						`${resolved.relative} exists. Read it first and copy ¶${resolved.relative}#TAG as the first line of content. Use edit for partial changes.`,
 					);
 				const current = contentTag(oldText);
 				if (tag !== current)
@@ -118,7 +134,7 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 						`${resolved.relative} changed since it was read (expected #${tag}, current #${current}). Re-read and retry.`,
 					);
 			}
-			const next = body.endsWith("\n") ? body : `${body}\n`;
+			const next = !body || body.endsWith("\n") ? body : `${body}\n`;
 			mkdirSync(dirname(resolved.absolute), { recursive: true });
 			writeFileSync(resolved.absolute, next, "utf8");
 			// Reusable post-write headers follow the idea in oh-my-pi tools/write.ts (MIT).
@@ -131,7 +147,7 @@ export function createWriteTool(ctx: ToolContext): AgentTool<typeof writeParamet
 						text: `${sectionHeader(resolved.relative, savedTag)}\nwrote ${resolved.relative} (+${stat.additions} -${stat.deletions})\n${preview}`,
 					},
 				],
-				details: toDetails({ path: resolved.relative, tag: savedTag, ...stat, created: oldText.length === 0 }),
+				details: toDetails({ path: resolved.relative, tag: savedTag, ...stat, created }),
 			};
 		},
 	};
@@ -169,18 +185,15 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 		execute: async (
 			_toolCallId,
 			params: AgentToolParams<typeof editParameters>,
+			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
+			if (!params.patch.isWellFormed() || params.patch.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			const parsed = parsePatch(params.patch);
 			if (!parsed.ok) return failure(parsed.error);
 
 			// Validate every section before writing anything, so a bad section leaves all files untouched.
-			const planned: Array<{
-				absolute: string;
-				relative: string;
-				before: string;
-				after: string;
-				newline: string;
-			}> = [];
+			const planned: FileEdit[] = [];
 			const targets = new Set<string>();
 			for (const section of parsed.sections) {
 				const resolved = resolveInside(ctx.workspace, section.path);
@@ -199,8 +212,9 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 					return failure(`not approved: ${permission.reason}`);
 				}
 				if (!existsSync(resolved.absolute)) return failure(`file not found: ${resolved.relative}`);
-				const raw = readFileSync(resolved.absolute, "utf8");
-				const before = normalize(raw);
+				const source = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+				if (!source.ok) return failure(source.error);
+				const before = source.content;
 				const applied = applySection(before, section);
 				if (!applied.ok) {
 					const fresh = currentHeader(ctx.workspace, resolved.relative);
@@ -211,7 +225,6 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 					relative: resolved.relative,
 					before,
 					after: applied.content,
-					newline: raw.match(/\r?\n/)?.[0] ?? "\n",
 				});
 			}
 
@@ -223,11 +236,15 @@ export function createEditTool(ctx: ToolContext): AgentTool<typeof editParameter
 			let deletions = 0;
 			for (const plan of planned) {
 				const change = reviewChange(plan.relative, plan.before, plan.after);
-				if (plan.before !== plan.after)
-					writeFileSync(plan.absolute, plan.after.replaceAll("\n", plan.newline), "utf8");
 				additions += change.additions;
 				deletions += change.deletions;
 				report += `${plan.relative}: +${change.additions} -${change.deletions}\n${change.preview}`;
+			}
+			if (signal?.aborted) return failure("Edit cancelled before saving.");
+			try {
+				saveEdits(planned);
+			} catch (error) {
+				return failure(`edit: ${(error as Error).message}`);
 			}
 			return {
 				content: [{ type: "text", text: report.trimEnd() }],

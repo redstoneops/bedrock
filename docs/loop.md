@@ -131,6 +131,11 @@ policy's `ask_human` becomes "branch to a different approach" instead of stoppin
 
 ## Rounds and the budget policy
 
+The worker records provider-reported usage from each completed assistant request,
+including errors, before running its tools. Child requests count separately on the
+worker role. The policy and the final proof read this shared cost tracker. An in-flight
+response may already have consumed more than the remaining token or dollar allowance.
+
 Round 1 runs one worker. If it fails, `DefaultBudgetPolicy` (`core/budget-policy.ts`) sees the signals and
 returns an action. Priority order: hard budget → pass → verifier disagreement (escalate) → advisor blockers
 (ask, or branch when autonomous) → stagnation (`stagnantRounds >= 2`: widen or escalate) → repetition (branch) → stall (refine) → first failed attempt with parallelism allowed (widen to 2) →

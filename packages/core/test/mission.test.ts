@@ -311,6 +311,63 @@ describe("completion guarantees", () => {
 	const writeProgress = () =>
 		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
 
+	it("charges worker turns before another tool round can exceed the token budget", async () => {
+		const root = worktreeRoot();
+		const task = mission(root);
+		task.spec.budget.tokens = 1;
+		const { ai, faux } = aiWith([writeProgress(), fauxAssistantMessage("unaffordable")]);
+		const result = await run(root, ai, { mission: task });
+		expect(faux.state.callCount).toBe(1);
+		expect(ai.cost.calls).toBe(faux.state.callCount);
+		expect(ai.cost.tokens).toBeGreaterThan(1);
+		expect(ai.cost.byRole().worker.tokens).toBe(ai.cost.tokens);
+		expect(result.proof.cost.tokens).toBe(ai.cost.tokens);
+		expect(result.proof.review).toBeUndefined();
+	});
+
+	it("counts worker, child and provider failure usage exactly once each", async () => {
+		const root = worktreeRoot();
+		const { ai, faux } = aiWith([
+			fauxAssistantMessage([fauxToolCall("subagent", { task: "inspect" })]),
+			fauxAssistantMessage("report"),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider unavailable" }),
+		]);
+		const result = await run(root, ai, { turnCap: 2 });
+		expect(faux.state.callCount).toBe(3);
+		expect(ai.cost.calls).toBe(faux.state.callCount);
+		expect(result.proof.cost.tokens).toBe(ai.cost.byRole().worker.tokens);
+		expect(result.proof.cost.tokens).toBeGreaterThan(0);
+	});
+
+	it("sums two workers, a child and an advisor in one proof", async () => {
+		const { ai, faux } = aiWith([
+			fauxAssistantMessage([fauxToolCall("subagent", { task: "review" })]),
+			fauxAssistantMessage("report"),
+			fauxAssistantMessage([fauxToolCall("ls", {})]),
+			fauxAssistantMessage([fauxToolCall("ls", {})]),
+			fauxAssistantMessage(JSON.stringify({ tag: "none" })),
+			finish("first"),
+			finish("second"),
+		]);
+		const root = worktreeRoot();
+		const result = await run(root, ai, {
+			mission: mission(root, ["exit 1"]),
+			advisor: true,
+			maxAttempts: 2,
+			maxParallel: 1,
+			minEffortTurns: 0,
+			guardFinish: false,
+		});
+		expect(result.results).toHaveLength(2);
+		expect(faux.state.callCount).toBe(7);
+		expect(ai.cost.calls).toBe(faux.state.callCount);
+		const { worker, advisor } = ai.cost.byRole();
+		expect(worker.tokens).toBeGreaterThan(0);
+		expect(advisor.tokens).toBeGreaterThan(0);
+		expect(result.proof.cost.tokens).toBe(worker.tokens + advisor.tokens);
+		expect(result.proof.cost.usd).toBe(worker.usd + advisor.usd);
+	});
+
 	it("summarizes provider failure without turning remaining work into a response", async () => {
 		const root = worktreeRoot();
 		const { ai } = aiWith([

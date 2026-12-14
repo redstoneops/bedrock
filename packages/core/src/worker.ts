@@ -671,8 +671,11 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				if (event.toolName !== "checks") edits += 1;
 			}
 		}
-		// Recovery below decides which provider errors are terminal.
-		if (event.type !== "message_end") stream(event);
+		// Charge the completed request before tool execution and retry decisions.
+		// Recovery below still decides which provider errors reach the user.
+		if (event.type === "message_end") {
+			if (event.message.role === "assistant") ai.cost.add(spec.role, event.message.usage);
+		} else stream(event);
 	});
 
 	const brief = [spec.brief, options.briefExtra].filter((part): part is string => Boolean(part)).join("\n\n");

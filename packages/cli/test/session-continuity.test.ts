@@ -131,4 +131,78 @@ describe("session continuity in the CLI", () => {
 				.sort(),
 		).toEqual(["mission", "quick"]);
 	});
+	it("reuses an unfinished mission exactly once, then gives the next goal its own archive", async () => {
+		const app = terminal();
+		const source = app.seed("mission", "Audit the scheduler");
+		await app.run(
+			[],
+			[
+				["Bedrock", `/resume ${source.meta.sessionId}\r`],
+				["Press Enter to resume", "\r"],
+				["Scripted answer", "Check the formatter\r"],
+				["Scripted answer", "/quit\r"],
+			],
+		);
+		const resumed = app.load(source.meta.sessionId);
+		expect(resumed?.meta.parentSessionId).toBeUndefined();
+		expect(resumed?.meta.createdAt).toBe(source.meta.createdAt);
+		expect(resumed?.meta.missionId).not.toBe(source.meta.missionId);
+		expect(resumed?.lastGoal).toBe(source.lastGoal);
+		expect(
+			app
+				.list()
+				.map((item) => item.title)
+				.sort(),
+		).toEqual(["Audit the scheduler", "Check the formatter"]);
+	});
+
+	it("starts a separate mission if the restored goal is replaced", async () => {
+		const app = terminal();
+		const source = app.seed("mission", "Preserve the audit");
+		await app.run(
+			[],
+			[
+				["Bedrock", `/resume ${source.meta.sessionId}\r`],
+				["Press Enter to resume", "\x15Write release notes\r"],
+				["Scripted answer", "/quit\r"],
+			],
+		);
+		expect(app.load(source.meta.sessionId)).toEqual(source);
+		expect(app.list()).toHaveLength(2);
+	});
+
+	it("runs a named fork with the original goal while keeping the parent unchanged", async () => {
+		const app = terminal();
+		const parent = app.seed("mission", "Audit the cache");
+		await app.run(
+			[],
+			[
+				["Bedrock", `/resume ${parent.meta.sessionId}\r`],
+				["Press Enter to resume", "\x15/fork Alternative strategy\r"],
+				["forked live session", "\r"],
+				["Scripted answer", "/quit\r"],
+			],
+		);
+		expect(app.load(parent.meta.sessionId)).toEqual(parent);
+		const child = app.list().find((item) => item.parentSessionId === parent.meta.sessionId);
+		expect(child?.title).toBe("Alternative strategy");
+		expect(child?.missionId).not.toBe(parent.meta.missionId);
+		expect(child && app.load(child.sessionId)?.lastGoal).toBe(parent.lastGoal);
+	});
+
+	it("keeps an edited mission linked to its parent when forking from Quick", async () => {
+		const app = terminal();
+		const parent = app.seed("mission", "Audit scheduler");
+		await app.run(
+			["quick"],
+			[
+				["Bedrock", `/fork ${parent.meta.sessionId}\r`],
+				["Press Enter to run this fork", "\x15Audit scheduler in parallel\r"],
+				["Scripted answer", "/quit\r"],
+			],
+		);
+		expect(app.list()).toHaveLength(2);
+		const child = app.list().find((item) => item.parentSessionId === parent.meta.sessionId);
+		expect(child && app.load(child.sessionId)?.lastGoal).toBe("Audit scheduler in parallel");
+	});
 });

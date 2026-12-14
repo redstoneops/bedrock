@@ -451,8 +451,8 @@ interface MissionHooks {
 	/** Called with the running cost before each event is emitted. */
 	onCost?: (usd: number) => void;
 	workerGuidance?: string;
-	sessionId?: Id<"session">;
-	parentSessionId?: string;
+	restoredSession?: GlobalSessionMeta;
+	resumeCheckpoint?: boolean;
 	onSessionSaved?: (meta: GlobalSessionMeta) => void;
 }
 
@@ -485,8 +485,9 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 			at: new Date().toISOString(),
 		});
 	const playbook = config.memory.playbook ? new Playbook({ path: defaultPlaybookPath(config.stateDir) }) : undefined;
-	const sessionId = hooks.sessionId ?? runtime.sessionId;
-	const startedAt = new Date().toISOString();
+	const restored = hooks.restoredSession;
+	const sessionId = restored?.sessionId ?? runtime.sessionId;
+	const startedAt = restored?.createdAt ?? new Date().toISOString();
 	const transcript: string[] = [`you: ${goal}`];
 	let modelRef: string | undefined;
 	const pushTranscript = (event: BedrockEvent) => {
@@ -507,14 +508,16 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 					sessionId,
 					kind: "mission",
 					workspace,
-					title: goal,
+					title: restored?.title ?? goal,
 					createdAt: startedAt,
 					updatedAt: new Date().toISOString(),
 					model: modelRef,
 					turns,
 					costUsd,
 					status,
-					parentSessionId: hooks.parentSessionId,
+					// Older versions wrote a self-reference on first resume.
+					parentSessionId: restored?.parentSessionId === sessionId ? undefined : restored?.parentSessionId,
+					forkedFromMessages: restored?.forkedFromMessages,
 					missionId: runtime.missionId,
 					stateDir: config.stateDir,
 				},
@@ -583,7 +586,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 				relentless: cli.relentless,
 				pinnedModel: Boolean(str(cli.values.model) || config.roles.roles.worker?.model),
 				onModel: hooks.onModel,
-				resume: cli.values.resume === true,
+				resume: hooks.resumeCheckpoint ?? cli.values.resume === true,
 				advisor: config.loop.advisor && !runtime.scripted,
 				redTeam: config.loop.redTeam && !runtime.scripted,
 				reflect: config.memory.playbook && !runtime.scripted,
@@ -615,7 +618,7 @@ async function missionMode(
 	config: BedrockConfig,
 	workspace: string,
 	goal: string | undefined,
-	initial: { cheering?: boolean; resumeId?: string } = {},
+	initial: { cheering?: boolean; resumeId?: string; source?: "resume" | "fork" } = {},
 ): Promise<number> {
 	if (!wantsTui(cli)) {
 		if (!goal) return 2;
@@ -661,8 +664,9 @@ async function missionMode(
 	// Mission Control.
 	let controller: MissionController | undefined;
 	let lastProof: string | undefined;
-	let activeSession: GlobalSessionMeta | undefined;
-	let activeParentId: string | undefined;
+	let activeSessionId: string | undefined;
+	let pending: { meta: GlobalSessionMeta; goal: string; fork: boolean } | undefined;
+	let resumeFromCli = Boolean(goal && cli.values.resume === true);
 	let switchToQuickSessionId: string | undefined;
 	let finished: (code: number) => void = () => {};
 	const done = new Promise<number>((resolve) => {
@@ -738,22 +742,8 @@ async function missionMode(
 	const sessions = tuiSessions({
 		app,
 		workspace,
-		current: () =>
-			activeSession
-				? {
-						sessionId: activeSession.sessionId,
-						save: () => {
-							if (!activeSession) return undefined;
-							const saved = saveGlobalSession({
-								meta: { ...activeSession, updatedAt: new Date().toISOString() },
-								transcript: collectTranscriptExcerpt(app),
-								lastGoal: app.view.goal ?? activeSession.title,
-							});
-							activeSession = saved.meta;
-							return saved.meta;
-						},
-					}
-				: undefined,
+		// A mission already persisted its authoritative transcript when it became idle.
+		current: () => (activeSessionId ? { sessionId: activeSessionId } : undefined),
 		onRestore: (payload, source) => {
 			if (payload.meta.kind === "quick") {
 				sideChat.cancel();
@@ -761,19 +751,30 @@ async function missionMode(
 				finished(0);
 				return;
 			}
-			activeSession = payload.meta;
-			activeParentId = payload.meta.parentSessionId ?? payload.meta.sessionId;
-			cli.values.resume = true;
+			activeSessionId = payload.meta.sessionId;
+			pending = undefined;
 			replaySessionTranscript(app, payload);
 			const nextGoal = payload.lastGoal ?? payload.meta.title;
 			app.view.goal = nextGoal;
-			if (source === "resume" && nextGoal && payload.meta.status !== "passed") {
+			if (nextGoal && payload.meta.status !== "passed") {
+				pending = { meta: payload.meta, goal: nextGoal, fork: source === "fork" };
 				app.editor.setText(nextGoal);
-				app.note("Press Enter to resume this mission, /fork to branch, or edit the goal.");
+				app.note(
+					source === "fork"
+						? "Press Enter to run this fork or edit the goal."
+						: "Press Enter to resume this mission. Editing the goal starts a separate mission.",
+				);
 			}
 		},
 	});
 	const start = async (missionGoal: string, cheeringGoal = false) => {
+		// A resume applies to one submission. Later goals on this screen own independent archives.
+		const restoredSession =
+			pending && (pending.fork || pending.goal.trim() === missionGoal.trim()) ? pending.meta : undefined;
+		const resumeCheckpoint = resumeFromCli || Boolean(restoredSession);
+		pending = undefined;
+		resumeFromCli = false;
+		activeSessionId = undefined;
 		const current = new MissionController();
 		controller = current;
 		app.setBusy(true, `working on: ${missionGoal}`);
@@ -783,10 +784,10 @@ async function missionMode(
 				controller: current,
 				cheeringGoal,
 				workerGuidance: skills.context(),
-				sessionId: activeSession?.sessionId as Id<"session"> | undefined,
-				parentSessionId: activeParentId,
+				restoredSession,
+				resumeCheckpoint,
 				onSessionSaved: (meta) => {
-					activeSession = meta;
+					activeSessionId = meta.sessionId;
 					app.view.sessionLabel = formatSessionBadge(meta);
 					app.tui.requestRender();
 				},
@@ -813,7 +814,7 @@ async function missionMode(
 	};
 	announceAccess(app, cli, config);
 	app.start();
-	if (initial.resumeId) void sessions.pickAndResume(initial.resumeId);
+	if (initial.resumeId) void sessions.pickAndResume(initial.resumeId, initial.source);
 	else if (goal) void start(goal, initial.cheering);
 	else if (cli.values.resume === true) void sessions.pickAndResume();
 	const code = await done;
@@ -831,7 +832,7 @@ async function quickMode(
 ): Promise<number> {
 	const prompt = [cli.positionals.join(" "), str(cli.values.goal) ?? ""].join(" ").trim();
 	const models = providerModels();
-	let handoff: { goal: string } | { resumeId: string } | undefined;
+	let handoff: { goal: string } | { resumeId: string; source: "resume" | "fork" } | undefined;
 	let selectedSkills: string[] = [];
 	const runtime = createRuntime({ config, workspace, autonomous: !wantsTui(cli), models });
 	try {
@@ -1035,7 +1036,7 @@ async function quickMode(
 			onRestore: (payload, source) => {
 				if (payload.meta.kind === "mission") {
 					sideChat.cancel();
-					handoff = { resumeId: payload.meta.sessionId };
+					handoff = { resumeId: payload.meta.sessionId, source };
 					finished();
 					return;
 				}

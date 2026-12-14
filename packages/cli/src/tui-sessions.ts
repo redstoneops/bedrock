@@ -68,7 +68,10 @@ export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionP
 export function tuiSessions(options: TuiSessionsOptions) {
 	const { app, workspace, sessionsRoot } = options;
 
-	const pickAndResume = async (query?: string): Promise<GlobalSessionPayload | undefined> => {
+	const pickAndResume = async (
+		query?: string,
+		source: "resume" | "fork" = "resume",
+	): Promise<GlobalSessionPayload | undefined> => {
 		const sessions = listProjectSessions(workspace, sessionsRoot);
 		if (!sessions.length) {
 			app.note(`No saved sessions for ${basename(workspace)} in ~/.sessions.`);
@@ -93,7 +96,7 @@ export function tuiSessions(options: TuiSessionsOptions) {
 				return undefined;
 			}
 		}
-		options.onRestore(payload, "resume");
+		options.onRestore(payload, source);
 		return payload;
 	};
 

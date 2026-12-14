@@ -638,7 +638,7 @@ async function missionMode(
 			});
 			if (cli.values.json)
 				process.stdout.write(
-					`${JSON.stringify({ type: "result", finalState: result.finalState, review: result.proof.review, partial: result.proof.partial, cost: result.proof.cost, proof: result.proofPath })}\n`,
+					`${JSON.stringify({ type: "result", finalState: result.finalState, summary: result.proof.summary, review: result.proof.review, partial: result.proof.partial, cost: result.proof.cost, proof: result.proofPath })}\n`,
 				);
 			else if (result.proofPath) process.stdout.write(`proof: ${result.proofPath}\n`);
 			if (controller.cancelled) return 130;

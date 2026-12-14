@@ -164,6 +164,14 @@ A partial observation never authorizes publication, a review response or a passi
 The CLI prints the first six unfinished paths and exits unsuccessfully. Use
 `--json` for the full `partial.files` list. In a terminal, open `/proof` for all paths.
 
+Open tasks keep the cause of a failed model request in the proof summary and
+the last `--json` result. The summary uses a fixed vocabulary for connection,
+authentication, quota, timeout and service problems. Unknown errors stay
+generic. See [Node errors](https://nodejs.org/api/errors.html) and
+[DeepSeek status codes](https://api-docs.deepseek.com/quick_start/error_codes).
+Inspect any listed edits before retrying. In a terminal, `/resume` reopens
+a saved session and lets you edit the goal before submitting it again.
+
 ### Toolchain discovery
 
 `bedrock scout` still checks the full toolchain. Regular missions, previews and

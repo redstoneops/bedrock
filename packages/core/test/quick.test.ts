@@ -7,6 +7,7 @@ import { type BedrockEvent, createId, defaultConfig } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
+	createAssistantMessageEventStream,
 	createModels,
 	fauxAssistantMessage,
 	fauxProvider,
@@ -14,7 +15,8 @@ import {
 	fauxThinking,
 	fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { AutoImprove } from "../src/auto-improve.ts";
 import { QuickSession } from "../src/quick.ts";
 import { discoverProjectSkills, readContextFiles } from "../src/scout.ts";
 
@@ -290,4 +292,113 @@ it("ends the current Quick turn after five thinking-only responses and resets fo
 	await session.send("Try a different approach");
 	expect(session.lastTurnStatus).toBe("finished");
 	expect(faux.state.callCount).toBe(6);
+});
+
+it.each([
+	[fauxAssistantMessage([]), "empty response"],
+	[fauxAssistantMessage("  \n  "), "empty response"],
+	[fauxAssistantMessage("partial answer", { stopReason: "length" }), "token limit"],
+	[fauxAssistantMessage("", { stopReason: "toolUse" }), "no tool call"],
+])("reports a silent or incomplete response and accepts the next prompt (#%#)", async (message, reason) => {
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	faux.setResponses([message, fauxAssistantMessage("Recovered")]);
+	const events: BedrockEvent[] = [];
+	const session = new QuickSession({
+		ai: new Ai({ config: defaultConfig(), models }),
+		workspace: process.cwd(),
+		sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+		artifacts: new ArtifactStore({ kind: "memory" }),
+		onEvent: (event) => events.push(event),
+	});
+	try {
+		await session.send("Work");
+		expect(session.busy).toBe(false);
+		expect(session.lastTurnStatus).toBe("failed");
+		expect(events.filter((e) => e.type === "notice" && e.level === "error")).toEqual([
+			expect.objectContaining({ text: expect.stringContaining(reason) }),
+		]);
+		expect(faux.state.callCount).toBe(1);
+		await session.send("Try again");
+		expect(session.lastTurnStatus).toBe("finished");
+		expect(faux.state.callCount).toBe(2);
+	} finally {
+		await session.close();
+	}
+});
+
+it.each(["end", "done", "deltas"])("renders public final text exactly once with %s", async (mode) => {
+	const models = createModels();
+	models.setProvider(fauxProvider().provider);
+	const message = fauxAssistantMessage([fauxThinking("private note"), fauxText("Final answer")]);
+	vi.spyOn(models, "streamSimple").mockImplementation(() => {
+		const stream = createAssistantMessageEventStream();
+		if (mode === "deltas") {
+			stream.push({ type: "start", partial: message });
+			stream.push({ type: "text_delta", contentIndex: 1, delta: "Final answer", partial: message });
+		}
+		if (mode === "end") stream.end(message);
+		else stream.push({ type: "done", reason: "stop", message });
+		return stream;
+	});
+	const events: BedrockEvent[] = [];
+	const session = new QuickSession({
+		ai: new Ai({ config: defaultConfig(), models }),
+		workspace: process.cwd(),
+		sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+		artifacts: new ArtifactStore({ kind: "memory" }),
+		onEvent: (event) => events.push(event),
+	});
+	try {
+		await session.send("Work");
+		expect(session.lastTurnStatus).toBe("finished");
+		expect(
+			events
+				.filter((e) => e.type === "assistant_delta")
+				.map((e) => e.text)
+				.join(""),
+		).toBe("Final answer");
+		expect(JSON.stringify(events)).not.toContain("private note");
+	} finally {
+		await session.close();
+	}
+});
+
+it("advances a Quick review only on a complete visible response with no pending user input", async () => {
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const session = new QuickSession({
+		ai: new Ai({ config: defaultConfig(), models }),
+		workspace: process.cwd(),
+		sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+		artifacts: new ArtifactStore({ kind: "memory" }),
+		onEvent: () => {},
+	});
+	session.autoImprove = new AutoImprove("Work", 2);
+	const advance = vi.spyOn(session.autoImprove, "advance");
+	faux.setResponses([
+		fauxAssistantMessage(" "),
+		fauxAssistantMessage("Cut short", { stopReason: "length" }),
+		() => {
+			session.agent.steer({ role: "user", content: "New instructions", timestamp: Date.now() });
+			return fauxAssistantMessage("Superseded");
+		},
+		fauxAssistantMessage([fauxText("Looking"), fauxToolCall("ls", { path: "." })]),
+		fauxAssistantMessage([fauxThinking("private"), fauxText("First delivery")]),
+		fauxAssistantMessage("Check the edge cases"),
+		fauxAssistantMessage("Final delivery"),
+	]);
+	try {
+		await session.send("No output");
+		await session.send("Truncated");
+		expect(advance).not.toHaveBeenCalled();
+		await session.send("Work");
+		expect(advance.mock.calls.map((call) => call[2])).toEqual(["First delivery", "Final delivery"]);
+		expect(session.lastTurnStatus).toBe("finished");
+		expect(faux.state.callCount).toBe(7);
+	} finally {
+		await session.close();
+	}
 });

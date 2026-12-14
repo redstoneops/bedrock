@@ -10,10 +10,18 @@ const groups: Record<string, Command[]> = {
 	ACCOUNT: [
 		{ name: "login", description: "Sign in to a provider", argumentHint: "[provider] [oauth|api-key]" },
 		{ name: "model", description: "Select a model for all roles", argumentHint: "[provider|provider/model|auto]" },
+		{ name: "settings", description: "Adjust model, effort, display, rounds and access" },
+		{ name: "effort", description: "Select worker reasoning effort", argumentHint: "[level | status]" },
+		{ name: "verbose", description: "Expand output, timing and activity", argumentHint: "[on|off]" },
 		{ name: "providers", description: "Connect a cloud or local provider", argumentHint: "[query]" },
 		{ name: "logout", description: "Remove a saved login", argumentHint: "[provider]" },
 	],
 	WORK: [
+		{
+			name: "auto-improve",
+			description: "Work, review and improve (20 rounds by default)",
+			argumentHint: "[rounds] [goal | stop | status]",
+		},
 		{ name: "cheering-goal", description: "Start a mission with advisor updates", argumentHint: "<goal>" },
 		{ name: "goal", description: "Start a mission", argumentHint: "<goal>", missionOnly: true },
 		{ name: "plan", description: "Inspect the plan or preview a task offline", argumentHint: "[goal]" },

@@ -26,6 +26,7 @@ import type { AgentEvent, AgentMessage, AgentTool, ThinkingLevel } from "@earend
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AdvisorVerdict } from "./advisor.ts";
+import type { AutoImprove } from "./auto-improve.ts";
 import { ChatContext } from "./chat-context.ts";
 import { compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
@@ -143,6 +144,7 @@ export interface RunWorkerOptions {
 	pinnedModel?: boolean;
 	/** Called when provider recovery switches the active model mid-run. */
 	onModelSwitch?: (model: string) => void;
+	autoImprove?: AutoImprove;
 	web?: WebToolsOptions;
 }
 
@@ -483,6 +485,28 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		? createCheckFeedback((feedback) => options.onEvent?.({ type: "check_feedback", feedback }))
 		: undefined;
 
+	const delivered = async (signal?: AbortSignal): Promise<{ action: "end" | "continue" }> => {
+		const loop = options.autoImprove;
+		if (
+			loop &&
+			report?.summary.trim() &&
+			!report.blocked &&
+			!isRefusal(report.summary) &&
+			stats.turns < turnLimit &&
+			!agent.hasQueuedMessages() &&
+			!options.controller?.cancelled &&
+			(await loop.advance(ai, agent, report.summary, signal))
+		) {
+			finished = false;
+			report = undefined;
+			reportSource = undefined;
+			toolsThisTurn = 0;
+			nudges = 0;
+			return { action: "continue" };
+		}
+		return { action: "end" };
+	};
+
 	const agent = new Agent({
 		initialState: {
 			systemPrompt: workerSystemPrompt({
@@ -499,8 +523,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		},
 		streamFn: withIdleLimit(ai.models.streamSimple.bind(ai.models)),
 		transformContext: (messages) => chatContext.prepare(messages, options.compactWithModel ? ai : undefined),
-		finishTurn: async (turn) => {
-			if (finished) return { action: "end" as const };
+		finishTurn: async (turn, signal) => {
+			if (finished) return delivered(signal);
 			const usedTools = toolsThisTurn > 0;
 			toolsThisTurn = 0;
 			const decision = thinking.observe(turn.message);
@@ -552,7 +576,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					report = { summary: text, checks: [], unverified: [] };
 					reportSource = "text";
 					finished = true;
-					return { action: "end" as const };
+					return delivered(signal);
 				}
 				// Give an empty turn a single opportunity to recover. Never ask for
 				// JSON or an artificial finish call in an open task.

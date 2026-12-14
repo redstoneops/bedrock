@@ -85,6 +85,7 @@ import { contextCommand, contextLabel } from "./tui-context.ts";
 import { showExtensions } from "./tui-extensions.ts";
 import { showJobs } from "./tui-jobs.ts";
 import { missionCommand } from "./tui-mission.ts";
+import { tuiModes } from "./tui-modes.ts";
 import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
 import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
@@ -451,6 +452,7 @@ function newMission(
 }
 
 interface MissionHooks {
+	autoImprove?: MissionOptions["autoImprove"];
 	cheeringGoal?: boolean;
 	emit: (event: BedrockEvent) => void;
 	controller: MissionController;
@@ -579,6 +581,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 		try {
 			const outcome = await runMission({
 				cheeringGoal: hooks.cheeringGoal,
+				autoImprove: hooks.autoImprove,
 				live,
 				strictGate: cli.values["strict-gate"] === true,
 				extensions: await loadExtensions(list(cli.values.extension) ?? [], workspace),
@@ -749,6 +752,7 @@ async function missionMode(
 			finished(exitCode);
 		},
 		onCommand: (command, args) => {
+			if (modes.command(command, args)) return true;
 			if (command === "relentless") {
 				cli.relentless = !cli.relentless;
 				cli.longHorizon = Boolean(cli.relentless || number(cli.values.hours) !== undefined);
@@ -812,6 +816,10 @@ async function missionMode(
 			}
 		},
 	});
+	const modes = tuiModes(app, config, models, {
+		submit: (goal) => void start(goal),
+		stop: () => controller?.cancel(),
+	});
 	let activeRun: Promise<void> | undefined;
 	const start = (goal: string, cheering = false) => {
 		activeRun = run(goal, cheering);
@@ -832,6 +840,7 @@ async function missionMode(
 		try {
 			const result = await executeMission(cli, config, workspace, missionGoal, {
 				controller: current,
+				autoImprove: modes.begin(missionGoal),
 				onLive: (next) => {
 					live = next;
 				},
@@ -862,6 +871,7 @@ async function missionMode(
 			app.note(`mission failed to run: ${(error as Error).message}`);
 			exitCode = 1;
 		} finally {
+			modes.finish();
 			if (controller === current) controller = undefined;
 		}
 	};
@@ -1034,6 +1044,7 @@ async function quickMode(
 				finished();
 			},
 			onCommand: (command, args) =>
+				modes.command(command, args) ||
 				accessCommand(app, config, workspace, command, args, {
 					sandbox: runtime.sandbox,
 					restart() {
@@ -1178,6 +1189,19 @@ async function quickMode(
 				app.view.contextLabel = contextLabel(pendingContext.inspect());
 			},
 		});
+		const modes = tuiModes(app, config, models, {
+			submit: (goal) => void send(goal),
+			stop: () => {
+				turnGeneration++;
+				session?.abort();
+			},
+			sandbox: () => runtime.sandbox,
+			checkpoint: () => persistQuick("active"),
+			effort: (value) => {
+				runtime.ai.config.roles.roles.worker = { ...runtime.ai.config.roles.roles.worker, effort: value };
+				if (session) session.agent.state.thinkingLevel = value;
+			},
+		});
 		const send = async (text: string) => {
 			// The editor marks the view busy before dispatching the first prompt.
 			if (sending) {
@@ -1187,6 +1211,7 @@ async function quickMode(
 			sending = true;
 			app.setBusy(true, "thinking…");
 			const generation = ++turnGeneration;
+			const loop = modes.begin(text);
 			try {
 				await prepareAi(runtime.ai, runtime.scripted, (text) => app.note(text));
 				if (generation !== turnGeneration) return;
@@ -1215,12 +1240,14 @@ async function quickMode(
 					await session.close();
 					session = undefined;
 				}
+				if (generation !== turnGeneration) return;
 				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages, compactUntil);
 				pendingContext = undefined;
 				pendingMessages = undefined;
 				accessChanged = false;
 				lastGuidance = guidance;
 				if (!activeTitle) activeTitle = text;
+				session.autoImprove = loop;
 				await session.send(text);
 				turns += 1;
 				const status = generation === turnGeneration ? session.lastTurnStatus : "cancelled";
@@ -1229,9 +1256,17 @@ async function quickMode(
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {
+				if (session) session.autoImprove = undefined;
+				modes.finish();
 				sending = false;
 				app.setCost(chatCost());
-				app.setBusy(false, generation === turnGeneration ? "ready · /help" : "interrupted · type another prompt");
+				const status =
+					generation !== turnGeneration
+						? "interrupted · type another prompt"
+						: session?.lastTurnStatus === "failed"
+							? "response incomplete · retry or /model"
+							: "ready · /help";
+				app.setBusy(false, status);
 			}
 		};
 		app.view.goal = "quick";

@@ -145,6 +145,9 @@ export class MissionView {
 	#recent: ConversationLine[] = [];
 	#earlier: ConversationLine[] = [];
 	contextLabel?: string;
+	effort?: string;
+	verbose = false;
+	autoImprove?: { round: number; total: number; phase: "work" | "review" };
 
 	/** Bound live stream lookups while keeping earlier turns reachable by scrolling. */
 	get conversation(): ConversationLine[] {

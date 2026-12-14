@@ -26,6 +26,7 @@ import { InterruptConfirmation } from "./interrupt.ts";
 import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
+import { type SettingRow, type SettingsChoice, SettingsPanel } from "./settings.ts";
 import { CYAN, GRAY } from "./style.ts";
 import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
@@ -374,12 +375,32 @@ export class MissionApp {
 		signal?: AbortSignal,
 		pickerOptions?: PickerOptions,
 	): Promise<string | undefined> {
+		return this.#pick<string>(
+			(height, hint, close) => new Picker(title, items, height, close, { ...pickerOptions, interruptHint: hint }),
+			signal,
+		);
+	}
+
+	chooseSetting(rows: readonly SettingRow[]): Promise<SettingsChoice | undefined> {
+		return this.#pick<SettingsChoice>(
+			(height, hint, close) => new SettingsPanel(rows, this.view.layout, height, hint, close),
+		);
+	}
+
+	#pick<T>(
+		create: (
+			height: () => number,
+			hint: () => string | undefined,
+			close: (value?: T) => void,
+		) => Picker | SettingsPanel,
+		signal?: AbortSignal,
+	): Promise<T | undefined> {
 		if (signal?.aborted || this.#answer || this.#closePicker) return Promise.resolve(undefined);
 		this.view.panel = undefined;
 		return new Promise((resolve) => {
 			this.#interrupt.reset();
 			this.view.pickerOpen = true;
-			const close = (value?: string) => {
+			const close = (value?: T) => {
 				this.#interrupt.reset();
 				this.view.pickerOpen = false;
 				signal?.removeEventListener("abort", cancel);
@@ -392,12 +413,10 @@ export class MissionApp {
 			// A centered picker needs the same space above and below. Leave the
 			// editor and access row visible even after a resize.
 			const height = () => this.terminal.rows - 2 * (this.#editorRows + 1);
-			const picker = new Picker(title, items, height, close, {
-				...pickerOptions,
-				interruptHint: () =>
-					this.view.interruptHint ??
-					(!this.#asking && this.#askWaiters.length ? " Question waiting · Esc to answer" : undefined),
-			});
+			const hint = () =>
+				this.view.interruptHint ??
+				(!this.#asking && this.#askWaiters.length ? " Question waiting · Esc to answer" : undefined);
+			const picker = create(height, hint, close);
 			const overlay = this.tui.showOverlay(picker, {
 				width: "85%",
 				minWidth: 72,
@@ -574,7 +593,7 @@ export class MissionApp {
 		if (this.#remember(trimmed)) this.#options.onHistory?.(trimmed);
 		if (trimmed.startsWith("/")) {
 			const boundary = trimmed.search(/\s/);
-			this.#command(
+			this.runCommand(
 				trimmed.slice(1, boundary < 0 ? undefined : boundary).toLowerCase(),
 				boundary < 0 ? "" : trimmed.slice(boundary).trim(),
 			);
@@ -604,7 +623,7 @@ export class MissionApp {
 		this.tui.requestRender();
 	}
 
-	#command(command: string, args: string): void {
+	runCommand(command: string, args = ""): void {
 		if (this.#options.onCommand?.(command, args)) {
 			this.tui.requestRender();
 			return;
@@ -776,12 +795,12 @@ export class MissionApp {
 				...commands,
 				{ value: "install-skill", label: "/skills add", description: "Install a local Markdown skill" },
 			]).then((command) => {
-				if (command === "goal" || command === "cheering-goal" || command === "btw" || command === "install-skill") {
+				if (command && ["goal", "cheering-goal", "auto-improve", "btw", "install-skill"].includes(command)) {
 					const prefix = command === "install-skill" ? "/skills add" : `/${command}`;
 					// setText clears pi's paste registry, so expand markers before replacing the draft.
 					this.editor.setText(`${prefix} ${this.editor.getExpandedText()}`);
 					this.tui.requestRender();
-				} else if (command) this.#command(command, "");
+				} else if (command) this.runCommand(command, "");
 			});
 			return { consume: true };
 		}

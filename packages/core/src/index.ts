@@ -3,6 +3,7 @@
 export { BackgroundTasks, LiveSession, type LiveSnapshot } from "@bedrock/tools";
 export * from "./advisor.ts";
 export * from "./archive.ts";
+export * from "./auto-improve.ts";
 export * from "./budget-policy.ts";
 export * from "./chat-context.ts";
 export * from "./compaction.ts";

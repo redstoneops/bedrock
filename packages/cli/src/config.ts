@@ -18,7 +18,8 @@ import {
 	type RolesConfig,
 } from "@bedrock/protocol";
 import { parse as parseYaml } from "yaml";
-import { sandboxPreferencePath, savedModel, savedSandbox } from "./settings.ts";
+import { sandboxPreferencePath, savedModel, savedSandbox, viewSettings } from "./settings.ts";
+import { isEffort } from "./tui-effort.ts";
 
 export interface LoadedConfig {
 	config: BedrockConfig;
@@ -76,7 +77,11 @@ export function loadConfig(cwd: string, options: { ignoreSavedModel?: boolean } 
 	const preference = options.ignoreSavedModel ? undefined : savedModel();
 	const paths = [join(dirname(defaultAuthPath()), "config.yml"), join(cwd, ".bedrock", "config.yml")];
 	for (const [index, path] of paths.entries()) {
-		if (index === 1 && preference) config.roles = applyGlobalModel(config.roles, preference);
+		if (index === 1) {
+			if (preference) config.roles = applyGlobalModel(config.roles, preference);
+			const effort = viewSettings().effort;
+			if (isEffort(effort)) config.roles.roles.worker = { ...config.roles.roles.worker, effort };
+		}
 		const loaded = readYaml(path);
 		if (!loaded) continue;
 		if (loaded.error) {

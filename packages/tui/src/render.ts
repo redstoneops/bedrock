@@ -93,7 +93,12 @@ export function renderHeader(view: MissionView, width: number): string {
 		const name = truncateToWidth(model, room, "…");
 		return fit(title, width - visibleWidth(name)) + paint(name, DIM);
 	}
-	const phase = view.layout === "chat" ? "quick" : view.phase;
+	const cycle = view.autoImprove;
+	const phase = cycle
+		? `↻ ${cycle.phase} ${cycle.round}/${cycle.total}`
+		: view.layout === "chat"
+			? "quick"
+			: view.phase;
 	const divider = paint(" · ", DIM);
 	const title = `${brand}${divider}${paint(phase, view.busy ? BOLD + AMBER : BOLD)}${relentless}`;
 	const goal = view.goal && view.goal !== "quick" ? toolText(view.goal).replace(/\s+/g, " ") : "";
@@ -156,13 +161,23 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 	}
 	if (view.interrupted) return fit(paint("Stopping…", BOLD + AMBER), width);
 	const tool = toolText(view.activity()?.name ?? "");
-	const phase = activityLabel(view, tool);
+	const phase = view.autoImprove?.phase === "review" ? "Reviewing the last delivery" : activityLabel(view, tool);
 	const elapsed = duration(view.elapsedMs(now));
 	const room = Math.max(1, width - visibleWidth(elapsed) - 5);
 	const label = tool && room < visibleWidth(phase) ? tool : phase;
 	const title = truncateToWidth(label, room, "…");
 	const live = `${spinner(view, now)} ${paint(title, BOLD)} ${paint(`· ${elapsed}`, GRAY)}`;
 	const parts: string[] = [];
+	if (view.verbose) {
+		const { calls, edits, errors, retries, updatedAt } = view.progress;
+		const quiet = now - updatedAt;
+		if (quiet >= 10000) parts.push(`no update for ${duration(quiet)} · Esc stop`);
+		if (view.effort) parts.push(`effort ${view.effort}`);
+		if (calls) parts.push(`${calls} call${calls === 1 ? "" : "s"}`);
+		if (edits) parts.push(`${edits} edit${edits === 1 ? "" : "s"}`);
+		if (errors) parts.push(`${errors} failed`);
+		if (retries) parts.push(`${retries} retried`);
+	}
 	if (view.sideChat.open && view.sideChat.focus === "sidechat") parts.push("SIDE CHAT · Ctrl+O main");
 	const milestones = view.milestones();
 	if (milestones.length) {
@@ -295,8 +310,8 @@ function renderLine(view: MissionView, line: ConversationLine, width: number, no
 					];
 		case "tool": {
 			const card = line.card;
-			if (view.proof?.review && card?.name === "finish" && card.status === "ok") return [];
-			return card ? renderToolCard(card, width, badge(view, line), false, now) : [toolText(line.text)];
+			if (!view.verbose && view.proof?.review && card?.name === "finish" && card.status === "ok") return [];
+			return card ? renderToolCard(card, width, badge(view, line), view.verbose, now) : [toolText(line.text)];
 		}
 		case "advisor": {
 			const color = line.tag === "blocker" ? REDSTONE : line.tag === "concern" ? AMBER : STEEL;

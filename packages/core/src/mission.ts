@@ -77,6 +77,7 @@ import {
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { advise } from "./advisor.ts";
 import { CandidateArchive } from "./archive.ts";
+import type { AutoImprove } from "./auto-improve.ts";
 import { DefaultBudgetPolicy, overBudget, signalsFrom } from "./budget-policy.ts";
 import { cheer } from "./cheering.ts";
 import type { MissionController } from "./controller.ts";
@@ -177,6 +178,7 @@ export interface MissionOptions {
 	pinnedModel?: boolean;
 	/** Called when the active worker model changes due to recovery or rotation. */
 	onModel?: (model: string) => void;
+	autoImprove?: AutoImprove;
 	web?: WebToolsOptions;
 }
 
@@ -453,7 +455,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 			turnCap: options.turnCap ?? Infinity,
 			maxParallelWorkers: options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4,
 		});
-	const maxWorkers = Math.max(1, options.maxAttempts ?? Infinity);
+	// A single trajectory keeps every improvement on the same tree with one final delivery.
+	const maxWorkers = options.autoImprove ? 1 : Math.max(1, options.maxAttempts ?? Infinity);
 	const maxParallel =
 		useWorktrees && !openTask ? Math.max(1, options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4) : 1;
 	const worktreeRoot =
@@ -732,6 +735,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 						notice(`switched active worker model to ${nextModel}`, "warning");
 					},
 					edits: options.edits,
+					autoImprove: options.autoImprove,
 					web: options.web,
 					minEffortTurns:
 						options.minEffortTurns ?? (openTask ? 0 : options.longHorizon || options.relentless ? 150 : 40),

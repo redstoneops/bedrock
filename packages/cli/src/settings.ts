@@ -45,6 +45,20 @@ export function savedSandbox(path: string): boolean | undefined {
 	throw new Error(`Cannot read sandbox preference at ${path}`);
 }
 
+/** Shared display choices live separately from model pins and per-workspace trust. */
+export function viewSettings(path = join(dirname(settingsPath()), "ui.json")): Record<string, unknown> {
+	try {
+		const prefs = JSON.parse(readFileSync(path, "utf8"));
+		return prefs && typeof prefs === "object" && !Array.isArray(prefs) ? prefs : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveViewSettings(changes: Record<string, unknown>, path = join(dirname(settingsPath()), "ui.json")) {
+	writePreference(path, { ...viewSettings(path), ...changes });
+}
+
 function writePreference(path: string, body: Record<string, unknown>): void {
 	mkdirSync(dirname(path), { mode: 0o700, recursive: true });
 	const temporary = `${path}.${randomUUID()}.tmp`;

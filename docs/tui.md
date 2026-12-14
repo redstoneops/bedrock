@@ -146,6 +146,10 @@ for the ledger or Ctrl+B for strategy and gate details.
 | `/cheering-goal <task>` | start a mission with advisor updates in either layout |
 | `/progress` | follow the current task, recent actions and checks in either layout |
 | `/jobs [id]` · `/jobs stop <id>` | list background jobs, follow their output or cancel one. Use the full worker prefix when IDs overlap. |
+| `/settings` | search settings, select a row with arrows and Enter, press Esc to cancel |
+| `/effort [level]` | pick an effort supported by the current worker model. Use `/effort status` for available levels |
+| `/verbose [on\|off\|status]` | expand or collapse tool cards, elapsed time, activity counts and long waits |
+| `/auto-improve [count] [goal]` | repeat work with a critique between deliveries. Use `/auto-improve status` or `/auto-improve stop` |
 | `/tools [filter]` | inspect tool calls, live output, timing and edit previews, newest first |
 | `/checks` | inspect status and duration of recorded verification checks |
 | `/goal <task>` | start a mission in Mission Control |
@@ -336,3 +340,21 @@ Multiple terminals take turns writing under a short-lived
 The empty `history.jsonl.lock` sidecar contains no prompts and can remain after
 exit. An interrupted process releases its reservation automatically. A session
 can skip saving a prompt if another writer blocks for more than 250 ms.
+
+## Automatic improvement
+
+In Quick or Mission Control, type `/auto-improve 3 Check CSV parsing and add regression tests`.
+Bedrock works on the goal, asks the worker model what could improve and sends the suggestion
+back for execution and verification. This example produces three deliveries and two reviews.
+Tool calls, reasoning events and review replies do not consume rounds. A review has no tools.
+
+A bare `/auto-improve` arms the next prompt. The default of 20 deliveries can require
+19 extra model reviews plus the work itself. Choose 1 to 100 rounds in `/settings`.
+Use `/auto-improve stop` to cancel, or Esc during work. A failed review, interruption,
+budget limit or incomplete response can end the cycle early. In Mission Control the
+loop runs on one worker in one workspace. The usual verifier determines the result.
+Resuming a saved conversation does not restart unattended work.
+
+Verbose output starts enabled. Tool cards expand the available sanitized preview, up to
+80 lines. Scroll the chat or use `/tools` to inspect earlier calls. The activity row shows
+effort, counts and time since progress during long waits. Private model reasoning is omitted.

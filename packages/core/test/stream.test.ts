@@ -91,3 +91,33 @@ it("bounds user configuration and permits explicit opt-out", () => {
 	const source = () => createAssistantMessageEventStream();
 	expect(withIdleLimit(source, streamIdleMs("0"))).toBe(source);
 });
+
+it("does not let empty deltas extend a stalled stream indefinitely", async () => {
+	const events = createAssistantMessageEventStream();
+	const stream = await withIdleLimit(() => events, 100)(model, normalizeContext({ messages: [] }));
+	const partial = fauxAssistantMessage("");
+	events.push({ type: "start", partial });
+	await vi.advanceTimersByTimeAsync(80);
+	events.push({ type: "text_delta", contentIndex: 0, delta: "", partial });
+	await vi.advanceTimersByTimeAsync(25);
+	expect(vi.getTimerCount()).toBe(0);
+	expect(await stream.result()).toMatchObject({ stopReason: "error", content: [] });
+});
+
+it("fails on EOF without a final message instead of waiting for the whole idle deadline", async () => {
+	const events = createAssistantMessageEventStream();
+	const stream = await withIdleLimit(() => events, 300000)(model, normalizeContext({ messages: [] }));
+	events.end();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(vi.getTimerCount()).toBe(0);
+	expect(await stream.result()).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("ended") });
+});
+
+it("accepts providers that return a complete final message with end()", async () => {
+	const events = createAssistantMessageEventStream();
+	const stream = await withIdleLimit(() => events, 100)(model, normalizeContext({ messages: [] }));
+	const final = fauxAssistantMessage("ready");
+	events.end(final);
+	expect(await stream.result()).toBe(final);
+	expect(vi.getTimerCount()).toBe(0);
+});

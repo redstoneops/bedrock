@@ -75,6 +75,9 @@ which returns zero only for a verified pass. [How open tasks work](docs/adr/0021
 | `/skill test-first` | Load the bundled guide for reproducing a failure and testing the fix. |
 | `/goal Fix the parser when the last field is empty` | Start a mission using available project checks. |
 | `/cheering-goal Fix the parser when the last field is empty` | Get feedback in Brazilian Portuguese after each attempt. |
+| `/auto-improve 3 Cover the CSV edge cases` | Deliver three times, with a model review between deliveries. Omit the number for 20 rounds. |
+| `/auto-improve stop` | Stop the cycle or disarm the next prompt. |
+| `/settings` · `/effort` · `/verbose off` | Adjust rounds and access, select supported reasoning effort, or collapse tool output. |
 | `/progress` | Follow current work, test failures, retries and pending items. |
 | `/jobs` · `/jobs task-1` · `/jobs stop task-1` | List, follow or cancel background commands and subagents. |
 | `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |

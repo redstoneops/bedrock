@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
+	AutoImprove,
 	forwardWorkerEvent,
 	MissionController,
 	planApproaches,
@@ -144,6 +145,33 @@ describe("open task worker", () => {
 		expect(logs[0]).toContain("Still running: task-1");
 		expect(result.reportSource).toBe("finish");
 		expect(controller.jobs).toHaveLength(0);
+	});
+
+	it.each(["finish", "text"])("performs a tool-free review between two %s deliveries", async (mode) => {
+		const loop = new AutoImprove("Improve the outline", 2);
+		const requests: string[] = [];
+		const result = await run(
+			[
+				mode === "finish" ? finish : fauxAssistantMessage("Prepared an outline"),
+				(ctx) => {
+					requests.push(JSON.stringify(ctx.messages));
+					expect(getCurrentTools(ctx.messages)).toHaveLength(0);
+					return fauxAssistantMessage("Cover the missing case");
+				},
+				(ctx) => {
+					requests.push(JSON.stringify(ctx.messages));
+					return fauxAssistantMessage([
+						fauxToolCall("finish", { summary: "Finished the revision", checks: [], unverified: [] }),
+					]);
+				},
+			],
+			{ autoImprove: loop },
+		);
+		expect(loop.completed).toBe(2);
+		expect(requests[0]).toContain("Prepared an outline");
+		expect(requests[1]).toContain("Cover the missing case");
+		expect(result.report.summary).toBe("Finished the revision");
+		expect(result.reportSource).toBe("finish");
 	});
 
 	it("accepts a finish report and preserves the limitations", async () => {

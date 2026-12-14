@@ -180,3 +180,12 @@ Both leave the original conversation available to `/resume` and `/fork`.
   cost and adds new spend. A fork inherits the conversation and starts its own cost counter.
   A `ses_` identifier in `/fork` must match a single saved session in this project.
 - `bedrock sessions [--all]` lists saved sessions and `bedrock fork [session-id]` forks from the shell.
+
+## Interactive preferences
+
+Use `/settings` in Quick or Mission Control. The display choice, default number of
+auto-improvement rounds and requested worker effort are stored in `~/.bedrock/ui.json`
+(or in `BEDROCK_HOME`). Project role configuration takes precedence on the next launch.
+The model determines which effort levels are available. Use `/effort status` to inspect
+the active model and `/effort` to change it between turns. Access changes keep their
+existing project and session scopes.

@@ -11,6 +11,7 @@ import { fit, wrap } from "./columns.ts";
 import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
+	AMBER,
 	BLUE,
 	BOLD,
 	CYAN,
@@ -77,39 +78,45 @@ export function bar(fraction: number, cells = 8, color = CYAN): string {
 export function renderHeader(view: MissionView, width: number): string {
 	const mark = paint(
 		"◆",
-		view.proof?.finalState === "passed" ? GREEN : view.proof && !view.proof.review ? YELLOW : CYAN,
+		view.proof?.finalState === "passed" ? GREEN : view.proof && !view.proof.review ? YELLOW : REDSTONE,
 	);
-	const spend = view.budgetUsd
-		? `${bar(view.costUsd / view.budgetUsd, 6, view.costUsd / view.budgetUsd > 0.8 ? RED : GREEN)} ${money(view.costUsd)}/${money(view.budgetUsd)}`
-		: money(view.costUsd);
-	const phase = view.layout === "chat" ? "quick" : view.phase;
-	const relentless = view.relentless ? ` ${paint("RELENTLESS", `${BOLD}${YELLOW}`)}` : "";
-	const shortModel = view.model
-		? view.model.length > 32
-			? (view.model.split("/").at(-1) ?? view.model)
-			: view.model
-		: undefined;
-	const model = shortModel
-		? `${paint("◆", CYAN)} ${paint(shortModel, `${BOLD}${MAGENTA}`)} ${DIM}·${RESET} `
-		: `${paint("◆ auto", DIM)} ${DIM}·${RESET} `;
+	const brand = `${mark} ${paint("Bedrock", BOLD)}`;
+	const relentless = view.relentless ? ` ${paint("RELENTLESS", BOLD + YELLOW)}` : "";
+	const model = toolText(view.model || "auto");
 	if (view.accountPending || (!view.busy && !view.proof && !view.goal)) {
 		const mode = view.accountPending ? "Account" : view.layout === "chat" ? "quick" : "Mission Control";
-		const title = `${paint("◆", REDSTONE)} ${paint("Bedrock", BOLD)}  ${paint(mode, DIM)}${relentless}`;
+		const title = `${brand}  ${paint(mode, DIM)}${relentless}`;
 		const room = width - visibleWidth(title) - 2;
-		return room < 8
-			? fit(title, width)
-			: `${title}  ${paint(
-					fit(shortModel ?? "auto", room)
-						.trimEnd()
-						.padStart(room),
-					DIM,
-				)}`;
+		if (room < 8) return fit(title, width);
+		const name = truncateToWidth(model, room, "…");
+		return fit(title, width - visibleWidth(name)) + paint(name, DIM);
 	}
-	const left = `${mark} ${paint("Bedrock", `${BOLD}${CYAN}`)} ${DIM}·${RESET} ${paint(phase, BOLD)}${relentless} ${DIM}·${RESET} ${view.goal && view.goal !== "quick" ? view.goal.replace(/\s+/g, " ") : paint(view.layout === "chat" ? "chat" : "ready", DIM)}`;
-	const total = !view.busy && view.proof ? ` ${DIM}·${RESET} ${duration(view.proof.cost.wallClockMs)}` : "";
-	const right = `${model}${spend}${total}`;
+	const phase = view.layout === "chat" ? "quick" : view.phase;
+	const divider = paint(" · ", DIM);
+	const title = `${brand}${divider}${paint(phase, view.busy ? BOLD + AMBER : BOLD)}${relentless}`;
+	const goal = view.goal && view.goal !== "quick" ? toolText(view.goal).replace(/\s+/g, " ") : "";
+	const total = !view.busy && view.proof ? divider + duration(view.proof.cost.wallClockMs) : "";
+	let spend = money(view.costUsd) + (view.budgetUsd ? `/${money(view.budgetUsd)}` : "") + total;
+	// Reserve the phase and numeric totals first. Only add the meter when this
+	// still leaves room for the model and the start of the goal.
+	const titleWidth = visibleWidth(title);
+	let room = width - titleWidth - visibleWidth(spend) - 2;
+	if (room < 0) return fit(title, width);
+	const modelWidth = visibleWidth(model);
+	// Long provider paths can yield their prefix. Keep auto (...) balanced.
+	const goalSpace = goal && modelWidth > 32 ? 15 : 0;
+	const keepPrefix = model.includes("(") || modelWidth + goalSpace <= room - 3;
+	const name = keepPrefix ? model : model.split("/").at(-1) || model;
+	if (view.budgetUsd && room >= visibleWidth(name) + 10 + (goal ? 9 : 0)) {
+		const ratio = view.costUsd / view.budgetUsd;
+		spend = `${bar(ratio, 6, ratio > 0.8 ? RED : GREEN)} ${spend}`;
+		room -= 7;
+	}
+	const badge = room >= 8 ? paint(truncateToWidth(name, room - 3, "…"), GRAY) + divider : "";
+	const right = badge + spend;
 	const leftWidth = width - visibleWidth(right) - 2;
-	return leftWidth < 10 ? fit(left, width) : `${fit(left, leftWidth)}  ${right}`;
+	const left = goal && leftWidth >= titleWidth + 6 ? title + divider + goal : title;
+	return `${fit(left, leftWidth)}  ${right}`;
 }
 
 /** The line under the header: live activity while busy, otherwise the status or the pending question. */

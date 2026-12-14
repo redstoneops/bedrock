@@ -491,3 +491,50 @@ it("separates a completed report from checks pending on the next candidate", () 
 	view.reset();
 	expect(panel()).not.toContain("PREVIOUS REPORT");
 });
+
+it("keeps the mode and spend legible when a model name competes for space", () => {
+	const view = new MissionView();
+	view.goal = "quick";
+	view.layout = "chat";
+	view.model = "auto (anthropic/claude-sonnet-5)";
+	for (const width of [60, 100]) {
+		const header = renderMission(view, width, 18)[0];
+		expect(stripVTControlCharacters(header)).toContain("Bedrock · quick");
+		expect(stripVTControlCharacters(header)).toContain("$0.00");
+		expect(visibleWidth(header)).toBe(width);
+	}
+	view.layout = "mission";
+	view.goal = "Review changes";
+	view.phase = "execute";
+	view.budgetUsd = 20;
+	view.model = "script/scripted";
+	const header = stripVTControlCharacters(renderMission(view, 60, 18)[0]);
+	expect(header).toContain("Bedrock · execute");
+	expect(header).toContain("script/scripted");
+	expect(header).toContain("$0.00/$20.00");
+});
+
+it("keeps the phase legible and aligns CJK model names within the header", () => {
+	const view = new MissionView();
+	view.model = "模型/蒸馏版";
+	const headline = (width: number) => renderMission(view, width, 18)[0];
+	expect(visibleWidth(headline(60))).toBe(60);
+	expect(stripVTControlCharacters(headline(60)).trimEnd()).toMatch(/模型\/蒸馏版$/);
+	view.phase = "execute";
+	view.goal = "Review changes";
+	view.budgetUsd = 20;
+	view.costUsd = 1.3;
+	view.model = `long-provider/${"模型".repeat(14)}`;
+	for (const width of [22, 36, 48, 60, 80, 120]) {
+		const header = headline(width);
+		const plain = stripVTControlCharacters(header);
+		expect(visibleWidth(header)).toBe(width);
+		expect(plain).toContain("Bedrock · execute");
+		if (width >= 36) expect(plain).toContain("$1.30/$20.00");
+		if (width >= 120) {
+			expect(plain).toContain("Review changes");
+			expect(plain).toContain("模型".repeat(14));
+			expect(plain).toContain("▱");
+		}
+	}
+});

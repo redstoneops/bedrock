@@ -37,7 +37,8 @@ The layout takes inspiration from the centered, width-aware
 
 Type `/` to see suggestions, or press Ctrl+P and search by name or description. Arrow keys
 move, Enter selects, Ctrl+U clears a search and Esc closes it. Search accepts multiple
-terms. When you select a command such as `/goal` or `/btw`, the picker keeps the full
+terms. Short windows show fewer options to keep the activity row, access mode and
+draft in view. The current selection follows a resize. When you select a command such as `/goal` or `/btw`, the picker keeps the full
 text of any large paste in your draft. Press Enter again to send it.
 Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
 
@@ -200,7 +201,9 @@ panel. Esc returns to the transcript. The elapsed time on running tools refreshe
 second even during silence. Each result contains at most 80 preview lines. The panel
 uses public labels and output previews and never expands raw argument objects.
 
-The header shows phase, goal, worker model and spend. The line below reserves space for a rotating
+The header shows phase, goal, worker model and spend. On narrow screens the phase
+and numeric totals take priority over the model name, goal preview and budget meter.
+The line below reserves space for a rotating
 indicator and total elapsed time, even during a long pause before the first token. **Thinking** means
 Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
 the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new

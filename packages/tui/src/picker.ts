@@ -33,6 +33,7 @@ export class Picker {
 	#items: SelectItem[];
 	#onPick: (value?: string) => void;
 	#rows: number;
+	#height: () => number;
 	#allowCustom: boolean;
 	#interruptHint?: () => string | undefined;
 	#matches = 0;
@@ -40,21 +41,27 @@ export class Picker {
 	constructor(
 		title: string,
 		items: readonly SelectItem[],
-		rows: number,
+		height: () => number,
 		onPick: (value?: string) => void,
 		options: PickerOptions = {},
 	) {
 		this.#title = title;
 		this.#query = options.initialQuery?.slice(0, 120) ?? "";
 		this.#items = [...items];
-		this.#rows = rows;
+		this.#height = height;
+		this.#rows = this.#visibleRows(false);
 		this.#onPick = onPick;
 		this.#allowCustom = options.allowCustom === true;
 		this.#interruptHint = options.interruptHint;
 		this.#list = this.#filteredList();
 	}
 
-	#filteredList(): SelectList {
+	#visibleRows(narrow: boolean): number {
+		// Borders, filter, scrolling counter and key hints. A narrow list adds a description row.
+		return Math.max(1, Math.min(10, this.#height() - (narrow ? 6 : 5)));
+	}
+
+	#filteredList(previous?: string): SelectList {
 		const rawQuery = this.#query.trim();
 		const query = rawQuery.toLowerCase();
 		const terms = query.split(/\s+/);
@@ -81,6 +88,10 @@ export class Picker {
 			});
 		}
 		const list = new SelectList(matches, this.#rows, theme, { minPrimaryColumnWidth: 20, maxPrimaryColumnWidth: 46 });
+		if (previous !== undefined) {
+			const index = matches.findIndex((item) => item.value === previous);
+			if (index >= 0) list.setSelectedIndex(index);
+		}
 		list.onSelect = (item) => this.#onPick(item.value);
 		list.onCancel = () => this.#onPick();
 		return list;
@@ -88,6 +99,12 @@ export class Picker {
 
 	render(width: number): string[] {
 		const inner = Math.max(0, width - 2);
+		const narrow = inner <= 40 && this.#height() >= 7;
+		const rows = this.#visibleRows(narrow);
+		if (this.#rows !== rows) {
+			this.#rows = rows;
+			this.#list = this.#filteredList(this.#list.getSelectedItem()?.value);
+		}
 		const title = `${fit(` ${this.#title}`, Math.max(0, inner - 1)).trimEnd()} `;
 		const filterPrompt = this.#allowCustom ? "Search or type a reply" : "Type to search";
 		const count = this.#query ? `${this.#matches} match${this.#matches === 1 ? "" : "es"}` : "";
@@ -100,7 +117,7 @@ export class Picker {
 			paint(`╭${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}╮`, REDSTONE),
 			`│${this.#query ? prompt : paint(prompt, GRAY)}${paint(extra, GRAY)}│`,
 			...this.#list.render(inner).map((line) => `│${fit(line, inner)}│`),
-			...(inner <= 40 && selected?.description ? [`│${fit(`  ${selected.description}`, inner)}│`] : []),
+			...(narrow && selected?.description ? [`│${fit(`  ${selected.description}`, inner)}│`] : []),
 			`│${fit(interrupt ? paint(interrupt, YELLOW) : paint(hint + (this.#query && inner >= 53 ? "   Ctrl+U clear" : ""), GRAY), inner)}│`,
 			paint(`╰${"─".repeat(inner)}╯`, REDSTONE),
 		].map((line) => fit(line, width));

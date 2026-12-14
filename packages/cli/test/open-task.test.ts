@@ -147,3 +147,11 @@ it("accepts a repair request in a folder with an unfinished package.json", () =>
 	expect(result.stdout + result.stderr).toContain("Could not read package.json");
 	expect(result.stdout).not.toContain("PASSED");
 });
+
+it("rejects a fractional worker count without creating a mission in the workspace", () => {
+	const result = run("--parallel=0.5", "Check a spreadsheet");
+	expect(result.status).toBe(2);
+	expect(result.stderr).toContain("--parallel expects a positive integer");
+	expect(result.stdout).toBe("");
+	expect(readdirSync(workspace)).toEqual([]);
+});

@@ -197,6 +197,40 @@ describe("apply_patch grammar", () => {
 		expect(update.kind === "update" && update.moveTo).toBe("b.ts");
 	});
 
+	it.each([
+		"*** End Patch\n*** Begin Patch\n*** Add File: new\n+after",
+		"*** End Patch\nother content",
+		"*** Update File: old\n@@",
+		"*** Update File: old\n unchanged",
+		"*** Update File: old\n@@\n@@\n-old\n+new",
+		"*** Update File: old\n*** Move to:  \n-old\n+new",
+		"*** Update File: old\n*** End of File\n+tail",
+		"*** Update File: old\n-old\n*** End of File\n+tail",
+		"*** Update File: old\n-old\n*** End of File\n*** End of File",
+		"*** Update File: old\n-old\n*** End of File\n@@\n+late",
+		"*** Update File:  \n-old\n+new",
+		"*** Add File:  \n+new",
+		"*** Delete File:  ",
+	])("rejects a malformed tail before touching a valid earlier file (%s)", async (body) => {
+		const ctx = context({ early: "keep", old: "old\n" });
+		const patch = `*** Begin Patch\n*** Delete File: early\n${body}\n*** End Patch`;
+		expect(parseApplyPatch(patch).ok).toBe(false);
+		const result = await createApplyPatchTool(ctx).execute("call", { patch });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "early"), "utf8")).toBe("keep");
+		expect(readFileSync(join(ctx.workspace, "old"), "utf8")).toBe("old\n");
+	});
+
+	it("keeps indented marker literals as context and permits spacing after an EOF anchor", async () => {
+		const ctx = context({ a: "*** End of File\nold\nnext\nold\n", b: "old\nnext\nold\n" });
+		const patch =
+			"*** Begin Patch\n*** Update File: a\n *** End of File\n-old\n+new\n*** Update File: b\n-old\n+new\n*** End of File\n\n*** End Patch\n";
+		const result = await createApplyPatchTool(ctx).execute("call", { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(ctx.workspace, "a"), "utf8")).toBe("*** End of File\nnew\nnext\nold\n");
+		expect(readFileSync(join(ctx.workspace, "b"), "utf8")).toBe("old\nnext\nnew\n");
+	});
+
 	it("rejects malformed patches with a useful message", () => {
 		expect(parseApplyPatch("*** Update File: a.ts")).toMatchObject({
 			ok: false,

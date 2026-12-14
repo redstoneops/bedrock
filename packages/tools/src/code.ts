@@ -63,10 +63,14 @@ function replaceSpans(source: string, edits: NonNullable<CodeParams["edits"]>): 
 		})
 		.sort((a, b) => a.start - b.start);
 
-	let cursor = 0;
-	for (const span of spans) {
-		if (span.start < cursor) throw new Error(`${span.label}: overlapping edits. Combine them into one replacement.`);
-		cursor = span.end;
+	for (let index = 1; index < spans.length; index++) {
+		const previous = spans[index - 1],
+			current = spans[index];
+		if (current.start < previous.end) {
+			throw new Error(
+				`${current.label}: overlapping edits with ${previous.label}. Combine them into one replacement.`,
+			);
+		}
 	}
 	return applyTextSpans(source, spans);
 }

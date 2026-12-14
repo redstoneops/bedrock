@@ -42,6 +42,54 @@ beforeEach(() => {
 afterEach(() => rmSync(ctx.workspace, { recursive: true, force: true }));
 
 describe("code", () => {
+	it("shows a short original row when the exact text differs and explains numbered input", async () => {
+		const source = "const start = 1;\n  return value ?? 0;\n// tail\n";
+		writeFileSync(file(), source);
+		const code = createCodeTool(ctx);
+		for (const [old, hint] of [
+			["  return value ?? 4;", "line 2"],
+			["2:  return value ?? 0;", "line-number prefixes"],
+		]) {
+			const result = await code.execute("missing", {
+				...base,
+				tag: contentTag(source),
+				edits: [{ old, new: "changed" }],
+			});
+			expect(result.isError).toBe(true);
+			expect(result.content[0]).toMatchObject({ text: expect.stringContaining(hint) });
+			expect(contents()).toBe(source);
+		}
+	});
+
+	it("keeps a missing-text hint short on a minified line", async () => {
+		const source = `const items = ${"0,".repeat(50000)}\n`;
+		writeFileSync(file(), source);
+		const result = await createCodeTool(ctx).execute("long", {
+			...base,
+			tag: contentTag(source),
+			edits: [{ old: "const items = 123", new: "new" }],
+		});
+		expect(result.isError).toBe(true);
+		expect(JSON.stringify(result.content).length).toBeLessThan(500);
+		expect(contents()).toBe(source);
+	});
+
+	it("identifies both original edit indexes after sorting overlapping replacements", async () => {
+		const result = await createCodeTool(ctx).execute("overlap", {
+			...edit,
+			edits: [
+				{ old: "pha", new: "X" },
+				{ old: "gamma", new: "Y" },
+				{ old: "alpha", new: "Z" },
+			],
+		});
+		expect(result.isError).toBe(true);
+		expect(result.content[0]).toMatchObject({
+			text: expect.stringContaining("edit 1: overlapping edits with edit 3"),
+		});
+		expect(contents()).toBe(original);
+	});
+
 	it("rejects malformed Unicode in all three editors before saving bytes", async () => {
 		const invalid = "bad\ud800";
 		const code = createCodeTool(ctx);

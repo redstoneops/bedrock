@@ -23,8 +23,10 @@ import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-work
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import { reviewChange } from "./diff.ts";
+import { applyTextSpans } from "./exact.ts";
 import { normalize, splitLines } from "./hashline.ts";
-import { failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
+import { saveEdits } from "./save-edits.ts";
+import { decodeSource, failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
 
 export type PatchOperation =
 	| { kind: "add"; path: string; lines: string[] }
@@ -377,10 +379,18 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
 			const resolved = resolveInside(ctx.workspace, params.path);
 			if (!resolved.ok) return failure(resolved.error);
-			const permission = ctx.sandbox.check({ tool: "edit", paths: [resolved.absolute] });
+			const request = { tool: "edit", paths: [resolved.absolute] };
+			const permission = ctx.sandbox.check(request);
 			if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
+				return failure(`not approved: ${permission.reason}`);
+			if (!params.old.isWellFormed() || !params.new.isWellFormed() || params.new.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			if (!existsSync(resolved.absolute)) return failure(`file not found: ${resolved.relative}`);
-			const before = normalize(readFileSync(resolved.absolute, "utf8"));
+			const decoded = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+			if (!decoded.ok) return failure(decoded.error);
+			const source = decoded.content;
+			const before = normalize(source);
 			const old = normalize(params.old);
 			if (old.length === 0) return failure("old text is empty");
 			const first = before.indexOf(old);
@@ -396,9 +406,15 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 					`the text occurs ${lineNumbers.length} times in ${resolved.relative} (at lines ${lineNumbers.slice(0, 8).join(", ")}); include more surrounding context`,
 				);
 			}
-			const after = before.slice(0, first) + normalize(params.new) + before.slice(first + old.length);
-			writeFileSync(resolved.absolute, after, "utf8");
-			const { preview, ...stat } = reviewChange(resolved.relative, before, after);
+			const after = applyTextSpans(source, [
+				{ start: first, end: first + old.length, replacement: normalize(params.new) },
+			]);
+			const { preview, ...stat } = reviewChange(resolved.relative, source, after);
+			try {
+				saveEdits([{ absolute: resolved.absolute, relative: resolved.relative, before: source, after }]);
+			} catch (error) {
+				return failure(`str_replace: ${(error as Error).message}`);
+			}
 			return {
 				content: [
 					{

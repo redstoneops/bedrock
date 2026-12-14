@@ -80,3 +80,6 @@ matches tie at the strongest available level, add context and retry.
 Context lines retain their original spacing and line endings, even when the
 patch uses looser whitespace. An update preserves the final newline convention.
 Deleting every row leaves a zero-byte file.
+
+`str_replace` requires one exact occurrence. Like `code`, it matches against the
+LF view and preserves the stored endings outside the changed text.

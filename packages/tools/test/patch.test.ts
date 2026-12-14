@@ -205,6 +205,35 @@ describe("apply_patch grammar", () => {
 });
 
 describe("str_replace", () => {
+	it("honors a denied replacement without changing bytes", async () => {
+		const ctx = context({ value: "before\n" });
+		ctx.sandbox = new Sandbox({ workspace: ctx.workspace, preset: "strict", autonomous: false });
+		ctx.onPermission = async () => false;
+		const result = await call(createStrReplaceTool(ctx), { path: "value", old: "before", new: "after" });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "value"), "utf8")).toBe("before\n");
+	});
+
+	it("rejects malformed text before attempting an exact replacement", async () => {
+		const ctx = context({ value: "before\n" });
+		const result = await call(createStrReplaceTool(ctx), { path: "value", old: "before", new: "bad\ud800" });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "value"), "utf8")).toBe("before\n");
+	});
+
+	it("preserves mixed line endings and comments around a multiline replacement", async () => {
+		const source = "// Ação 📚\r\na = 0\n// café\r\nb = 1\n// tail";
+		const ctx = context({ "a.py": source });
+		const result = await call(createStrReplaceTool(ctx), {
+			path: "a.py",
+			old: "a = 0\n// café",
+			new: "a = 2\n// café",
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ additions: 1, deletions: 1 });
+		expect(readFileSync(join(ctx.workspace, "a.py"), "utf8")).toBe(source.replace("a = 0", "a = 2"));
+	});
+
 	it("replaces a unique occurrence and refuses ambiguity with line numbers and closest hints", async () => {
 		const ctx = context({ "a.ts": "let a = 1;\nlet b = 1;\nfunction computeFast(n) {\n  return n * 2;\n}\n" });
 		const tool = createStrReplaceTool(ctx);

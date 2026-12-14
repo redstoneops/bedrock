@@ -1,6 +1,7 @@
 // @bedrock/cli: the bedrock command.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
@@ -20,6 +21,7 @@ import {
 	compareRuns,
 	createMissionRunner,
 	formatLabCost,
+	listPendingRuns,
 	listRuns,
 	loadRunById,
 	loadSuite,
@@ -28,7 +30,6 @@ import {
 	reportComparison,
 	reportRun,
 	runSuite,
-	saveRun,
 } from "@bedrock/lab";
 import {
 	defaultPlaybookPath,
@@ -70,6 +71,7 @@ import {
 	type Runtime,
 	readLine,
 } from "./runtime.ts";
+import { installScript, loadScript } from "./scripted.ts";
 import { createSideChat } from "./sidechat.ts";
 import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
@@ -100,9 +102,10 @@ Usage:
   bedrock sessions [--all]                 list sessions saved in ~/.sessions (and interrupted runs)
   bedrock fork [session-id]                fork a saved session for this project into a new branch
   bedrock proof [mission-id]               print the latest (or a given) proof of work
-  bedrock lab run [suite.json] [--attempts k] [--tags a,b]
-                                           run a benchmark suite with an independent holdout evaluator
-  bedrock lab runs                         list recorded lab runs
+  bedrock lab run [suite.json] [--attempts k] [--tags a,b] [--resume]
+                                           run a benchmark or resume the only matching partial run
+  bedrock lab resume <id> [suite.json]     resume an interrupted run with the same flags
+  bedrock lab runs                         list completed scores and pending progress
   bedrock lab compare <before> <after>     compare two saved runs with matched task inputs
   bedrock lab replay <plan.json>           review a recorded promotion decision offline
   bedrock lab tb <tasks-dir>               list Terminal-Bench tasks as Bedrock tasks
@@ -1271,11 +1274,18 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const runsDir = join(config.stateDir, "lab", "runs");
 	if (sub === "runs") {
 		let invalid = 0;
-		const runs = listRuns(runsDir, (id, message) => {
+		const skipped = (id: string, message: string) => {
 			invalid++;
 			process.stderr.write(`skipped lab run ${id}: ${message}\n`);
-		});
-		if (!runs.length) process.stdout.write(invalid ? "no readable lab runs\n" : "no lab runs yet\n");
+		};
+		const runs = listRuns(runsDir, skipped);
+		const pending = listPendingRuns(runsDir, skipped);
+		if (!runs.length && !pending.length)
+			process.stdout.write(invalid ? "no readable lab runs\n" : "no lab runs yet\n");
+		for (const item of pending)
+			process.stdout.write(
+				`partial  ${item.runId}  ${item.startedAt}  ${item.reusable}/${item.total} reusable  no score\n`,
+			);
 		for (const run of runs) process.stdout.write(`${run.runId}  ${run.finishedAt}\n${reportRun(run)}\n\n`);
 		return invalid ? 2 : 0;
 	}
@@ -1321,13 +1331,19 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 		process.stdout.write(`${tasks.length} tasks (they run inside their Docker images; use --isolation container)\n`);
 		return 0;
 	}
-	if (sub !== "run") {
+	if (
+		(sub !== "run" && sub !== "resume") ||
+		(sub === "run" && cli.positionals.length > 2) ||
+		(sub === "resume" && (!target || cli.positionals.length > 3 || cli.values.resume !== undefined))
+	) {
 		process.stderr.write(
-			"usage: bedrock lab run [suite.json] | bedrock lab runs | bedrock lab compare <before> <after> | bedrock lab replay <plan.json> | bedrock lab tb <dir>\n",
+			"usage: bedrock lab run [suite.json] [--resume] | bedrock lab resume <id> [suite.json] | bedrock lab runs | bedrock lab compare <before> <after> | bedrock lab replay <plan.json> | bedrock lab tb <dir>\n",
 		);
 		return 2;
 	}
-	const suitePath = target ?? join(workspace, "evals", "bedrock-hard", "suite.json");
+	const resume = sub === "resume" ? target : cli.values.resume === true;
+	const suitePath =
+		(sub === "resume" ? cli.positionals[2] : target) ?? join(workspace, "evals", "bedrock-hard", "suite.json");
 	if (!existsSync(suitePath)) {
 		process.stderr.write(`no suite at ${suitePath}\n`);
 		return 2;
@@ -1350,7 +1366,29 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const available = scripted
 		? ["script"]
 		: await prepareCatalog(probe.ai, (text) => process.stderr.write(`${text}\n`));
-	if (!scripted) probe.ai.resolve("worker");
+	const { model, effort, fallbacks } = probe.ai.resolve("worker");
+	const script = scripted ? loadScript(scripted) : undefined;
+	// Fingerprint the resolved worker and replay contents. Provider objects can
+	// carry paths and credentials. The faux provider randomizes its API ID.
+	const runnerId = createHash("sha256")
+		.update(
+			JSON.stringify({
+				version: VERSION,
+				available,
+				provider: model.provider,
+				id: model.id,
+				api: script ? undefined : model.api,
+				cost: model.cost,
+				context: model.contextWindow,
+				maxTokens: model.maxTokens,
+				effort,
+				fallbacks,
+				requested: str(cli.values.model),
+				script,
+			}),
+		)
+		.update(script ? installScript.toString() : prepareCatalog.toString())
+		.digest("hex");
 	const effective = probe.config;
 	if (scripted) {
 		effective.loop.advisor = false;
@@ -1359,13 +1397,26 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 	const run = await runSuite({
 		suite,
 		config: effective,
+		checkpoint: {
+			runsDir,
+			runnerId,
+			resume,
+			onOpen: ({ runId, reusable, total }) => {
+				process.stderr.write(
+					resume
+						? `  · resumed ${runId} · ${reusable}/${total} attempts reused\n`
+						: `  · checkpoint ${runId} · ${total} attempts · repeat with --resume after interruption\n`,
+				);
+			},
+		},
 		attempts: number(cli.values.attempts) ?? 1,
 		tags: str(cli.values.tags)?.split(","),
 		runner: createMissionRunner({
 			makeAi: (taskConfig) => {
 				// Each replay starts at step one, including repeat attempts of the same task.
-				if (scripted) return createAi(taskConfig, providerModels(), scripted);
-				const ai = new Ai({ config: taskConfig, models });
+				const replay = script ? providerModels() : undefined;
+				if (script && replay) installScript(replay, taskConfig, structuredClone(script));
+				const ai = new Ai({ config: taskConfig, models: replay ?? models });
 				ai.setAvailableProviders(available);
 				return ai;
 			},
@@ -1394,8 +1445,12 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 				`${attempt.taskId.padEnd(28)} ${attempt.finalState.padEnd(10)} ${result}  ${formatLabCost(attempt.costUsd)}\n`,
 			);
 		},
+	}).catch((error: unknown) => {
+		process.stderr.write(`bedrock lab ${sub}: ${error instanceof Error ? error.message : String(error)}\n`);
+		return undefined;
 	});
-	const dir = saveRun(runsDir, run);
+	if (!run) return 2;
+	const dir = join(runsDir, run.runId);
 	process.stdout.write(`\n${reportRun(run)}\nsaved: ${dir}\n`);
 	if (run.attempts.some((result) => result.error !== undefined) || run.observerErrors?.length) return 2;
 	return run.metrics.solved === run.metrics.tasks && run.metrics.falseCompletionRate === 0 ? 0 : 1;

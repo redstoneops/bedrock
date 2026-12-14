@@ -123,8 +123,8 @@ positive integers stop the run before any task is attempted. A failed preflight 
 produces a zero-task score.
 
 `--turns N` limits each worker. `--attempts K` repeats the complete task with a fresh
-workspace. When `BEDROCK_SCRIPT` is set, every attempt replays the same script from
-step one. The run records the scripted model and disabled advisor and red team, as
+workspace. When `BEDROCK_SCRIPT` is set, the CLI reads the script at launch.
+Each attempt starts again at step one. The run records the scripted model and disabled advisor and red team, as
 well as the actual turn cap and web setting. Replays test the harness without
 measuring a real model.
 
@@ -143,7 +143,8 @@ number of attempts.
 The run directory is reserved exclusively. Each new run ID includes a random
 suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
 `run.json` only after writing the attempt log and rejects existing IDs. A process
-killed during a write can leave an incomplete directory. `listRuns` ignores it.
+killed during a write can leave an incomplete directory. The SDK's `listRuns`
+returns published scores only.
 
 When reading a saved run, Bedrock matches each row of `attempts.jsonl` against
 `run.json`, checks the original plan when available and recalculates the metrics
@@ -155,10 +156,41 @@ local files. They do not authenticate the source of either file. Compare the
 which also rebuilds its summary from saved trials.
 
 `bedrock lab runs` lists every readable record and warns on stderr for each
-unreadable one. Exit code 2 signals an incomplete listing. Unpublished directories
-without `run.json` stay invisible. The SDK's `listRuns(dir)` fails on the first
-invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
+unreadable one. Exit code 2 signals an incomplete listing. Valid checkpoints appear
+as partial progress. Other directories without `run.json` stay invisible. The SDK's
+`listRuns(dir)` fails on the first invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
 diagnostics alongside the valid runs.
+
+## Recovering from a CLI interruption
+
+`bedrock lab run` saves progress automatically. Each fresh invocation gets a new
+ID. If the process stops, run the same command again with `--resume`. The CLI
+selects exactly one matching pending run or exits 2 without starting a new one.
+
+```sh
+bedrock lab run suite.json --attempts 2 --tags smoke
+bedrock lab runs
+bedrock lab run suite.json --attempts 2 --tags smoke --resume
+```
+
+If more than one run matches, choose an ID from `bedrock lab runs` and use
+`bedrock lab resume <id> suite.json --attempts 2 --tags smoke`. Supply the same
+suite and flags, including the original model, budget and worker limits.
+A different fixture, grader, resolved worker, scripted response sequence,
+configuration or Bedrock build can invalidate a pending run. Recovery never
+starts a fresh run on mismatch. Omit `--resume` for a new experiment.
+
+For example, after the first of two holdouts, `lab runs` shows progress like this.
+
+```text
+partial  run_example  2026-12-13T18:00:00.000Z  1/2 reusable  no score
+```
+
+The resumed command prints only new attempts. The final report covers both and
+retains the original ID. The [process test](../packages/lab/test/resume-cli.test.ts)
+uses a scripted worker and an external counter. It kills the CLI after the first
+verdict, checks that changed settings or responses stop recovery, then verifies
+one invocation per holdout and one published run.
 
 ## Checking experiment identity
 

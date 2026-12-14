@@ -22,7 +22,8 @@ to enable protection for this project. See [Integrity and security](security.md)
 
 Type `/` to see suggestions, or press Ctrl+P and search by name or description. Arrow keys
 move, Enter selects, Ctrl+U clears a search and Esc closes it. Search accepts multiple
-terms. When you select a command such as `/goal` or `/btw`, the picker keeps the full
+terms. Short windows show fewer options to keep the activity row, access mode and
+draft in view. The current selection follows a resize. When you select a command such as `/goal` or `/btw`, the picker keeps the full
 text of any large paste in your draft. Press Enter again to send it.
 Try `/help provider` for a shorter list, or `/shortcuts` for keyboard controls.
 

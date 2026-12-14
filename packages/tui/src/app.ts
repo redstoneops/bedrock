@@ -72,6 +72,7 @@ export class MissionApp {
 	readonly #sideEditor: Editor;
 	readonly #recent = new Set<string>();
 	#replyEditor?: Editor;
+	#editorRows = 3;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
 	#answer?: (text: string | undefined) => void;
@@ -124,8 +125,8 @@ export class MissionApp {
 		// Reserve exactly as many rows as the editor currently needs (supports multi-line & autocomplete).
 		this.cockpit.rows = () => {
 			const width = Math.max(20, this.terminal.columns || 80);
-			const editorRows = Math.max(3, (this.#replyEditor ?? this.editor).render(width).length);
-			return Math.max(6, this.terminal.rows - editorRows);
+			this.#editorRows = Math.max(3, (this.#replyEditor ?? this.editor).render(width).length);
+			return Math.max(6, this.terminal.rows - this.#editorRows);
 		};
 		this.tui.addChild(this.cockpit);
 		this.tui.addChild(this.editor);
@@ -289,13 +290,21 @@ export class MissionApp {
 				this.#nextQuestion();
 			};
 			const cancel = () => close();
-			const picker = new Picker(title, items, Math.max(1, Math.min(10, this.terminal.rows - 7)), close, {
+			// A centered picker needs the same space above and below. Leave the
+			// editor and access row visible even after a resize.
+			const height = () => this.terminal.rows - 2 * (this.#editorRows + 1);
+			const picker = new Picker(title, items, height, close, {
 				...pickerOptions,
 				interruptHint: () =>
 					this.view.interruptHint ??
 					(!this.#asking && this.#askWaiters.length ? " Question waiting · Esc to answer" : undefined),
 			});
-			const overlay = this.tui.showOverlay(picker, { width: "85%", maxHeight: "95%", anchor: "center" });
+			const overlay = this.tui.showOverlay(picker, {
+				width: "85%",
+				minWidth: 72,
+				maxHeight: "95%",
+				anchor: "center",
+			});
 			this.#closePicker = cancel;
 			signal?.addEventListener("abort", cancel, { once: true });
 		});

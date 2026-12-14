@@ -145,3 +145,84 @@ it("keeps an explicit exit command available while cancellation is pending", ({ 
 	for (const key of "/quit\r") terminal.type(key);
 	expect(exited).toBe(true);
 });
+
+it("preserves the live status, access and selection while resizing an unfiltered menu", async ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(100, 32);
+	const app = new MissionApp({ terminal, tickMs: 0, layout: "chat" });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.view.access = "LOCAL · no sandbox";
+	app.setBusy(true);
+	app.editor.setText("Keep my draft");
+	const items = Array.from({ length: 25 }, (_, i) => ({ label: `Route ${i}`, value: String(i) }));
+	const answer = app.choose("Choose route", items);
+	for (let i = 0; i < 12; i++) terminal.type("\x1b[B");
+	for (const [cols, rows] of [
+		[100, 32],
+		[60, 18],
+		[100, 32],
+	]) {
+		terminal.resize(cols, rows);
+		app.tui.renderNow(true);
+		const text = terminal.screen().join("\n");
+		expect(text).toContain("Thinking");
+		expect(text).toContain("LOCAL · no sandbox");
+		expect(text).toContain("→ Route 12");
+		expect(text).toContain("Keep my draft");
+	}
+	terminal.type("\r");
+	await expect(answer).resolves.toBe("12");
+});
+
+it("keeps long command pickers clear of a three-line draft in a small window", ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: 0, layout: "chat" });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setBusy(true);
+	app.view.access = "LOCAL · no sandbox";
+	app.editor.setText("Review costs\nFollow up\nTest changes");
+	terminal.type("\x10");
+	app.tui.renderNow(true);
+	const text = terminal.screen().join("\n");
+	expect(text).toContain("Thinking");
+	expect(text).toContain("Bedrock · commands");
+	expect(text).toContain("LOCAL · no sandbox");
+	expect(text).toContain("Review costs");
+	expect(text).toContain("Test changes");
+});
+
+it("keeps a filtered choice and the prompt through a narrow resize", async ({ onTestFinished }) => {
+	const terminal = new VirtualTerminal(100, 32);
+	const app = new MissionApp({ terminal, tickMs: 0, layout: "chat" });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.view.access = "LOCAL · no sandbox";
+	app.editor.setText("Continue here");
+	const answer = app.choose(
+		"Providers",
+		Array.from({ length: 25 }, (_, i) => ({
+			value: `id${i}`,
+			label: `Provider ${i}`,
+			description: "Connect locally",
+		})),
+	);
+	terminal.type("local");
+	for (let i = 0; i < 4; i++) terminal.type("\x1b[B");
+	for (const [cols, rows] of [
+		[40, 16],
+		[60, 18],
+		[100, 32],
+	]) {
+		terminal.resize(cols, rows);
+		app.tui.renderNow(true);
+		const text = terminal.screen().join("\n");
+		expect(text).toContain("local");
+		expect(text).toContain("→ Provider 4");
+		expect(text).toContain("LOCAL · no sandbox");
+		expect(text).toContain("Continue here");
+		if (cols === 60) expect(terminal.screen().find((row) => row.includes("Providers"))).toMatch(/^╭.*╮$/);
+	}
+	terminal.type("\r");
+	await expect(answer).resolves.toBe("id4");
+});

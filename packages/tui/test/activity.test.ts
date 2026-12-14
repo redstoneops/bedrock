@@ -157,3 +157,104 @@ it("leaves the clock running once per second with reduced motion", () => {
 		app.stop();
 	}
 });
+
+it("samples reply counts on the existing ticker while text keeps streaming", () => {
+	vi.useFakeTimers();
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: FRAME_MS });
+	app.start();
+	try {
+		app.apply(start);
+		const stream = (text: string, append = true) =>
+			app.apply({ type: "assistant_delta", missionId, workerId, text, append, at: "t" });
+		const screen = () => {
+			app.tui.renderNow(true);
+			return terminal.screen().join("\n");
+		};
+		app.apply({ type: "worker_activity", missionId, workerId, activity: "responding", at: "t" });
+		stream("", false);
+		expect(screen()).toContain("Waiting for first text");
+		stream("Hello");
+		expect(screen()).toContain("5 chars");
+		stream(" world");
+		expect(screen()).toContain("Hello world");
+		expect(screen()).toContain("5 chars");
+		vi.advanceTimersByTime(FRAME_MS);
+		expect(screen()).toContain("11 chars");
+		stream("Next", false);
+		expect(screen()).toContain("4 chars");
+	} finally {
+		app.stop();
+	}
+});
+
+it("times side replies independently even with animation off and main work in progress", ({ onTestFinished }) => {
+	vi.useFakeTimers();
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: 0 });
+	onTestFinished(() => app.stop());
+	app.start();
+	app.setBusy(true);
+	vi.advanceTimersByTime(50_000);
+	terminal.type("\x0f");
+	app.setSideChatBusy(true);
+	const screen = () => {
+		app.tui.renderNow(true);
+		return terminal.screen().join("\n");
+	};
+	expect(screen()).toContain("SIDE CHAT ● · 0s");
+	vi.advanceTimersByTime(2300);
+	expect(screen()).toContain("SIDE CHAT ● · 2s");
+	app.setSideChatBusy(true);
+	expect(screen()).toContain("SIDE CHAT ● · 0s");
+	app.setSideChatBusy(false);
+	expect(screen()).not.toContain("SIDE CHAT ● ·");
+});
+
+it("keeps a pending side reply visible after closing the pane without borrowing a main timer", ({ onTestFinished }) => {
+	vi.useFakeTimers();
+	const terminal = new VirtualTerminal(60, 18);
+	const app = new MissionApp({ terminal, tickMs: 0 });
+	onTestFinished(() => app.stop());
+	app.start();
+	const screen = () => {
+		app.tui.renderNow(true);
+		return terminal.screen().join("\n");
+	};
+	terminal.type("\x0f");
+	app.setSideChatBusy(true);
+	for (const key of "/sidechat close\r") terminal.type(key);
+	expect(app.view.sideChat.open).toBe(false);
+	vi.advanceTimersByTime(2400);
+	expect(screen()).toContain("SIDE CHAT · 2s");
+	expect(screen()).toContain("/sidechat");
+	app.setBusy(true);
+	vi.advanceTimersByTime(1000);
+	expect(screen()).toContain("Thinking · 1s");
+	expect(screen()).toContain("SIDE CHAT · 3s");
+	app.setSideChatBusy(false);
+	expect(screen()).not.toContain("SIDE CHAT ·");
+	app.setBusy(false, "ready");
+	expect(screen()).toContain("ready");
+});
+
+it.for(["assistant", "notice"] as const)(
+	"announces an unseen %s once without exposing the text",
+	(role, { onTestFinished }) => {
+		const terminal = new VirtualTerminal(60, 18);
+		const app = new MissionApp({ terminal, tickMs: 0 });
+		onTestFinished(() => app.stop());
+		app.start();
+		app.view.sideChat.messages.push({ role: "user", text: "Summarize" });
+		app.setSideChatBusy(true);
+		app.view.sideChat.messages.push({ role, text: "PRIVATE_BODY" });
+		app.setSideChatBusy(false);
+		const row = () => status(app.view, 0, 60);
+		expect(row()).toContain(role === "assistant" ? "reply ready" : "new notice");
+		expect(row()).toContain("/sidechat");
+		expect(row()).not.toContain("PRIVATE_BODY");
+		terminal.type("\x0f");
+		for (const key of "/sidechat close\r") terminal.type(key);
+		expect(row()).not.toContain("SIDE CHAT");
+	},
+);

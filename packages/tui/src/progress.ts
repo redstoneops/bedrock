@@ -39,10 +39,18 @@ function totals(view: MissionView): string {
 	return `${count(calls, "call")} · ${count(edits, "edit")}`;
 }
 
-function waiting(view: MissionView): string {
+function waiting(view: MissionView, now: number): string {
 	if (view.modelActivity === "coding") return "Preparing an edit";
-	if (view.modelActivity === "retrying") return "Waiting for the provider to retry";
-	if (view.modelActivity === "responding") return "Receiving the answer";
+	if (view.modelActivity === "retrying") {
+		if (!view.progress.retries) return "Retrying provider request";
+		const elapsed = Math.max(0, Math.floor((now - view.progress.retryStartedAt) / 1000));
+		return `Provider retry · ${elapsed}s elapsed`;
+	}
+	if (view.modelActivity === "responding") {
+		const reply = view.progress.reply;
+		const chars = reply?.displayed ?? reply?.chars;
+		return chars ? `Receiving reply · ${count(chars, "char")}` : "Waiting for first text";
+	}
 	if (view.gate.length && view.phase === "verify") return "Running independent checks";
 	if (!view.modelActivity && view.phase !== "execute" && view.layout === "mission") return "Preparing the workspace";
 	return "Waiting for the model";
@@ -51,7 +59,9 @@ function waiting(view: MissionView): string {
 /** Only a tool's public target and purpose appear here. Its output belongs in the transcript. */
 export function progressDetail(view: MissionView, width: number, now = Date.now()): string {
 	const active = view.activity();
-	const last = view.progress.recent[0];
+	const current =
+		view.modelActivity === "responding" || view.modelActivity === "retrying" || view.modelActivity === "coding";
+	const last = current ? undefined : view.progress.recent[0];
 	const action = active ?? last;
 	const quiet = Math.floor((now - view.progress.updatedAt) / 1000);
 	const stale = quiet >= 12;
@@ -64,7 +74,7 @@ export function progressDetail(view: MissionView, width: number, now = Date.now(
 	const room = Math.max(4, width - (showSuffix ? visibleWidth(suffix) + 2 : 0));
 	const lead = active ? paint("╰ Running  ", CYAN) : last ? paint("╰ Last  ", GRAY) : paint("╰ ", GRAY);
 	const why = active?.reason ? paint(` · ${toolText(active.reason)}`, DIM) : "";
-	const text = action ? `${toolText(action.label)}${why}` : paint(waiting(view), DIM);
+	const text = action ? `${toolText(action.label)}${why}` : paint(waiting(view, now), DIM);
 	const label = truncateToWidth(lead + text, room, "…");
 	if (stale && !showSuffix) return truncateToWidth(suffix, width, "…");
 	return showSuffix ? label + " ".repeat(width - visibleWidth(label) - visibleWidth(suffix)) + suffix : label;
@@ -74,8 +84,9 @@ export function progressPanel(view: MissionView, width: number): string[] {
 	const { checks, recent, errors } = view.progress;
 	const result = view.proof ? resultLabel(view.proof) : view.busy ? "Working" : "Idle";
 	const lines = [
-		`${paint(view.layout === "chat" ? "Quick" : "Mission", BOLD)} · ${result}   ${totals(view)} · ${count(errors, "error")}`,
+		`${paint(view.layout === "chat" ? "Quick" : "Mission", BOLD)} · ${result}   ${totals(view)} · ${count(errors, "tool error")}`,
 	];
+	if (view.progress.retries) lines.push(`Provider retries: ${view.progress.retries}`);
 	const goal = view.layout === "chat" ? view.conversation.findLast((line) => line.kind === "user")?.text : view.goal;
 	if (goal) lines.push(paint(truncateToWidth(toolText(goal).replace(/\s+/g, " "), width, "…"), DIM));
 	const section = (name: string) => lines.push("", paint(name, CYAN + BOLD));

@@ -119,15 +119,32 @@ export function renderHeader(view: MissionView, width: number): string {
 	return `${fit(left, leftWidth)}  ${right}`;
 }
 
+function sideTime(view: MissionView, now: number): string {
+	const { busy, startedAt } = view.sideChat;
+	return busy && startedAt !== undefined ? ` · ${duration(Math.max(0, now - startedAt))}` : "";
+}
+
 /** The line under the header: live activity while busy, otherwise the status or the pending question. */
 export function renderStatus(view: MissionView, width: number, now = Date.now()): string {
 	if (view.interruptHint) return fit(paint(view.interruptHint, `${BOLD}${YELLOW}`), width);
 	if (view.question) return fit(paint(`? ${view.question}`, `${BOLD}${YELLOW}`), width);
-	if (!view.busy && view.sideChat.open && view.sideChat.focus === "sidechat") {
-		return fit(
-			`${paint("SIDE CHAT", `${BOLD}${CYAN}`)} ${DIM}· parallel read-only (main: idle) · Ctrl+O main · Esc back · /sidechat close${RESET}`,
-			width,
-		);
+	const { open, busy, unread } = view.sideChat;
+	const backgroundSide = !open && (busy || unread);
+	const sideLabel = unread ? (unread === "assistant" ? " · reply ready" : " · new notice") : sideTime(view, now);
+	if (backgroundSide && !view.busy && !view.accountPending) {
+		const icon = busy ? spinner(view, now, view.sideChat.startedAt) : paint("◆", AMBER);
+		const title = `${icon} ${paint("SIDE CHAT", BOLD)}${sideLabel}  ${paint("/sidechat", CYAN)}`;
+		return fit(`${title}  ${paint(view.status, DIM)}`, width);
+	}
+	if (!view.busy && open && view.sideChat.focus === "sidechat") {
+		const title = paint("SIDE CHAT", BOLD + CYAN);
+		const controls = [
+			" · parallel read-only (main: idle) · Ctrl+O main · Esc back · /sidechat close",
+			" · read-only (main: idle) · Ctrl+O main · Esc back",
+			" · Ctrl+O main · Esc back",
+			" · Ctrl+O",
+		].find((hint) => visibleWidth(title) + visibleWidth(hint) <= width);
+		return fit(title + paint(controls ?? "", DIM), width);
 	}
 	if (!view.busy || view.accountPending) return fit(paint(view.status, DIM), width);
 	if (view.interrupted) return fit(paint("Stopping…", YELLOW), width);
@@ -157,7 +174,11 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 			`${running.length} worker${running.length > 1 ? "s" : ""} · turn ${Math.max(...running.map((worker) => worker.turns))}`,
 		);
 	const meta = parts.length ? `  ${paint(parts.join(" · "), DIM)}` : "";
-	const status = live + meta;
+	let status = live + meta;
+	if (backgroundSide) {
+		const side = `  SIDE CHAT${sideLabel}`;
+		if (visibleWidth(status) + visibleWidth(side) <= width) status += paint(side, DIM);
+	}
 	// Leave the action, clock and worker counts untouched. The signal stays
 	// anchored to the right when a label or a number changes length.
 	const roomForText = width - WIRE_WIDTH - 2;
@@ -560,8 +581,9 @@ function renderSideChatMarkdown(entry: { text: string }, width: number): string[
 /** Renders the parallel read-only Side Chat pane, newest messages at the bottom. */
 export function renderSideChat(view: MissionView, width: number, height: number, now = Date.now()): string[] {
 	const focused = view.sideChat.focus === "sidechat";
-	const spin = view.sideChat.busy ? `${spinner(view, now)} ` : "";
-	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}`;
+	const spin = view.sideChat.busy ? `${spinner(view, now, view.sideChat.startedAt)} ` : "";
+	const clock = sideTime(view, now);
+	const titleLeft = `${spin}${paint("SIDE CHAT", `${BOLD}${focused ? CYAN : GRAY}`)}${focused ? paint(" ●", GREEN) : ""}${clock ? paint(clock, GRAY) : ""}`;
 	const divider = paint("─".repeat(Math.max(1, width)), focused ? CYAN : GRAY);
 	const bodyHeight = Math.max(1, height - 2);
 	const content: string[] = [];
@@ -594,7 +616,7 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 			}
 		}
 	}
-	if (view.sideChat.busy) content.push(paint(" · thinking about task context…", DIM));
+	if (view.sideChat.busy) content.push(paint(" · Waiting for a reply…", DIM));
 	if (content.at(-1) === "") content.pop();
 	const scroll = Math.min(view.sideChat.scroll ?? 0, Math.max(0, content.length - bodyHeight));
 	view.sideChat.pageSize = bodyHeight;
@@ -602,7 +624,12 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	const end = content.length - scroll;
 	const visible = content.slice(Math.max(0, end - bodyHeight), end);
 	while (visible.length < bodyHeight) visible.push("");
-	const hint = scroll ? `↓ ${scroll} · End` : width >= 50 ? "PgUp/PgDn · Ctrl+O · /sidechat close" : "PgUp · Ctrl+O";
+	const longHint = "PgUp/PgDn · Ctrl+O · /sidechat close";
+	const hint = scroll
+		? `↓ ${scroll} · End`
+		: width > visibleWidth(titleLeft) + visibleWidth(longHint)
+			? longHint
+			: "PgUp · Ctrl+O";
 	const titleWidth = Math.max(visibleWidth(titleLeft), width - visibleWidth(hint) - 1);
 	const titleRow = `${fit(titleLeft, titleWidth)} ${paint(hint, DIM)}`;
 	return [titleRow, divider, ...visible].slice(0, height).map((line) => fit(line, width));

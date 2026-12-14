@@ -145,6 +145,7 @@ export class MissionApp {
 		if (focus === this.view.sideChat.focus || this.#replyEditor) return;
 		this.tui.removeChild(this.editor);
 		this.view.sideChat.focus = focus;
+		if (focus === "sidechat") this.view.sideChat.unread = undefined;
 		this.tui.addChild(this.editor);
 		this.tui.setFocus(this.editor);
 	}
@@ -195,14 +196,29 @@ export class MissionApp {
 			if (this.#ticker) clearInterval(this.#ticker);
 			this.#ticker = undefined;
 		} else if (!this.#ticker) {
-			this.#ticker = setInterval(() => this.tui.requestRender(), tick);
+			this.#ticker = setInterval(() => {
+				// pi-tui repaints the entire span between the first and last changed rows.
+				// Update the counter with the clock so a delta can redraw just the transcript.
+				const reply = this.view.progress.reply;
+				if (reply) reply.displayed = reply.chars;
+				this.tui.requestRender();
+			}, tick);
 			this.#ticker.unref?.();
 		}
 	}
 
 	setSideChatBusy(busy: boolean): void {
-		if (this.view.sideChat.busy !== busy) this.#interrupt.reset();
-		this.view.sideChat.busy = busy;
+		const side = this.view.sideChat;
+		if (side.busy !== busy) this.#interrupt.reset();
+		if (busy || !side.messages.length) side.unread = undefined;
+		else if (side.busy && !side.open) {
+			// A cancellation leaves the user message last, with nothing new to read.
+			const role = side.messages.at(-1)?.role;
+			if (role === "assistant" || role === "notice") side.unread = role;
+		}
+		side.busy = busy;
+		// A new side question can replace a pending one without an idle transition.
+		side.startedAt = busy ? Date.now() : undefined;
 		this.#syncTicker();
 		this.tui.requestRender();
 	}
@@ -225,6 +241,8 @@ export class MissionApp {
 		if (event.type === "mission_start") this.view.reset();
 		if (event.type === "mission_finish") this.#interrupt.reset();
 		this.view.apply(event);
+		const reply = this.view.progress.reply;
+		if (this.#ticker && event.type === "assistant_delta" && reply && !reply.displayed) reply.displayed = reply.chars;
 		const panel = this.view.panel;
 		if (panel?.toolsQuery !== undefined && (event.type === "tool_call" || event.type === "tool_progress"))
 			panel.toolsWidth = undefined;
@@ -593,6 +611,7 @@ export class MissionApp {
 				} else if (arg === "clear") {
 					this.view.sideChat.scroll = 0;
 					this.view.sideChat.messages = [];
+					this.view.sideChat.unread = undefined;
 				} else if (arg === "main") {
 					if (this.view.sideChat.open) this.#focusChat("main");
 				} else if (arg) {

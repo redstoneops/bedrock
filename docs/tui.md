@@ -96,6 +96,12 @@ header while the mission runs. Side Chat opens a second pane on demand. Press Ct
 switch between the main prompt and Side Chat. Each keeps its own unsent text, cursor
 position and undo history. Page Up and Page Down scroll the focused transcript.
 End returns that pane to its latest message. Esc in Side Chat returns to the main prompt.
+Each pending side reply has an independent clock, including with reduced motion.
+`/sidechat close` hides the pane and leaves the request running. While the main
+prompt is idle, the activity row keeps the timer and the `/sidechat` shortcut
+visible until the reply arrives. A small label announces a new reply or notice
+without showing its contents. Reopen the pane to read the message and clear the
+label. During a main task the side status shares the activity row when it fits.
 
 ```
 ◆ Bedrock · execute · <goal>                                    ◆ auto · ▰▱▱▱▱▱ $0.42/$20.00
@@ -210,11 +216,18 @@ uses public labels and output previews and never expands raw argument objects.
 
 The header shows phase, goal, worker model and spend. On narrow screens the phase
 and numeric totals take priority over the model name, goal preview and budget meter.
-The line below reserves space for a rotating
-indicator and total elapsed time, even during a long pause before the first token. **Thinking** means
-Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
-the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new
-attempt. Private reasoning stays out of the indicator.
+The activity row keeps a rotating indicator and the total elapsed time visible
+through long pauses. **Thinking** means Bedrock is waiting for the model.
+**Responding** marks the start of a public text block. The detail row indicates
+when the first text is still pending, then counts Unicode code points received
+in that block. Each worker has its own counter. The transcript updates as text
+arrives and the counter refreshes with the clock.
+
+**Composing code** means the model is preparing an edit. **Running** shows the
+tool name. **Retrying** times the current recovery from the public retry event.
+`/progress` counts these events across workers separately from tool errors. The
+counts remain available after the turn and reset on the next one. Private reasoning
+and raw tool arguments stay out of the indicator.
 
 When there is room, a signal travels back and forth on a short wire beside the clock.
 It indicates ongoing work. Its position says nothing about how much work remains.

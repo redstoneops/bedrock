@@ -148,7 +148,13 @@ remain short. A previously truncated snapshot cannot recover the missing text.
 - Running `bedrock --resume` (or `bedrock quick --resume`) inside a project directory opens an
   interactive picker listing every saved session for that directory. Headless `bedrock quick --no-tui --resume`
   continues the latest quick session, and `bedrock run --resume` restores mission archive checkpoints.
+- Quick estimates context size from compacted messages when the original token counts are
+  unavailable. If a provider rejects a turn, Quick records `failed` and headless runs exit 1.
+  An interrupted headless run exits 130.
 - `/resume [session-id]` and `/fork [title|session-id]` open the selected session in its own mode.
   Switching between Quick and Mission Control keeps selected skills and waits for input.
   The original command line prompt runs only once.
+- Each new mission gets its own archive. After resuming an unfinished mission, press Enter to
+  continue under the same session ID. Changing the goal starts a separate mission. Use `/fork`
+  to give an alternative a title and a link back to the original session.
 - `bedrock sessions [--all]` lists saved sessions and `bedrock fork [session-id]` forks from the shell.

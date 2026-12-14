@@ -47,6 +47,23 @@ export interface QuickSessionOptions {
 	web?: WebToolsOptions;
 }
 
+function restoreMessage(input: { role: string }): AgentMessage {
+	const message = input as AgentMessage;
+	if (message.role !== "assistant" || message.usage) return message;
+	// Compact archives omit usage. Zero asks pi-ai to estimate the restored context from its text.
+	return {
+		...message,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
+}
+
 /** A multi-turn quick-mode conversation. */
 export class QuickSession {
 	readonly agent: Agent;
@@ -85,7 +102,7 @@ export class QuickSession {
 				model: resolved.model,
 				thinkingLevel: resolved.effort === "off" ? "off" : (resolved.effort as "low" | "medium" | "high"),
 				tools,
-				...(options.initialMessages?.length ? { messages: options.initialMessages as AgentMessage[] } : {}),
+				...(options.initialMessages?.length ? { messages: options.initialMessages.map(restoreMessage) } : {}),
 			},
 			streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
 		});
@@ -104,6 +121,16 @@ export class QuickSession {
 
 	get busy(): boolean {
 		return this.agent.state.isStreaming;
+	}
+
+	/** pi-agent-core resolves the prompt even when the provider returned a terminal error. */
+	get lastTurnStatus(): "failed" | "cancelled" | "finished" {
+		const last = this.agent.state.messages.at(-1);
+		if (last?.role === "assistant") {
+			if (last.stopReason === "error") return "failed";
+			if (last.stopReason === "aborted") return "cancelled";
+		}
+		return "finished";
 	}
 
 	/** Sends a message: a new prompt when idle, steering when a turn is running. */

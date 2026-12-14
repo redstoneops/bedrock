@@ -15,14 +15,23 @@ afterEach(() => {
 
 const localModel = ["--model", "ollama/session-test"];
 
-function terminal(provider: "script" | "local" = "script") {
+function terminal(provider: "script" | "local" = "script", tokensPerSecond?: number) {
 	const home = mkdtempSync(join(tmpdir(), "bedrock-session-home-"));
 	const workspace = mkdtempSync(join(tmpdir(), "bedrock-session-work-"));
 	roots.push(home, workspace);
 	const sessions = join(home, ".sessions");
 	const script = join(home, "script.json");
 	const trace = join(home, "requests.jsonl");
-	writeFileSync(script, JSON.stringify({ steps: [{ text: "Scripted answer" }] }));
+	writeFileSync(
+		script,
+		JSON.stringify({
+			steps: [
+				{ text: tokensPerSecond ? "Scripted answer. ".repeat(40) : "Scripted answer" },
+				{ text: "A second scripted answer" },
+			],
+			tokensPerSecond,
+		}),
+	);
 
 	// Pipes carry deterministic key sequences. The CLI and pi-tui still drive the whole interactive lifecycle.
 	const run = async (args: string[], steps: [string, string][] = [], expectedCode = 0) => {
@@ -273,5 +282,70 @@ describe("session continuity in the CLI", () => {
 		);
 		expect(app.requests()).toHaveLength(1);
 		expect(app.load(app.list()[0].sessionId)).toEqual(original);
+	});
+
+	it("leaves the right cost and history on each side of a live fork", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Base of the chat");
+		await app.run(
+			["quick", "--resume", "Inspect it"],
+			[
+				["ready · /help", "/fork Alternative\r"],
+				["forked live session", "Try another way\r"],
+				["ready · /help", "/quit\r"],
+			],
+		);
+		const parent = app.load(source.meta.sessionId);
+		expect(parent?.meta.costUsd).toBe(source.meta.costUsd);
+		expect(parent?.meta.status).toBe("finished");
+		expect(parent?.meta.turns).toBe(2);
+		const branch = app.list().find((entry) => entry.parentSessionId === source.meta.sessionId);
+		expect(branch?.title).toBe("Alternative");
+		expect(branch?.createdAt).not.toBe(source.meta.createdAt);
+		expect(branch?.turns).toBe(3);
+		expect(branch?.forkedFromMessages).toBe(parent?.messages.length);
+		expect(branch?.costUsd).toBe(0);
+	});
+
+	it("keeps prior spending and fork metadata through a headless continuation", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Important context");
+		await app.run(["quick", "--no-tui", "--resume", "Review"]);
+		const parent = app.load(source.meta.sessionId);
+		expect(parent?.meta.costUsd).toBe(source.meta.costUsd);
+		await app.run(["fork", source.meta.sessionId]);
+		await app.run(["quick", "--no-tui", "--resume", "Review alternative"]);
+		const fork = app.list()[0];
+		expect(fork.parentSessionId).toBe(source.meta.sessionId);
+		expect(fork.forkedFromMessages).toBe(parent?.messages.length);
+		expect(fork.costUsd).toBe(0);
+		expect(app.load(source.meta.sessionId)).toEqual(parent);
+	});
+
+	it("keeps the cancelled status on exit after an interrupted Quick turn", async () => {
+		const app = terminal("script", 12);
+		await app.run(
+			["quick", "Check the cache"],
+			[
+				["Scripted", "\x03\x03"],
+				["interrupted · type another prompt", "/quit\r"],
+			],
+		);
+		expect(app.list()[0].status).toBe("cancelled");
+	});
+
+	it("treats an unknown saved session ID as a failed lookup and keeps the current chat", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Working chat");
+		await app.run(
+			["quick"],
+			[
+				["Bedrock", `/resume ${source.meta.sessionId}\r`],
+				["Working chat", "/fork ses_not_found\r"],
+				["No unique session", "/quit\r"],
+			],
+		);
+		expect(app.list()).toHaveLength(1);
+		expect(app.load(source.meta.sessionId)).toEqual(source);
 	});
 });

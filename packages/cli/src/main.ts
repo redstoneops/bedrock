@@ -882,9 +882,10 @@ async function quickMode(
 						updatedAt: new Date().toISOString(),
 						model: `${model.provider}/${model.id}`,
 						turns: (resumedPayload?.meta.turns ?? 0) + 1,
-						costUsd: runtime.ai.cost.usd,
+						costUsd: (resumedPayload?.meta.costUsd ?? 0) + runtime.ai.cost.usd,
 						status,
 						parentSessionId: resumedPayload?.meta.parentSessionId,
+						forkedFromMessages: resumedPayload?.meta.forkedFromMessages,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
 					transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
@@ -910,13 +911,16 @@ async function quickMode(
 		let turnGeneration = 0;
 		let activeSessionId: string = runtime.sessionId;
 		let activeTitle = "";
-		let activeParentId: string | undefined;
+		let origin: GlobalSessionMeta | undefined;
+		// Runtime spend spans chats. Charge only the delta since this chat was selected.
+		let startingSpend = runtime.ai.cost.usd;
+		const chatCost = () => (origin?.costUsd ?? 0) + Math.max(0, runtime.ai.cost.usd - startingSpend);
 		let createdAt = new Date().toISOString();
 		let turns = 0;
-		const persistQuick = (status: GlobalSessionStatus = "active"): GlobalSessionMeta | undefined => {
-			if (!session) return undefined;
+		const persistQuick = (status: GlobalSessionStatus) => {
+			if (!session) return;
 			try {
-				return saveGlobalSession({
+				saveGlobalSession({
 					meta: {
 						sessionId: activeSessionId,
 						kind: "quick",
@@ -926,15 +930,16 @@ async function quickMode(
 						updatedAt: new Date().toISOString(),
 						model: app.view.model,
 						turns,
-						costUsd: runtime.ai.cost.usd,
+						costUsd: chatCost(),
 						status,
-						parentSessionId: activeParentId,
+						parentSessionId: origin?.parentSessionId,
+						forkedFromMessages: origin?.forkedFromMessages,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
 					transcript: collectTranscriptExcerpt(app),
-				}).meta;
-			} catch {
-				return undefined;
+				});
+			} catch (error) {
+				app.note(`Could not save this Quick turn. ${(error as Error).message}`);
 			}
 		};
 		const app: MissionApp = new MissionApp({
@@ -955,8 +960,8 @@ async function quickMode(
 				account.cancel();
 				sideChat.cancel();
 				turnGeneration += 1;
+				if (session?.busy) persistQuick("cancelled");
 				session?.abort();
-				persistQuick(session?.lastTurnStatus ?? "finished");
 				finished();
 			},
 			onCommand: (command, args) =>
@@ -987,7 +992,6 @@ async function quickMode(
 					start:
 						command === "cheering-goal"
 							? (goal) => {
-									persistQuick(session?.lastTurnStatus ?? "finished");
 									sideChat.cancel();
 									handoff = { goal };
 									finished();
@@ -1017,7 +1021,7 @@ async function quickMode(
 				initialMessages,
 				systemPrompt: quickPrompt(guidance),
 				onEvent: (event) => {
-					app.setCost(runtime.ai.cost.usd);
+					app.setCost(chatCost());
 					app.apply(event);
 				},
 				ask: (question, options) => app.ask(question, options),
@@ -1034,8 +1038,7 @@ async function quickMode(
 		const sessions = tuiSessions({
 			app,
 			workspace,
-			current: () =>
-				session || turns > 0 ? { sessionId: activeSessionId, save: () => persistQuick("active") } : undefined,
+			current: () => (session || origin ? { sessionId: activeSessionId } : undefined),
 			onRestore: (payload, source) => {
 				if (payload.meta.kind === "mission") {
 					sideChat.cancel();
@@ -1043,20 +1046,20 @@ async function quickMode(
 					finished();
 					return;
 				}
-				if (source === "fork" && session && payload.meta.parentSessionId === activeSessionId) {
-					session.rebindSession(payload.meta.sessionId as Id<"session">);
-					activeSessionId = payload.meta.sessionId;
-					activeParentId = payload.meta.parentSessionId;
-					activeTitle = payload.meta.title;
-					app.view.sessionLabel = formatSessionBadge(payload.meta);
+				const liveFork = source === "fork" && payload.meta.parentSessionId === activeSessionId;
+				origin = payload.meta;
+				startingSpend = runtime.ai.cost.usd;
+				activeSessionId = origin.sessionId;
+				activeTitle = origin.title;
+				createdAt = origin.createdAt;
+				turns = origin.turns;
+				app.setCost(chatCost());
+				if (liveFork && session) {
+					session.rebindSession(activeSessionId as Id<"session">);
+					app.view.sessionLabel = formatSessionBadge(origin);
 					app.tui.requestRender();
 					return;
 				}
-				activeSessionId = payload.meta.sessionId;
-				activeParentId = payload.meta.parentSessionId;
-				activeTitle = payload.meta.title;
-				createdAt = payload.meta.createdAt;
-				turns = payload.meta.turns;
 				// Browsing a session must work offline. Bind the model only when the user sends a prompt.
 				session = undefined;
 				pendingMessages =
@@ -1094,7 +1097,9 @@ async function quickMode(
 				if (previous && (previous.provider !== model.provider || previous.id !== model.id)) {
 					app.note(`Starting a fresh chat for ${model.provider}/${model.id}; previous messages won't be sent.`);
 					activeSessionId = createId("session");
-					activeParentId = undefined;
+					origin = undefined;
+					startingSpend = runtime.ai.cost.usd;
+					app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId });
 					activeTitle = text;
 					createdAt = new Date().toISOString();
 					turns = 0;
@@ -1112,17 +1117,17 @@ async function quickMode(
 				await session.send(text);
 				turns += 1;
 				const status = generation === turnGeneration ? session.lastTurnStatus : "cancelled";
-				persistQuick(status === "finished" ? "active" : status);
+				persistQuick(status);
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {
 				sending = false;
-				app.setCost(runtime.ai.cost.usd);
+				app.setCost(chatCost());
 				app.setBusy(false, generation === turnGeneration ? "ready · /help" : "interrupted · type another prompt");
 			}
 		};
 		app.view.goal = "quick";
-		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId, parentSessionId: activeParentId });
+		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId });
 		announceAccess(app, cli, config);
 		app.start();
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);

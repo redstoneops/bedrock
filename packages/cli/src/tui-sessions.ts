@@ -14,7 +14,7 @@ export interface TuiSessionsOptions {
 	app: MissionApp;
 	workspace: string;
 	sessionsRoot?: string;
-	current: () => { sessionId?: string; save?: () => GlobalSessionMeta | undefined } | undefined;
+	current: () => { sessionId: string } | undefined;
 	onRestore: (payload: GlobalSessionPayload, source: "resume" | "fork") => void;
 }
 
@@ -114,10 +114,14 @@ export function tuiSessions(options: TuiSessionsOptions) {
 			return forked;
 		}
 
+		if (/^ses_\S*$/.test(args)) {
+			app.note(`No unique session matches "${args}" in ${basename(workspace)}. Use /resume to see the IDs.`);
+			return undefined;
+		}
+
 		const live = options.current();
 		if (live?.sessionId) {
-			const saved = live.save?.();
-			const sourceId = saved?.sessionId ?? live.sessionId;
+			const sourceId = live.sessionId;
 			const forked = forkGlobalSession(workspace, sourceId, { title: args || undefined }, sessionsRoot);
 			if (forked) {
 				options.onRestore(forked, "fork");

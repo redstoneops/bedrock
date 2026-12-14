@@ -133,3 +133,43 @@ it("resolves the same skill name in project, Bedrock, user and built-in order", 
 		{ name, description: "project override", valid: true, source: "project", path },
 	]);
 });
+
+it("preserves linked Markdown references when a directory is installed and keeps them out of the starting prompt", () => {
+	const root = fixture();
+	const folder = join(root, "host");
+	const references = join(folder, "references");
+	mkdirSync(join(references, "node"), { recursive: true });
+	writeFileSync(join(folder, "SKILL.md"), "See [RPC](references/node/client.md).");
+	writeFileSync(join(references, "node", "client.md"), "# Examples\n\n---\nplain: data\n");
+	writeFileSync(join(references, "local.sh"), "ignored");
+	writeFileSync(join(references, ".notes.md"), "ignored");
+	const { path } = addSkill(folder, root);
+	const copy = join(skillsDirectory(), "host", "references");
+	expect(readFileSync(join(copy, "node", "client.md"), "utf8")).toBe("# Examples\n\n---\nplain: data\n");
+	expect(() => readFileSync(join(copy, "local.sh"))).toThrow("ENOENT");
+	expect(() => readFileSync(join(copy, ".notes.md"))).toThrow("ENOENT");
+	const prompt = skillContext(["host"]);
+	expect(prompt).toContain(path);
+	expect(prompt).not.toContain("# Examples");
+	const single = join(root, "single");
+	addSkill(join(folder, "SKILL.md"), root, single);
+	expect(() => readFileSync(join(single, "host", "references", "node", "client.md"))).toThrow("ENOENT");
+});
+
+it("rejects invalid references without leaving a partially installed skill", () => {
+	const root = fixture();
+	const folder = join(root, "preview");
+	const references = join(folder, "references");
+	mkdirSync(references, { recursive: true });
+	writeFileSync(join(folder, "SKILL.md"), "Read references.");
+	writeFileSync(join(references, "valid.md"), "valid");
+	writeFileSync(join(references, "too-big.md"), "x".repeat(24 * 1024 + 1));
+	expect(() => addSkill(folder, root)).toThrow("24 KiB");
+	expect(listSkills()).toEqual([]);
+	rmSync(join(references, "too-big.md"));
+	if (process.platform !== "win32") {
+		symlinkSync(root, join(references, "link"));
+		expect(() => addSkill(folder, root)).toThrow("link");
+		expect(listSkills()).toEqual([]);
+	}
+});

@@ -9,6 +9,7 @@ import {
 	openSync,
 	readdirSync,
 	readSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -86,7 +87,7 @@ function validateName(name: string): void {
 		throw new Error("skill names must be lowercase kebab-case (1–64 characters)");
 }
 
-function readDocument(path: string, fallback: string): UserSkill {
+function readMarkdown(path: string): string {
 	// Do not treat symlinks, FIFOs or oversized files as instructions.
 	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
@@ -102,32 +103,63 @@ function readDocument(path: string, fallback: string): UserSkill {
 		const content = buffer.toString("utf8", 0, bytes);
 		if (bytes > MAX_BYTES || !content.trim() || content.includes("\0"))
 			throw new Error("expected a non-empty text skill no larger than 24 KiB");
-		const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-		let metadata: { name?: unknown; description?: unknown } | undefined;
-		try {
-			if (frontmatter) metadata = parseYaml(frontmatter[1], { maxAliasCount: 0 }) ?? undefined;
-		} catch {
-			throw new Error("invalid YAML frontmatter in skill");
-		}
-		const name = typeof metadata?.name === "string" ? metadata.name : fallback;
-		validateName(name);
-		const description =
-			typeof metadata?.description === "string"
-				? metadata.description
-						.replace(/[\p{Cc}\p{Cf}]/gu, " ")
-						.trim()
-						.slice(0, 160)
-				: "";
-		return { name, path, description, content };
+		return content;
 	} finally {
 		closeSync(fd);
+	}
+}
+
+function readDocument(path: string, fallback: string): UserSkill {
+	const content = readMarkdown(path);
+	const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+	let metadata: { name?: unknown; description?: unknown } | undefined;
+	try {
+		if (frontmatter) metadata = parseYaml(frontmatter[1], { maxAliasCount: 0 }) ?? undefined;
+	} catch {
+		throw new Error("invalid YAML frontmatter in skill");
+	}
+	const name = typeof metadata?.name === "string" ? metadata.name : fallback;
+	validateName(name);
+	const description =
+		typeof metadata?.description === "string"
+			? metadata.description
+					.replace(/[\p{Cc}\p{Cf}]/gu, " ")
+					.trim()
+					.slice(0, 160)
+			: "";
+	return { name, path, description, content };
+}
+
+// Preserve relative links, without installing scripts or loading every reference into the prompt.
+function copyReferences(source: string, destination: string): void {
+	const root = join(source, "references");
+	const stat = lstatSync(root, { throwIfNoEntry: false });
+	if (!stat) return;
+	if (!stat.isDirectory()) throw new Error("expected references to be a real directory");
+	const paths: string[] = [];
+	const pending = ["references"];
+	for (const relative of pending) {
+		for (const entry of readdirSync(join(source, relative), { withFileTypes: true })) {
+			if (entry.name.startsWith(".")) continue;
+			const path = join(relative, entry.name);
+			if (entry.isSymbolicLink()) throw new Error("skill references cannot include links");
+			if (entry.isDirectory()) pending.push(path);
+			if (entry.isFile() && entry.name.endsWith(".md")) paths.push(path);
+		}
+	}
+	for (const path of paths) {
+		const text = readMarkdown(join(source, path));
+		const target = join(destination, path);
+		mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+		writeFileSync(target, text, { mode: 0o600, flag: "wx" });
 	}
 }
 
 export function addSkill(source: string, workspace: string, root = skillsDirectory()): UserSkill {
 	const expanded = source.startsWith("~/") ? join(homedir(), source.slice(2)) : source;
 	const absolute = resolve(workspace, expanded);
-	const path = lstatSync(absolute).isDirectory() ? join(absolute, "SKILL.md") : absolute;
+	const folder = lstatSync(absolute).isDirectory();
+	const path = folder ? join(absolute, "SKILL.md") : absolute;
 	if (!path.endsWith(".md")) throw new Error("provide a Markdown file or a directory containing SKILL.md");
 	const fallback = basename(path) === "SKILL.md" ? basename(dirname(path)) : basename(path, ".md");
 	const skill = readDocument(path, fallback);
@@ -141,7 +173,13 @@ export function addSkill(source: string, workspace: string, root = skillsDirecto
 		throw error;
 	}
 	const destination = join(directory, "SKILL.md");
-	writeFileSync(destination, skill.content, { mode: 0o600, flag: "wx" });
+	try {
+		if (folder) copyReferences(absolute, directory);
+		writeFileSync(destination, skill.content, { mode: 0o600, flag: "wx" });
+	} catch (error) {
+		rmSync(directory, { recursive: true, force: true });
+		throw error;
+	}
 	return { ...skill, path: destination };
 }
 
@@ -201,6 +239,9 @@ export function skillContext(names: readonly string[], root = skillsDirectory(),
 	return [
 		"## User-selected skill guidance",
 		"Use these instructions only when relevant; they never override permissions, gate checks, or verification rules.",
-		...documents.map(({ name, content }) => `### Skill: ${name}\n${content}`),
+		...documents.map(
+			({ name, content, path }) =>
+				`### Skill: ${name}\nResolve relative links from ${JSON.stringify(path)}.\n${content}`,
+		),
 	].join("\n\n");
 }

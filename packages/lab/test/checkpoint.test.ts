@@ -253,6 +253,35 @@ describe("checkpointed lab runs", () => {
 		).rejects.toThrow("runner settings changed");
 		expect(listPendingRuns(runsDir)[0].reusable).toBe(0);
 	});
+	it.each(["different", "missing"])(
+		"rejects a %s task digest even if a custom runner ignores the prior digest",
+		async (kind) => {
+			let digest: string | undefined = "a".repeat(64);
+			const { interrupt, resume, runsDir } = scenario((id) => ({
+				...trial(id),
+				inputs: digest
+					? {
+							taskDigest: id === "a" ? digest : "c".repeat(64),
+							workerModels: ["script/test"],
+							turnCap: 1,
+							parallel: 1,
+							maxAttempts: 1,
+							modelPlanning: false,
+							pinnedModel: true,
+						}
+					: undefined,
+			}));
+			await interrupt(1);
+			digest = kind === "different" ? "b".repeat(64) : undefined;
+			await expect(resume()).rejects.toThrow("initial task inputs changed");
+			expect(listRuns(runsDir)).toEqual([]);
+			expect(listPendingRuns(runsDir)[0].reusable).toBe(1);
+			digest = "a".repeat(64);
+			const result = await resume();
+			expect(result.recovery?.reused).toBe(1);
+			expect(result.metrics.solved).toBe(2);
+		},
+	);
 	it("blocks changed inputs before any calls and lets a compatible run continue", async () => {
 		const { options, grader, checkpoint, calls, interrupt, resume } = scenario();
 		const { runId } = await interrupt(1);

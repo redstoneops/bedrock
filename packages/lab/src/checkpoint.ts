@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { AttemptResult, RunRecord } from "./bench.ts";
 import type { CheckpointIdentity } from "./identity.ts";
-import { validateInputs, validateTrial } from "./trials.ts";
+import { TaskInputChanged, validateInputs, validateTrial } from "./trials.ts";
 
 export interface PendingRun {
 	runId: string;
@@ -98,9 +98,16 @@ function reusable(result: AttemptResult): boolean {
 	return result.error === undefined && result.finalState !== "cancelled" && result.evaluation?.kind === "holdout";
 }
 
+function rememberDigest(digests: Map<string, string | undefined>, trial: AttemptResult): void {
+	const digest = trial.inputs?.taskDigest;
+	if (digests.has(trial.taskId) && digest !== digests.get(trial.taskId)) throw new TaskInputChanged(trial.taskId);
+	digests.set(trial.taskId, digest);
+}
+
 // Validate the entire prefix before running a single new trial. Even a negative
 // verdict must occupy its original repeat, or best@k would get a free redraw.
-function readSlots(dir: string, header: Header, plan?: Plan): Map<number, Slot> {
+function readSlots(dir: string, header: Header, plan?: Plan) {
+	const digests = new Map<string, string | undefined>();
 	const slots = new Map<number, Slot>();
 	const names = readdirSync(dir).filter((name) => name.endsWith(".json") && name !== "manifest.json");
 	for (const name of names) {
@@ -124,9 +131,10 @@ function readSlots(dir: string, header: Header, plan?: Plan): Map<number, Slot> 
 					trial.taskId !== plan.tasks[Math.floor(index / plan.attemptsPerTask)]))
 		)
 			throw new Error("inconsistent lab checkpoint attempt");
+		rememberDigest(digests, trial);
 		slots.set(index, slot);
 	}
-	return slots;
+	return { slots, digests };
 }
 
 function progress({ runId, startedAt, total }: Header, reusable: number): PendingRun {
@@ -156,7 +164,7 @@ function pending(
 
 export function listPendingRuns(runsDir: string, onInvalid?: (id: string, message: string) => void): PendingRun[] {
 	const runs: PendingRun[] = [];
-	pending(runsDir, (dir, header) => runs.push(progress(header, readSlots(dir, header).size)), onInvalid);
+	pending(runsDir, (dir, header) => runs.push(progress(header, readSlots(dir, header).slots.size)), onInvalid);
 	return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
@@ -207,14 +215,16 @@ export function openCheckpoint(
 		const header = headerAt(dir, runId);
 		if (header.total !== total || !isDeepStrictEqual(header.identity, identity))
 			throw new Error(`${runId} has incompatible suite, configuration or runner`);
-		const slots = readSlots(dir, header, plan);
+		const { slots, digests } = readSlots(dir, header, plan);
 		return {
 			root,
 			reused: slots.size,
 			progress: () => progress(header, slots.size),
 			restore: (index: number) => slots.get(index),
+			taskDigest: (taskId: string) => digests.get(taskId),
 			save(index: number, result: AttemptResult, observerError?: string) {
 				const slot: Slot = reusable(result) ? { result, observerError } : {};
+				if (slot.result) rememberDigest(digests, slot.result);
 				write(join(dir, `${index}.json`), [header, index], slot);
 				if (slot.result) slots.set(index, slot);
 			},

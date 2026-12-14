@@ -16,6 +16,19 @@ Run `npm test -- packages/lab/test/runner.test.ts` from the repo root to compare
 fix with one that only passes the visible example. See [ADR 0016](../../docs/adr/0016-isolate-holdout.md)
 for the limits of local evaluation.
 
+## Recover a benchmark
+
+Run `bedrock lab runs` to see pending progress. Repeat the original `bedrock lab run`
+command with `--resume` or select one pending ID with `bedrock lab resume <id> [suite.json]`
+and the original flags. Bedrock reuses completed independent verdicts, including
+failures. A changed initial Git tree after setup stops a repeat before the worker starts.
+
+In the SDK, pass `checkpoint: { runsDir, runnerId }` to `runSuite`, then add
+`resume: true` inside that object to recover the only matching interrupted run.
+`listPendingRuns(runsDir)` returns progress separately from scores. Restore the
+original inputs after `TaskInputChanged` or start a fresh run.
+See the [SDK recovery example](../../docs/lab.md#recovering-a-run-in-the-sdk).
+
 ## Compare and replay trials
 
 Use `bedrock lab compare <before> <after>` to see gains and regressions on matching

@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	computeMetrics,
 	createMissionRunner,
+	listPendingRuns,
+	listRuns,
 	loadSuite,
 	loadTerminalBenchTasks,
 	runHoldout,
@@ -97,6 +99,41 @@ describe("mission runner with an independent holdout", () => {
 		expect(runHoldout(tmpdir(), ["printf '42' | (cat && exit 7) | cat"])).toBe(false);
 	});
 
+	it("refuses a changed setup tree before creating a second worker", async () => {
+		const root = mkdtempSync(join(tmpdir(), "bedrock-lab-repeat-"));
+		dirs.push(root);
+		const source = join(root, "input.txt");
+		writeFileSync(source, "initial");
+		const checkpoint = { runnerId: "scripted-v1", runsDir: join(root, "runs") };
+		const makeAi = scriptedAi("\tfor (let i = start; i < end; i++) out.push(i);");
+		let workers = 0;
+		const options = {
+			suite: { ...rangeOnly, tasks: [{ ...rangeOnly.tasks[0], setup: `cp '${source}' expected.txt` }] },
+			config,
+			attempts: 2,
+			runner: createMissionRunner({
+				maxAttempts: 1,
+				makeAi: () => {
+					workers++;
+					return makeAi();
+				},
+			}),
+		};
+		const stop = new AbortController();
+		await expect(
+			runSuite({ ...options, checkpoint: { ...checkpoint, signal: stop.signal }, onAttempt: () => stop.abort() }),
+		).rejects.toMatchObject({ progress: { reusable: 1 } });
+		writeFileSync(source, "other");
+		const resume = () => runSuite({ ...options, checkpoint: { ...checkpoint, resume: true } });
+		await expect(resume()).rejects.toThrow("initial task inputs changed");
+		expect(workers).toBe(1);
+		expect(listRuns(checkpoint.runsDir)).toEqual([]);
+		expect(listPendingRuns(checkpoint.runsDir)[0].reusable).toBe(1);
+		writeFileSync(source, "initial");
+		const completed = await resume();
+		expect(workers).toBe(2);
+		expect(completed.attempts[0].inputs?.taskDigest).toBe(completed.attempts[1].inputs?.taskDigest);
+	});
 	it("stops a failed setup pipeline before creating the worker", async () => {
 		let created = false;
 		const runner = createMissionRunner({

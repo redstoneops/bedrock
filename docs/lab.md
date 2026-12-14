@@ -216,6 +216,17 @@ inputs to resume. These checks cannot detect a transient edit that is reverted
 between reads. See [Bazel's notes on changing inputs](https://bazel.build/remote/caching#known-issues)
 for a related caching failure.
 
+A stable `setup` command can still produce different Git trees. On a checkpointed
+repeat the local mission runner compares the prepared tree and grader to the same
+task's previous digest before it creates a worker. A mismatch stops publication.
+The previous checkpoint remains available after the setup inputs are restored.
+Custom runners can inspect the optional fourth argument, `expectedTaskDigest`.
+Throw `new TaskInputChanged(task.id)` to stop before the worker starts.
+Bedrock checks returned `inputs.taskDigest` for consistent presence and value
+within the repeats of each task. The first
+attempt has no reference tree and ignored setup outputs are outside Git.
+Version external inputs explicitly when their contents affect evaluation.
+
 ## Recovering a run in the SDK
 
 Pass `checkpoint` to `runSuite` to save progress and automatically publish the

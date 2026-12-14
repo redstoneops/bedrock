@@ -4,6 +4,15 @@ export interface Sample extends AttemptResult {
 	inputs: TrialInputs;
 }
 
+export class TaskInputChanged extends Error {
+	override name = "TaskInputChanged";
+	constructor(id: string) {
+		super(
+			`${id}: initial task inputs changed across repeats. Restore the original setup inputs or start a fresh run.`,
+		);
+	}
+}
+
 function validInputs(inputs: TrialInputs): boolean {
 	return (
 		Array.isArray(inputs.workerModels) &&

@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 import { atomicWrite, type CheckpointOptions, LabInterrupted, openCheckpoint } from "./checkpoint.ts";
 import { bindRun, type CheckpointIdentity } from "./identity.ts";
-import { recordedTrials, validateTrial } from "./trials.ts";
+import { recordedTrials, TaskInputChanged, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
 	id: string;
@@ -209,7 +209,13 @@ export function loadSuite(path: string): SuiteManifest {
 	return manifest;
 }
 
-export type TaskRunner = (task: BenchTask, config: BedrockConfig, attempt: number) => Promise<AttemptResult>;
+export type TaskRunner = (
+	task: BenchTask,
+	config: BedrockConfig,
+	attempt: number,
+	/** Prior realized inputs on a checkpointed repeat. Check before spending tokens. */
+	expectedTaskDigest?: string,
+) => Promise<AttemptResult>;
 
 export interface RunSuiteOptions {
 	suite: SuiteManifest;
@@ -287,11 +293,17 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 				const start = Date.now();
 				let result: AttemptResult;
 				try {
-					const observed = await runner(structuredClone(task), structuredClone(config), attempt);
+					const observed = await runner(
+						structuredClone(task),
+						structuredClone(config),
+						attempt,
+						saved?.taskDigest(task.id),
+					);
 					if (observed.taskId !== task.id)
 						throw new Error(`expected task ${task.id}, received ${observed.taskId}`);
 					result = structuredClone(observed);
 				} catch (error) {
+					if (error instanceof TaskInputChanged) throw error;
 					result = {
 						taskId: task.id,
 						finalState: "failed",

@@ -23,11 +23,9 @@ import { InterruptConfirmation } from "./interrupt.ts";
 import { livePanel } from "./live-panel.ts";
 import { Picker, type PickerOptions } from "./picker.ts";
 import { FRAME_MS, MissionControl, paint } from "./render.ts";
+import { CYAN, GRAY } from "./style.ts";
 import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
-
-const GRAY = "\u001b[90m";
-const CYAN = "\u001b[36m";
 
 const EDITOR_THEME: EditorTheme = {
 	borderColor: (text) => paint(text, GRAY),

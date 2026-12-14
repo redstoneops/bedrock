@@ -5,6 +5,7 @@ import { defaultConfig } from "@bedrock/protocol";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	type AttemptResult,
+	createMissionRunner,
 	LabInterrupted,
 	listPendingRuns,
 	listRuns,
@@ -190,6 +191,67 @@ describe("checkpointed lab runs", () => {
 		await expect(runSuite(options)).rejects.toThrow("consistent independent verdict");
 		expect(listPendingRuns(runsDir)[0].reusable).toBe(0);
 		expect(listRuns(runsDir)).toEqual([]);
+	});
+	it("rejects self-modifying storage before opening a checkpoint", async () => {
+		const { options, calls, checkpoint } = scenario();
+		const runsDir = join(options.suite.tasks[0].fixture!, "runs");
+		await expect(runSuite({ ...options, checkpoint: { ...checkpoint, runsDir } })).rejects.toThrow(
+			"outside the fixture",
+		);
+		expect(existsSync(runsDir)).toBe(false);
+		expect(calls).toEqual([]);
+	});
+	it("stops before reusing an evaluator that changed between repeats", async () => {
+		const { options, calls, grader, runsDir, resume } = scenario();
+		await expect(runSuite({ ...options, onAttempt: () => writeFileSync(grader, "changed") })).rejects.toThrow(
+			"evaluator changed",
+		);
+		expect(calls).toEqual(["a1"]);
+		expect(listRuns(runsDir)).toEqual([]);
+		expect(listPendingRuns(runsDir)[0].reusable).toBe(1);
+		writeFileSync(grader, "42");
+		expect((await resume()).recovery?.reused).toBe(1);
+		expect(calls).toEqual(["a1", "a2", "b1", "b2"]);
+	});
+	it("does not save a positive verdict if the fixture changes during work", async () => {
+		const { options, grader, runsDir, calls } = scenario((id) => {
+			writeFileSync(grader, "changed");
+			return trial(id);
+		});
+		let observed = 0;
+		await expect(
+			runSuite({
+				...options,
+				onAttempt: () => {
+					observed++;
+				},
+			}),
+		).rejects.toThrow("evaluator changed");
+		expect(observed).toBe(0);
+		expect(calls).toEqual(["a1"]);
+		expect(listPendingRuns(runsDir)[0].reusable).toBe(0);
+	});
+	it("checks captured mission settings again after opening the run", async () => {
+		const { options, checkpoint, runsDir } = scenario();
+		const settings = {
+			makeAi: () => {
+				throw new Error("unexpected worker");
+			},
+			maxAttempts: 1,
+		};
+		await expect(
+			runSuite({
+				...options,
+				runner: createMissionRunner(settings),
+				checkpoint: {
+					...checkpoint,
+					onOpen: () => {
+						settings.maxAttempts = 2;
+					},
+				},
+			}),
+		).rejects.toThrow("runner settings changed");
+		expect(listPendingRuns(runsDir)[0].reusable).toBe(0);
 	});
 	it("blocks changed inputs before any calls and lets a compatible run continue", async () => {
 		const { options, grader, checkpoint, calls, interrupt, resume } = scenario();

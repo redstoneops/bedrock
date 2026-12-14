@@ -29,6 +29,10 @@ function digest(value: unknown): string {
 	return createHash("sha256").update(encoded).digest("hex");
 }
 
+function withinRoot(path: string): boolean {
+	return !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
+}
+
 // Hash every staged byte, including holdout.js and files ignored by Git. The
 // runner excludes the fixture's root history. Setup effects outside the fixture
 // and custom runner closures need a version supplied by the caller.
@@ -48,12 +52,7 @@ function treeDigest(root: string, codeExtension?: string): string {
 				tree.push([path, stat.mode & 0o111, createHash("sha256").update(readFileSync(file)).digest("hex")]);
 			} else if (stat.isSymbolicLink()) {
 				const target = relative(realpathSync(root), realpathSync(file));
-				if (
-					isAbsolute(target) ||
-					target === ".." ||
-					target.startsWith(`..${sep}`) ||
-					target.split(sep)[0] === ".git"
-				)
+				if (!withinRoot(target) || target.split(sep)[0] === ".git")
 					throw new Error("checkpointing requires fixture links to stay inside the staged files");
 				tree.push([path, "link", target]);
 			} else throw new Error("checkpointing requires regular fixture files");
@@ -86,20 +85,31 @@ function harnessDigest(): string {
 	return digest([...packages]);
 }
 
-export function identifyRun(
+export function bindRun(
 	options: RunSuiteOptions,
 	tasks: BenchTask[],
 	plan: NonNullable<RunRecord["plan"]>,
 	runnerId: string,
-): CheckpointIdentity {
+) {
 	if (typeof runnerId !== "string" || !runnerId.trim()) throw new Error("checkpointing requires a stable runnerId");
 	const { stateDir: _state, ...config } = options.config;
+	const fixtures = new Map<string, string>();
+	for (const { fixture } of tasks) {
+		if (!fixture || fixtures.has(fixture)) continue;
+		if (options.checkpoint && withinRoot(relative(fixture, options.checkpoint.runsDir)))
+			throw new Error("store lab runs outside the fixture so checkpoint writes cannot change the task");
+		fixtures.set(fixture, treeDigest(fixture));
+	}
 	const jobs = tasks.map(({ fixture, source, ...task }) => ({
 		...task,
 		source: source?.kind,
-		fixture: fixture ? treeDigest(fixture) : undefined,
+		fixture: fixture ? fixtures.get(fixture) : undefined,
 	}));
-	return {
+	const describe = descriptors.get(options.runner);
+	const implementation = Function.prototype.toString.call(options.runner);
+	const harness = harnessDigest();
+	const runner = () => digest({ runnerId, implementation, descriptor: describe?.(), harness });
+	const identity: CheckpointIdentity = {
 		suite: digest({ name: options.suite.name, jobs, reserved: plan.reserved }),
 		settings: digest({
 			config,
@@ -107,11 +117,17 @@ export function identifyRun(
 			attempts: plan.attemptsPerTask,
 			runtime: plan.runtime,
 		}),
-		runner: digest({
-			runnerId,
-			implementation: Function.prototype.toString.call(options.runner),
-			descriptor: descriptors.get(options.runner)?.(),
-			harness: harnessDigest(),
-		}),
+		runner: runner(),
+	};
+	return {
+		identity,
+		// Keep the cost proportional to the active fixture. Checking every task
+		// again around every repeat would make a long suite quadratic.
+		assertCurrent(task: BenchTask) {
+			if (task.fixture && treeDigest(task.fixture) !== fixtures.get(task.fixture))
+				throw new Error(`${task.id}: fixture or evaluator changed during the run`);
+			if (describe && runner() !== identity.runner)
+				throw new Error(`${task.id}: runner settings changed during the run`);
+		},
 	};
 }

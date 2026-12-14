@@ -207,6 +207,15 @@ credentials. A fixture can move if its contents stay the same. Links must resolv
 inside the staged fixture. See [Bazel's action input model](https://bazel.build/remote/caching)
 for why explicitly declared inputs matter.
 
+Keep the runs directory outside the fixtures. For a suite with `fixture: "."`,
+launch the CLI from a separate directory with a path to the suite. Keep fixtures
+unchanged while a run is active. Bedrock rechecks the current
+fixture, reserved grader and captured mission settings before work and before
+saving each verdict. Persistent changes stop the run. Restore the original
+inputs to resume. These checks cannot detect a transient edit that is reverted
+between reads. See [Bazel's notes on changing inputs](https://bazel.build/remote/caching#known-issues)
+for a related caching failure.
+
 ## Recovering a run in the SDK
 
 Pass `checkpoint` to `runSuite` to save progress and automatically publish the

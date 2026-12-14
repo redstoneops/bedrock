@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 import { atomicWrite, type CheckpointOptions, LabInterrupted, openCheckpoint } from "./checkpoint.ts";
-import { type CheckpointIdentity, identifyRun } from "./identity.ts";
+import { bindRun, type CheckpointIdentity } from "./identity.ts";
 import { recordedTrials, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
@@ -250,7 +250,7 @@ function selectSuite(options: RunSuiteOptions) {
 /** Compare planned inputs before opening an SDK checkpoint. */
 export function checkpointIdentity(options: RunSuiteOptions, runnerId: string): CheckpointIdentity {
 	const { tasks, plan } = selectSuite(options);
-	return identifyRun(options, tasks, plan, runnerId);
+	return bindRun(options, tasks, plan, runnerId).identity;
 }
 
 /** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
@@ -266,14 +266,8 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const { attemptsPerTask } = plan;
 	const results: AttemptResult[] = [];
 	const observerErrors: string[] = [];
-	const saved = checkpoint
-		? openCheckpoint(
-				checkpoint,
-				identifyRun({ ...options, suite, config }, tasks, plan, checkpoint.runnerId),
-				plan,
-				fresh,
-			)
-		: undefined;
+	const binding = checkpoint ? bindRun({ ...options, suite, config }, tasks, plan, checkpoint.runnerId) : undefined;
+	const saved = checkpoint && binding ? openCheckpoint(checkpoint, binding.identity, plan, fresh) : undefined;
 	const checkStop = () => {
 		if (saved && checkpoint?.signal?.aborted) throw new LabInterrupted(saved.progress());
 	};
@@ -282,6 +276,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 		for (const task of tasks) {
 			for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {
 				checkStop();
+				binding?.assertCurrent(task);
 				const index = results.length;
 				const restored = saved?.restore(index);
 				if (restored?.result) {
@@ -308,6 +303,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 						error: error instanceof Error ? error.message : String(error),
 					};
 				}
+				binding?.assertCurrent(task);
 				result.attempt = attempt;
 				saved?.save(index, result);
 				results.push(result);

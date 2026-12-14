@@ -141,10 +141,14 @@ missions also read `AGENTS.md`, `.agents/CONTEXT.md` and `.bedrock/CONTEXT.md`. 
 Every interactive and headless session (`bedrock`, `bedrock run`, `bedrock quick`) records a compact
 index summary in `~/.sessions/projects/<hash>/index.jsonl` alongside a stripped, middle-truncated,
 gzip-compressed conversation snapshot in `~/.sessions/projects/<hash>/data/<sessionId>.json.gz` so
-large histories stay small across many runs and processes.
+large histories stay small across many runs and processes. New mission snapshots keep the full
+editable goal, including line breaks, for resume and fork. Picker titles and transcript previews
+remain short. A previously truncated snapshot cannot recover the missing text.
 
 - Running `bedrock --resume` (or `bedrock quick --resume`) inside a project directory opens an
   interactive picker listing every saved session for that directory. Headless `bedrock quick --no-tui --resume`
   continues the latest quick session, and `bedrock run --resume` restores mission archive checkpoints.
-- `/resume [session-id]` and `/fork [title|session-id]` browse, switch to, or branch sessions inside TUI;
-  `bedrock sessions [--all]` lists saved sessions and `bedrock fork [session-id]` forks from the shell.
+- `/resume [session-id]` and `/fork [title|session-id]` open the selected session in its own mode.
+  Switching between Quick and Mission Control keeps selected skills and waits for input.
+  The original command line prompt runs only once.
+- `bedrock sessions [--all]` lists saved sessions and `bedrock fork [session-id]` forks from the shell.

@@ -1,9 +1,17 @@
 import { stripVTControlCharacters as strip } from "node:util";
 import { createId, type ToolCallCard } from "@bedrock/protocol";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { MissionApp, MissionView, renderMission, VirtualTerminal } from "../src/index.ts";
 import { plainToolCall, renderToolCard, toolDetails } from "../src/tool-cards.ts";
+
+// Exercise the actual color codes even when the test runner inherits NO_COLOR.
+vi.hoisted(() => {
+	vi.stubEnv("NO_COLOR", "");
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+});
 
 const workerId = createId("worker");
 const missionId = createId("mission");

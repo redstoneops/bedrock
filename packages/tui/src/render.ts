@@ -6,7 +6,7 @@
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
 import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { activityLabel } from "./activity.ts";
+import { activityLabel, signal, spinner, WIRE_WIDTH } from "./activity.ts";
 import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
@@ -29,6 +29,7 @@ import {
 import { renderToolCard, toolDetails, toolText } from "./tool-cards.ts";
 import { type ConversationLine, MissionView, partialDetails, resultLabel, reviewDetails } from "./view.ts";
 
+export { FRAME_MS } from "./activity.ts";
 export { paint, REDSTONE } from "./style.ts";
 
 /** The Markdown theme for assistant messages. */
@@ -67,14 +68,6 @@ function duration(ms: number): string {
 	if (hours > 0) return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
 	if (minutes > 0) return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
 	return `${seconds}s`;
-}
-
-const SPINNER = ["◐", "◓", "◑", "◒"];
-export const FRAME_MS = 125;
-
-function spinner(view: MissionView, now: number): string {
-	const frame = Math.floor(view.elapsedMs(now) / FRAME_MS) % SPINNER.length;
-	return paint(view.animate ? SPINNER[frame] : "●", CYAN);
 }
 
 /** A compact progress bar: `▰▰▰▱▱`. */
@@ -140,14 +133,7 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 	const room = Math.max(1, width - visibleWidth(elapsed) - 5);
 	const label = tool && room < visibleWidth(phase) ? tool : phase;
 	const title = truncateToWidth(label, room, "…");
-	const accent = tool
-		? YELLOW
-		: view.modelActivity === "responding"
-			? GREEN
-			: view.modelActivity === "coding"
-				? MAGENTA
-				: CYAN;
-	const live = `${spinner(view, now)} ${paint(title, BOLD + accent)} ${paint(`· ${elapsed}`, CYAN)}`;
+	const live = `${spinner(view, now)} ${paint(title, BOLD)} ${paint(`· ${elapsed}`, GRAY)}`;
 	const parts: string[] = [];
 	if (view.sideChat.open && view.sideChat.focus === "sidechat") parts.push("SIDE CHAT · Ctrl+O main");
 	const milestones = view.milestones();
@@ -167,7 +153,12 @@ export function renderStatus(view: MissionView, width: number, now = Date.now())
 			`${running.length} worker${running.length > 1 ? "s" : ""} · turn ${Math.max(...running.map((worker) => worker.turns))}`,
 		);
 	const meta = parts.length ? `  ${paint(parts.join(" · "), DIM)}` : "";
-	return fit(`${live}${meta}`, width);
+	const status = live + meta;
+	// Leave the action, clock and worker counts untouched. The signal stays
+	// anchored to the right when a label or a number changes length.
+	const roomForText = width - WIRE_WIDTH - 2;
+	if (!view.animate || width < 44 || visibleWidth(status) + 2 > roomForText) return fit(status, width);
+	return `${fit(status, roomForText)}${signal(view.elapsedMs(now))}  `;
 }
 
 const STATUS_ICON: Record<string, string> = {

@@ -8,14 +8,15 @@ import {
 	type TuiMouseEvent,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { fit, paint, REDSTONE } from "./render.ts";
+import { fit } from "./render.ts";
+import { BOLD, GRAY, paint, REDSTONE, YELLOW } from "./style.ts";
 
 const theme = {
 	selectedPrefix: (text: string) => paint(text, REDSTONE),
-	selectedText: (text: string) => paint(text, `\x1b[1m${REDSTONE}`),
-	description: (text: string) => paint(text, "\x1b[90m"),
-	scrollInfo: (text: string) => paint(text, "\x1b[90m"),
-	noMatch: () => paint("  No matching options", "\x1b[90m"),
+	selectedText: (text: string) => paint(text, BOLD + REDSTONE),
+	description: (text: string) => paint(text, GRAY),
+	scrollInfo: (text: string) => paint(text, GRAY),
+	noMatch: () => paint("  No matching options", GRAY),
 };
 
 export interface PickerOptions {
@@ -97,10 +98,10 @@ export class Picker {
 		const hint = inner < 38 ? " ↑↓  Enter pick  Esc close" : " ↑↓ move   Enter select   Esc close";
 		return [
 			paint(`╭${title}${"─".repeat(Math.max(0, inner - visibleWidth(title)))}╮`, REDSTONE),
-			`│${this.#query ? prompt : paint(prompt, "\x1b[90m")}${paint(extra, "\x1b[90m")}│`,
+			`│${this.#query ? prompt : paint(prompt, GRAY)}${paint(extra, GRAY)}│`,
 			...this.#list.render(inner).map((line) => `│${fit(line, inner)}│`),
 			...(inner <= 40 && selected?.description ? [`│${fit(`  ${selected.description}`, inner)}│`] : []),
-			`│${fit(interrupt ? paint(interrupt, "\x1b[33m") : paint(hint + (this.#query && inner >= 53 ? "   Ctrl+U clear" : ""), "\x1b[90m"), inner)}│`,
+			`│${fit(interrupt ? paint(interrupt, YELLOW) : paint(hint + (this.#query && inner >= 53 ? "   Ctrl+U clear" : ""), GRAY), inner)}│`,
 			paint(`╰${"─".repeat(inner)}╯`, REDSTONE),
 		].map((line) => fit(line, width));
 	}

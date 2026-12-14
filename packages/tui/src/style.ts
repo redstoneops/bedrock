@@ -11,10 +11,19 @@ export const YELLOW = "\u001b[33m";
 export const BLUE = "\u001b[34m";
 export const MAGENTA = "\u001b[35m";
 export const CYAN = "\u001b[36m";
-export const REDSTONE = "\u001b[38;5;203m";
+export function ansiColor(index: number): string {
+	return `\u001b[38;5;${index}m`;
+}
+export const REDSTONE = ansiColor(203);
+export const AMBER = ansiColor(215);
 export const GRAY = "\u001b[90m";
 
-/** Wraps text in an SGR color and resets it. */
-export function paint(text: string, color: string): string {
-	return `${color}${text}${RESET}`;
+// NO_COLOR disables color, but keeps non-color cues such as bold and underlines.
+// Match only our styles, never message text or pi-tui's cursor controls.
+const monochrome = Boolean(process.env.NO_COLOR);
+const colorCodes = /\u001b\[(?:[349][0-7]|10[0-7]|[34]8;(?:5;\d+|2;\d+;\d+;\d+))m/g;
+
+export function paint(text: string, style: string): string {
+	const format = monochrome ? style.replace(colorCodes, "") : style;
+	return format ? `${format}${text}${RESET}` : text;
 }

@@ -70,6 +70,7 @@ it("schedules refreshes only during work and stops immediately on cancellation o
 	vi.useFakeTimers();
 	vi.stubEnv("TERM", "xterm-256color");
 	vi.stubEnv("BEDROCK_NO_ANIMATION", "0");
+	vi.stubEnv("BEDROCK_REDUCED_MOTION", "0");
 	const terminal = new VirtualTerminal(50, 16);
 	const app = new MissionApp({ terminal, layout: "chat" });
 	app.start();
@@ -108,4 +109,51 @@ it.each([
 	app.apply(start);
 	expect(status(app.view)).toBe("● Thinking · 0s");
 	expect(status(app.view, 1280)).toBe("● Thinking · 1s");
+});
+
+it("moves a fixed-size pulse only in space left over after live metrics", () => {
+	const view = new MissionView().apply(start);
+	const line = (frame: number, width = 60) =>
+		stripVTControlCharacters(renderMission(view, width, 18, { now: view.startedAt + frame * FRAME_MS })[1]);
+	const frames = Array.from({ length: 21 }, (_, i) => line(i));
+	const taps = frames.map((row) => row.indexOf("◆"));
+	expect(taps[0]).toBeGreaterThan(0);
+	expect(taps[0]).toBe(taps[20]);
+	for (let i = 1; i < taps.length; i++) expect(Math.abs(taps[i] - taps[i - 1])).toBe(1);
+	for (const row of frames) {
+		expect(visibleWidth(row)).toBe(60);
+		expect(row.indexOf("▪")).toBe(frames[0].indexOf("▪"));
+		expect(row).toMatch(/Thinking · \ds/);
+		expect(row.endsWith(" /progress")).toBe(true);
+	}
+	expect(line(0, 40)).not.toContain("▪");
+	view.sideChat.open = true;
+	view.sideChat.focus = "sidechat";
+	expect(line(0)).toContain("SIDE CHAT · Ctrl+O main");
+	expect(line(0)).not.toContain("▪");
+	expect(line(0, 100)).toContain("▪");
+	view.question = "Continue?";
+	expect(line(2, 100)).toContain("Continue?");
+	expect(line(2, 100)).not.toContain("▪");
+});
+
+it("leaves the clock running once per second with reduced motion", () => {
+	vi.useFakeTimers();
+	vi.stubEnv("BEDROCK_REDUCED_MOTION", "1");
+	vi.stubEnv("BEDROCK_NO_ANIMATION", "0");
+	vi.stubEnv("TERM", "xterm-256color");
+	const app = new MissionApp({ terminal: new VirtualTerminal(100, 32) });
+	app.start();
+	try {
+		app.apply(start);
+		const request = vi.spyOn(app.tui, "requestRender");
+		expect(status(app.view, 0, 80)).toBe("● Thinking · 0s");
+		vi.advanceTimersByTime(999);
+		expect(request).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(status(app.view, 1000, 80)).toBe("● Thinking · 1s");
+	} finally {
+		app.stop();
+	}
 });

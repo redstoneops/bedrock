@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { createId, type ProofOfWork } from "@bedrock/protocol";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { expect, it } from "vitest";
-import { MissionView, renderMission, renderProof } from "../src/index.ts";
+import { MissionView, renderConversation, renderMission, renderProof } from "../src/index.ts";
 
 const missionId = createId("mission");
 const goal = "Research the problem.\nCheck a partial result.";
@@ -152,4 +152,17 @@ it("distinguishes an unfinished branch from applied changes and expands every pa
 	const panel = stripVTControlCharacters(renderProof(view, 80).join("\n"));
 	for (const path of files) expect(panel).toContain(path);
 	expect(panel).not.toContain("FOR REVIEW");
+});
+
+it("scrolls past a reviewed answer that fills one page exactly", () => {
+	const view = new MissionView();
+	finish(view, { summary: "First paragraph.\n\nLast paragraph.", files: [] });
+	const height = renderConversation(view, 60, 100).length;
+	expect(height).toBeGreaterThan(0);
+	view.conversation.unshift({ kind: "user", text: "Earlier prompt" });
+	view.scroll = 1;
+	const page = renderConversation(view, 60, height);
+	expect(view.scroll).toBe(1);
+	expect(page).toHaveLength(height);
+	expect(stripVTControlCharacters(page.at(-1) ?? "")).toContain("1 more line below");
 });

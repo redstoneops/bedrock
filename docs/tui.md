@@ -236,7 +236,9 @@ Use `NO_COLOR=1 bedrock` to disable terminal colors. Any nonempty value works,
 including `0`. Icons, emphasis, keyboard controls and the clock remain available.
 
 - Every line is clipped with pi-tui's ANSI-aware `truncateToWidth`; tests assert no line exceeds the width.
-- The transcript renders from the end until the pane is full, so long missions stay cheap.
+- The transcript collects rows from the bottom until it fills the requested page.
+  A large paste can span many pages in either pane. PgUp and PgDn browse it,
+  and End returns to the newest output.
 - Tool cards update in place using the pair of `workerId` and `toolCallId`. Late progress after completion is ignored.
 - The spinner ticks every 125 ms while busy. Timers stop on interruption, completion or exit.
 

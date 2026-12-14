@@ -246,16 +246,18 @@ function badge(view: MissionView, line: ConversationLine): string {
 }
 
 /** Renders one transcript entry. */
-function renderLine(view: MissionView, line: ConversationLine, width: number, now: number): string[] {
+function renderLine(view: MissionView, line: ConversationLine, width: number, now: number, limit: number): string[] {
 	switch (line.kind) {
-		case "user":
-			return [
-				"",
-				...wrap(line.text, width - 4).map(
-					(row, index) => `${paint(" ▌", CYAN)} ${index === 0 ? paint(row, BOLD) : row}`,
-				),
-				"",
-			];
+		case "user": {
+			const rows = wrap(line.text, width - 4);
+			const start = Math.max(0, rows.length - limit);
+			const visible = [""];
+			for (let index = start; index < rows.length; index++) {
+				visible.push(`${paint(" ▌", CYAN)} ${index === 0 ? paint(rows[index], BOLD) : rows[index]}`);
+			}
+			visible.push("");
+			return visible;
+		}
 		case "text":
 			return line.text.trim().length === 0
 				? []
@@ -418,20 +420,28 @@ export function renderConversation(view: MissionView, width: number, height: num
 			fit(line, width),
 		);
 	}
-	const out: string[] = [];
+	// Collect only the requested window from the bottom. Passing every row
+	// of a large paste to unshift as a separate argument can overflow the stack.
+	const tail: string[] = [];
 	const want = height + view.scroll;
-	// Render from the end until the pane plus the scrolled distance is full: cost stays O(visible).
-	for (let index = view.conversation.length - 1; index >= 0 && out.length < want; index--) {
-		out.unshift(...renderLine(view, view.conversation[index], width, now));
+	let trimGap = !!view.proof?.review;
+	for (let index = view.conversation.length - 1; index >= 0 && tail.length < want; index--) {
+		const block = renderLine(view, view.conversation[index], width, now, want - tail.length);
+		for (let i = block.length - 1; i >= 0 && tail.length < want; i--) {
+			if (trimGap) {
+				trimGap = false;
+				if (block[i] === "") continue;
+			}
+			tail.push(block[i]);
+		}
 	}
-	// In a short terminal the trailing gap can consume half the transcript.
-	if (view.proof?.review && out.at(-1) === "") out.pop();
-	const maxScroll = Math.max(0, out.length - height);
-	if (view.scroll > maxScroll) view.scroll = maxScroll;
-	const end = out.length - view.scroll;
-	const page = out.slice(Math.max(0, end - height), end);
+	view.scroll = Math.min(view.scroll, Math.max(0, tail.length - height));
+	const page = tail.slice(view.scroll).reverse();
 	if (view.scroll > 0)
-		page[page.length - 1] = paint(`  ↓ ${view.scroll} more lines below · PgDn / End to follow`, `${BOLD}${YELLOW}`);
+		page[page.length - 1] = paint(
+			`  ↓ ${view.scroll} more line${view.scroll === 1 ? "" : "s"} below · PgDn / End to follow`,
+			`${BOLD}${YELLOW}`,
+		);
 	return page.map((line) => fit(line, width));
 }
 
@@ -624,15 +634,17 @@ export function renderSideChat(view: MissionView, width: number, height: number,
 	} else {
 		for (const entry of view.sideChat.messages) {
 			if (entry.role === "user") {
-				content.push(
-					...wrap(entry.text, Math.max(10, width - 3)).map((row, index) =>
-						index === 0 ? `${paint("›", CYAN)} ${paint(row, BOLD)}` : `  ${row}`,
-					),
-				);
+				const rows = wrap(entry.text, Math.max(10, width - 3));
+				const start = Math.max(0, rows.length - bodyHeight - (view.sideChat.scroll ?? 0));
+				for (let index = start; index < rows.length; index++) {
+					const row = rows[index];
+					content.push(index === 0 ? `${paint("›", CYAN)} ${paint(row, BOLD)}` : `  ${row}`);
+				}
 			} else if (entry.role === "notice") {
-				content.push(...wrap(entry.text, Math.max(10, width - 2)).map((row) => paint(`· ${row}`, YELLOW)));
+				for (const row of wrap(entry.text, Math.max(10, width - 2))) content.push(paint(`· ${row}`, YELLOW));
 			} else {
-				content.push(...renderSideChatMarkdown(entry, Math.max(12, width - 2)).map((row) => ` ${row}`), "");
+				for (const row of renderSideChatMarkdown(entry, Math.max(12, width - 2))) content.push(` ${row}`);
+				content.push("");
 			}
 		}
 	}

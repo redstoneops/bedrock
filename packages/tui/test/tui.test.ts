@@ -538,3 +538,26 @@ it("keeps the phase legible and aligns CJK model names within the header", () =>
 		}
 	}
 });
+
+it.each(["main", "side"] as const)("keeps very large pastes scrollable in the %s pane", (pane) => {
+	const view = new MissionView();
+	const text = `START-OF-PASTE\n${"x\n".repeat(150_000)}END-OF-PASTE`;
+	view.layout = "chat";
+	if (pane === "side") {
+		view.sideChat.open = true;
+		view.sideChat.focus = "sidechat";
+		view.sideChat.messages.push({ role: "user", text });
+	} else {
+		view.conversation.push({ kind: "user", text });
+	}
+	const screen = (offset: number, width: number) => {
+		if (pane === "side") view.sideChat.scroll = offset;
+		else view.scroll = offset;
+		const rows = renderMission(view, width, 18);
+		expect(rows.every((row) => visibleWidth(row) <= width)).toBe(true);
+		return stripVTControlCharacters(rows.join("\n"));
+	};
+	expect(screen(0, 60)).toContain("END-OF-PASTE");
+	expect(screen(200_000, 60)).toContain("START-OF-PASTE");
+	expect(screen(0, 100)).toContain("END-OF-PASTE");
+});

@@ -19,7 +19,7 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `todo` / `ask` | `todo.ts` | checklist; non-terminating human prompt (choose among suggested `options` or enter a custom reply; returns "no human available" in autonomous mode) |
 | `ledger` / `finish` | `ledger-tool.ts` | facts/hypotheses/decisions/risks/questions; the worker's final claim |
 | `checks` | `core/tools.ts` | visible gate checks; each run is an evidence entry bound to a tree hash |
-| `subagent` | `core/subagent.ts` | delegate a side task to a fresh agent; 2 concurrent, 16 per run (max 60 turns), no nesting |
+| `subagent` | `core/subagent.ts` | [delegate a side task](subagents.md) to a fresh agent, 4 concurrent and 64 per mission by default, max 60 turns, no nesting |
 | `python` | `core/tools.ts` | persistent kernel (`loop.kernel: true`, `--kernel`, or auto in `--hours`/`--relentless` when `python3` exists) |
 | `web_search` | `web.ts`, `web-sources.ts` | arXiv, GitHub, Stack Overflow, Wikipedia, npm (+ Brave with a key) |
 | `web_fetch` | `web.ts` | public HTTPS pages as readable text; redirects re-checked; `--web-host` restricts hosts |

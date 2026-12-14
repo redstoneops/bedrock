@@ -29,11 +29,13 @@ import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
-import { createSubagentTool } from "./subagent.ts";
+import { createSubagentTool, type SubagentLifecycle } from "./subagent.ts";
+import type { SubagentPool } from "./subagent-pool.ts";
 import { toolPreview } from "./tool-display.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
 export type WorkerEvent =
+	| SubagentLifecycle
 	| { type: "turn"; turn: number }
 	| { type: "text"; text: string; start: boolean }
 	| { type: "activity"; activity: WorkerActivity; partialResponse?: boolean }
@@ -120,6 +122,8 @@ export interface RunWorkerOptions {
 	minEffortTurns?: number;
 	/** Expose the `subagent` tool (default true). */
 	subagents?: boolean;
+	/** Shared across every worker and round in the calling mission. */
+	subagentPool?: SubagentPool;
 	/** How many failing finishes are rejected before the worker may stop anyway (default 3, 8 when relentless). */
 	maxFinishRejections?: number;
 	/** Use `smol` model during Tier-2 context compaction when context overflows the soft budget. */
@@ -427,8 +431,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 						relentless: options.relentless,
 						edits: options.edits,
 						web: options.web,
-						signal: () => options.controller?.signal,
-						onEvent: (text) => options.onEvent?.({ type: "stopped", reason: text }),
+						pool: options.subagentPool,
+						controller: options.controller,
+						onChild: (event) => options.onEvent?.(event),
 					}) as AgentTool,
 				]),
 		createLedgerTool({
@@ -666,8 +671,11 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				if (event.toolName !== "checks") edits += 1;
 			}
 		}
-		// Recovery below decides which provider errors are terminal.
-		if (event.type !== "message_end") stream(event);
+		// Charge the completed request before tool execution and retry decisions.
+		// Recovery below still decides which provider errors reach the user.
+		if (event.type === "message_end") {
+			if (event.message.role === "assistant") ai.cost.add(spec.role, event.message.usage);
+		} else stream(event);
 	});
 
 	const brief = [spec.brief, options.briefExtra].filter((part): part is string => Boolean(part)).join("\n\n");

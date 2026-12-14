@@ -16,6 +16,7 @@ import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { withIdleLimit } from "./stream.ts";
 import { createSubagentTool } from "./subagent.ts";
+import { SubagentPool, type SubagentSettings } from "./subagent-pool.ts";
 import { workerEventStream } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
@@ -45,6 +46,8 @@ export interface QuickSessionOptions {
 	systemPrompt?: string;
 	edits?: EditTool[];
 	web?: WebToolsOptions;
+	/** Applies for this in-memory conversation, including follow-up prompts. */
+	subagents?: SubagentSettings;
 }
 
 function restoreMessage(input: { role: string }): AgentMessage {
@@ -86,10 +89,20 @@ export class QuickSession {
 			onPermission: options.onPermission,
 			requestNetwork: options.requestNetwork,
 		};
-		const tools = [
-			...createTools(context, { edits: options.edits, web: options.web }),
-			createSubagentTool({ ai: options.ai, context, edits: options.edits, web: options.web }) as AgentTool,
-		];
+		const tools = createTools(context, { edits: options.edits, web: options.web });
+		if (options.subagents !== false) {
+			tools.push(
+				createSubagentTool({
+					ai: options.ai,
+					context,
+					edits: options.edits,
+					web: options.web,
+					pool: new SubagentPool(options.subagents),
+					onChild: (event) =>
+						forwardWorkerEvent(event, this.workerId, this.#args, options.onEvent, this.missionId),
+				}) as AgentTool,
+			);
+		}
 		const contextFiles = readContextFiles(options.workspace, PROJECT_CONTEXT_FILES);
 		this.agent = new Agent({
 			initialState: {

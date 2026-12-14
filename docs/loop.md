@@ -52,7 +52,7 @@ path. Existing checks, user requirements, publication and lab evaluation keep th
   case or lemma, produce real artifacts, research or delegate, never fake results. The harness never tells
   the model a problem is easy or solvable; that invites fabricated solutions.
 - `subagent` (`core/subagent.ts`) delegates a bounded side task to a fresh agent in the same workspace:
-  at most 2 at once and 16 per worker run, 30 turns each (max 60), with transient/fallback provider recovery and no nested subagents. Its report is a claim
+  [4 at once and 64 per mission](subagents.md) by default, 30 turns each (max 60), with transient/fallback provider recovery and no nested subagents. Its report is a claim
   the worker must check. Costs are tracked on the worker role. A delegated call inherits
   the worker model lock. Without a human decision in the side task, a fatal provider
   error returns to the parent. Explicit relentless mode still permits rotation.
@@ -130,6 +130,11 @@ cross-model family rotation on stagnation via `Ai.rotateModel`). Without a human
 policy's `ask_human` becomes "branch to a different approach" instead of stopping.
 
 ## Rounds and the budget policy
+
+The worker records provider-reported usage from each completed assistant request,
+including errors, before running its tools. Child requests count separately on the
+worker role. The policy and the final proof read this shared cost tracker. An in-flight
+response may already have consumed more than the remaining token or dollar allowance.
 
 Round 1 runs one worker. If it fails, `DefaultBudgetPolicy` (`core/budget-policy.ts`) sees the signals and
 returns an action. Priority order: hard budget → pass → verifier disagreement (escalate) → advisor blockers

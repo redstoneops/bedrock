@@ -9,6 +9,7 @@ import type { Agent } from "@earendil-works/pi-agent-core";
 
 export class MissionController {
 	#agents = new Set<Agent>();
+	#children = new Map<string, AbortController>();
 	#queued: string[] = [];
 	#cancelled = false;
 	#abort = new AbortController();
@@ -34,6 +35,20 @@ export class MissionController {
 		this.#abort.abort();
 		for (const agent of this.#agents) agent.abort();
 		for (const listener of this.#listeners) listener({ type: "cancel" });
+	}
+
+	/** Interrupts just this child, including any provider retry delay. */
+	cancelSubagent(childId: string): boolean {
+		const child = this.#children.get(childId);
+		if (!child || child.signal.aborted || this.#cancelled) return false;
+		child.abort();
+		return true;
+	}
+
+	/** Register before emitting the spawn event so observers may cancel immediately. */
+	attachSubagent(childId: string, child: AbortController): () => void {
+		this.#children.set(childId, child);
+		return () => this.#children.delete(childId);
 	}
 
 	/** Called by the mission loop when a worker's agent starts. */

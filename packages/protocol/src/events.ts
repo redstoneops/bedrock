@@ -153,6 +153,12 @@ export type BedrockEvent =
 			role: Role;
 			brief: string;
 			status: "spawned" | "settled" | "failed";
+			/** Public lifecycle counters. Never include model reasoning or tool arguments here. */
+			ordinal?: number;
+			turns?: number;
+			toolCalls?: number;
+			readOnly?: boolean;
+			reason?: "cancelled" | "budget" | "provider" | "turn_limit" | "empty" | "internal" | "truncated";
 			at: Timestamp;
 	  }
 	| { type: "heartbeat"; missionId: Id<"mission">; heartbeat: Heartbeat; at: Timestamp }

@@ -91,6 +91,7 @@ import { reflect, reflectSkill } from "./reflect.ts";
 import { canReview, observeChecks } from "./review.ts";
 import { discoverProjectSkills, PACKAGE_WARNING, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
+import { SubagentPool, type SubagentSettings } from "./subagent-pool.ts";
 import { toolDescription } from "./tool-display.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
 import { isBillingOrQuotaError, runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
@@ -126,6 +127,8 @@ export interface MissionOptions {
 	/** Called when the gate is compiled, so an interactive surface can approve or edit it. */
 	approveGate?: (gate: Gate) => Promise<Gate>;
 	controller?: MissionController;
+	/** Mission-wide limits across all workers and rounds. Pass false to disable delegation. */
+	subagents?: SubagentSettings;
 	/** Where the Chest and proof files go (`<workspace>/.bedrock` by default in the CLI). */
 	stateDir?: string;
 	/** Where worktrees go (default `~/.bedrock/worktrees/<repo>`). Kept outside the repo on purpose. */
@@ -206,6 +209,7 @@ const MAX_DIFF_CHARS = 60_000;
 /** Runs one mission to a verified conclusion, or to an honest stop. */
 export async function runMission(options: MissionOptions): Promise<MissionResult> {
 	const { mission, ai, artifacts, ledger, controller } = options;
+	const subagentPool = options.subagents === false ? undefined : new SubagentPool(options.subagents);
 	const startedAt = Date.now();
 	const primary = mission.workspace;
 	const hooks = extensionHooks(options.extensions ?? []);
@@ -679,6 +683,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				}
 				const pendingArgs = new Map<string, unknown>();
 				const outcome = await runWorker({
+					subagents: Boolean(subagentPool),
+					subagentPool,
 					openTask,
 					spec,
 					workerId: worker.workerId,
@@ -1378,6 +1384,9 @@ export function forwardWorkerEvent(
 ): void {
 	const at = new Date().toISOString();
 	switch (event.type) {
+		case "subagent":
+			emit({ ...event, missionId, parentId: workerId, at });
+			break;
 		case "activity":
 			if (event.activity === "retrying" && event.partialResponse) {
 				emit({

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Ai } from "@bedrock/ai";
 import { ArtifactStore, EventLog } from "@bedrock/context";
 import { Ledger } from "@bedrock/ledger";
-import { createId, defaultConfig, type Mission } from "@bedrock/protocol";
+import { type BedrockEvent, createId, defaultConfig, type Mission } from "@bedrock/protocol";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import { contentTag, type LedgerSink } from "@bedrock/tools";
 import {
@@ -1048,6 +1048,42 @@ describe("persistence and delegation", () => {
 		expect(readFileSync(join(root, ".agents/skills/barrett-reduction/SKILL.md"), "utf8")).toContain(
 			"barrett-reduction",
 		);
+	});
+
+	it("keeps one subagent allowance across retries and surfaces real child status", async () => {
+		const root = worktreeRoot();
+		const events: BedrockEvent[] = [];
+		const task = () => fauxAssistantMessage([fauxToolCall("subagent", { task: "review" })]);
+		const finish = () =>
+			fauxAssistantMessage([fauxToolCall("finish", { summary: "not done", checks: [], unverified: ["pending"] })]);
+		const { ai } = aiWith([task(), fauxAssistantMessage("report"), finish(), task(), finish()]);
+		await runMission({
+			mission: mission(root, ["exit 1"]),
+			ai,
+			sandbox: new Sandbox({ workspace: root, preset: "yolo", autonomous: true, audit: new MemoryAuditLog() }),
+			artifacts: new ArtifactStore({ kind: "memory" }),
+			ledger: new Ledger({ path: ":memory:" }) as unknown as LedgerSink & never,
+			isolation: "inplace",
+			maxAttempts: 2,
+			turnCap: 2,
+			guardFinish: false,
+			minEffortTurns: 0,
+			subagents: { maxTotal: 1 },
+			onEvent: (event) => events.push(event),
+		});
+		const children = events.filter((event) => event.type === "subagent");
+		expect(children.map((event) => event.status)).toEqual(["spawned", "settled"]);
+		const cards = events
+			.filter((event) => event.type === "tool_call")
+			.map((event) => event.card)
+			.filter((card) => card.name === "subagent" && card.status !== "running");
+		expect(cards.map((card) => card.status)).toEqual(["ok", "error"]);
+		expect(cards[0].workerId).toBe(children[0].parentId);
+		expect(cards[0].workerId).not.toBe(cards[1].workerId);
+		expect(cards[1].head).toContain("limit");
+		expect(
+			events.filter((event) => event.type === "notice" && event.text.includes("worker stopped early: subagent")),
+		).toHaveLength(0);
 	});
 
 	it("runs a subagent with its own report and refuses more than two at once", async () => {

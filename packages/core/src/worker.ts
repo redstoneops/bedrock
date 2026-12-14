@@ -29,11 +29,13 @@ import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
-import { createSubagentTool } from "./subagent.ts";
+import { createSubagentTool, type SubagentLifecycle } from "./subagent.ts";
+import type { SubagentPool } from "./subagent-pool.ts";
 import { toolPreview } from "./tool-display.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
 export type WorkerEvent =
+	| SubagentLifecycle
 	| { type: "turn"; turn: number }
 	| { type: "text"; text: string; start: boolean }
 	| { type: "activity"; activity: WorkerActivity; partialResponse?: boolean }
@@ -120,6 +122,8 @@ export interface RunWorkerOptions {
 	minEffortTurns?: number;
 	/** Expose the `subagent` tool (default true). */
 	subagents?: boolean;
+	/** Shared across every worker and round in the calling mission. */
+	subagentPool?: SubagentPool;
 	/** How many failing finishes are rejected before the worker may stop anyway (default 3, 8 when relentless). */
 	maxFinishRejections?: number;
 	/** Use `smol` model during Tier-2 context compaction when context overflows the soft budget. */
@@ -427,8 +431,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 						relentless: options.relentless,
 						edits: options.edits,
 						web: options.web,
-						signal: () => options.controller?.signal,
-						onEvent: (text) => options.onEvent?.({ type: "stopped", reason: text }),
+						pool: options.subagentPool,
+						controller: options.controller,
+						onChild: (event) => options.onEvent?.(event),
 					}) as AgentTool,
 				]),
 		createLedgerTool({

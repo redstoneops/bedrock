@@ -123,8 +123,8 @@ positive integers stop the run before any task is attempted. A failed preflight 
 produces a zero-task score.
 
 `--turns N` limits each worker. `--attempts K` repeats the complete task with a fresh
-workspace. When `BEDROCK_SCRIPT` is set, every attempt replays the same script from
-step one. The run records the scripted model and disabled advisor and red team, as
+workspace. When `BEDROCK_SCRIPT` is set, the CLI reads the script at launch.
+Each attempt starts again at step one. The run records the scripted model and disabled advisor and red team, as
 well as the actual turn cap and web setting. Replays test the harness without
 measuring a real model.
 
@@ -143,7 +143,8 @@ number of attempts.
 The run directory is reserved exclusively. Each new run ID includes a random
 suffix so fast parallel trials cannot overwrite one another. `saveRun` publishes
 `run.json` only after writing the attempt log and rejects existing IDs. A process
-killed during a write can leave an incomplete directory. `listRuns` ignores it.
+killed during a write can leave an incomplete directory. The SDK's `listRuns`
+returns published scores only.
 
 When reading a saved run, Bedrock matches each row of `attempts.jsonl` against
 `run.json`, checks the original plan when available and recalculates the metrics
@@ -155,10 +156,123 @@ local files. They do not authenticate the source of either file. Compare the
 which also rebuilds its summary from saved trials.
 
 `bedrock lab runs` lists every readable record and warns on stderr for each
-unreadable one. Exit code 2 signals an incomplete listing. Unpublished directories
-without `run.json` stay invisible. The SDK's `listRuns(dir)` fails on the first
-invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
+unreadable one. Exit code 2 signals an incomplete listing. Valid checkpoints appear
+as partial progress. Other directories without `run.json` stay invisible. The SDK's
+`listRuns(dir)` fails on the first invalid record by default. Use `listRuns(dir, (id, reason) => ...)` to collect
 diagnostics alongside the valid runs.
+
+## Recovering from a CLI interruption
+
+`bedrock lab run` saves progress automatically. Each fresh invocation gets a new
+ID. If the process stops, run the same command again with `--resume`. The CLI
+selects exactly one matching pending run or exits 2 without starting a new one.
+
+```sh
+bedrock lab run suite.json --attempts 2 --tags smoke
+bedrock lab runs
+bedrock lab run suite.json --attempts 2 --tags smoke --resume
+```
+
+If more than one run matches, choose an ID from `bedrock lab runs` and use
+`bedrock lab resume <id> suite.json --attempts 2 --tags smoke`. Supply the same
+suite and flags, including the original model, budget and worker limits.
+A different fixture, grader, resolved worker, scripted response sequence,
+configuration or Bedrock build can invalidate a pending run. Recovery never
+starts a fresh run on mismatch. Omit `--resume` for a new experiment.
+
+For example, after the first of two holdouts, `lab runs` shows progress like this.
+
+```text
+partial  run_example  2026-12-13T18:00:00.000Z  1/2 reusable  no score
+```
+
+The resumed command prints only new attempts. The final report covers both and
+retains the original ID. The [process test](../packages/lab/test/resume-cli.test.ts)
+uses a scripted worker and an external counter. It kills the CLI after the first
+verdict, checks that changed settings or responses stop recovery, then verifies
+one invocation per holdout and one published run.
+
+## Checking experiment identity
+
+`checkpointIdentity(options, runnerId)` in `@bedrock/lab` returns three SHA-256
+digests. The suite digest covers the selected tasks, their order and split,
+fixture bytes and reserved grader. Settings cover the runtime, repeats, variant
+and configuration. The runner digest includes Bedrock code, the executor and
+the caller's version string. The function makes no model calls.
+
+Use a stable, non-secret `runnerId` and change it when a custom runner's closed-over
+behavior, external model deployment or setup dependencies change. Source alone
+cannot identify those inputs. The descriptors omit local state paths and provider
+credentials. A fixture can move if its contents stay the same. Links must resolve
+inside the staged fixture. See [Bazel's action input model](https://bazel.build/remote/caching)
+for why explicitly declared inputs matter.
+
+Keep the runs directory outside the fixtures. For a suite with `fixture: "."`,
+launch the CLI from a separate directory with a path to the suite. Keep fixtures
+unchanged while a run is active. Bedrock rechecks the current
+fixture, reserved grader and captured mission settings before work and before
+saving each verdict. Persistent changes stop the run. Restore the original
+inputs to resume. These checks cannot detect a transient edit that is reverted
+between reads. See [Bazel's notes on changing inputs](https://bazel.build/remote/caching#known-issues)
+for a related caching failure.
+
+A stable `setup` command can still produce different Git trees. On a checkpointed
+repeat the local mission runner compares the prepared tree and grader to the same
+task's previous digest before it creates a worker. A mismatch stops publication.
+The previous checkpoint remains available after the setup inputs are restored.
+Custom runners can inspect the optional fourth argument, `expectedTaskDigest`.
+Throw `new TaskInputChanged(task.id)` to stop before the worker starts.
+Bedrock checks returned `inputs.taskDigest` for consistent presence and value
+within the repeats of each task. The first
+attempt has no reference tree and ignored setup outputs are outside Git.
+Version external inputs explicitly when their contents affect evaluation.
+
+## Recovering a run in the SDK
+
+Pass `checkpoint` to `runSuite` to save progress and automatically publish the
+finished run. Calling `saveRun` again would try to reserve the same ID. Without
+`checkpoint`, the SDK still leaves persistence to the caller.
+
+```ts
+import { LabInterrupted, runSuite, type RunSuiteOptions } from "@bedrock/lab"
+
+async function recover(options: RunSuiteOptions) {
+  const checkpoint = { runsDir: ".bedrock/lab/runs", runnerId: "worker-v1" }
+  const stop = new AbortController()
+  try {
+    return await runSuite({
+      ...options,
+      checkpoint: { ...checkpoint, signal: stop.signal },
+      onAttempt: () => stop.abort(), // Demonstrate stopping after one verdict.
+    })
+  } catch (error) {
+    if (!(error instanceof LabInterrupted)) throw error
+    return runSuite({
+      ...options,
+      checkpoint: { ...checkpoint, resume: error.progress.runId },
+    })
+  }
+}
+```
+
+`signal` stops between attempts, including after the last one. `listPendingRuns(dir)`
+returns the original ID, start time, reusable count and planned count. Pending
+runs have no score and stay out of `listRuns`, comparisons and promotion. Set
+`resume: true` to require exactly one compatible pending run. An explicit ID still
+requires matching inputs. A second writer, invalid data or an incompatible plan
+stops recovery before any new task starts.
+
+Only attempts with a consistent independent holdout are reusable. Preserve both
+positive and negative verdicts in their original positions. Cancelled attempts,
+runner errors, missing evidence and visible replays run again after interruption.
+`onAttempt` fires for new work once the attempt is on disk. A resumed result
+records `recovery.reused` at its last restart. The final metrics include each
+planned repeat once. They exclude abandoned work and downtime. Actual bills
+may include work lost before a checkpoint or retried after interruption.
+
+Use local storage with SQLite file locking. The checkpoint supports recovery
+after process death. It cannot undo external effects or guarantee exactly one
+API call. See [ADR 0022](adr/0022-lab-checkpoints.md).
 
 ## What a run records
 

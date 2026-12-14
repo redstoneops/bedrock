@@ -4,11 +4,13 @@
 // whether the *holdout* passed. False completion — a run that claims success
 // while the holdout fails — is a first-class metric, not an afterthought.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
-import { recordedTrials, validateTrial } from "./trials.ts";
+import { atomicWrite, type CheckpointOptions, LabInterrupted, openCheckpoint } from "./checkpoint.ts";
+import { bindRun, type CheckpointIdentity } from "./identity.ts";
+import { recordedTrials, TaskInputChanged, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
 	id: string;
@@ -78,6 +80,8 @@ export interface RunRecord {
 		runtime: string;
 	};
 	attempts: AttemptResult[];
+	/** Present only on a resumed run. Total reused at the last restart. */
+	recovery?: { resumedAt: string; reused: number };
 	/** Delivery failures in the optional progress callback, separate from runner failures. */
 	observerErrors?: string[];
 	metrics: SuiteMetrics;
@@ -205,7 +209,13 @@ export function loadSuite(path: string): SuiteManifest {
 	return manifest;
 }
 
-export type TaskRunner = (task: BenchTask, config: BedrockConfig, attempt: number) => Promise<AttemptResult>;
+export type TaskRunner = (
+	task: BenchTask,
+	config: BedrockConfig,
+	attempt: number,
+	/** Prior realized inputs on a checkpointed repeat. Check before spending tokens. */
+	expectedTaskDigest?: string,
+) => Promise<AttemptResult>;
 
 export interface RunSuiteOptions {
 	suite: SuiteManifest;
@@ -217,13 +227,13 @@ export interface RunSuiteOptions {
 	attempts?: number;
 	/** Only tasks with these tags. */
 	tags?: string[];
-	/** Called after each task, for progress output. */
+	/** Persist each trial and publish the final run automatically. */
+	checkpoint?: CheckpointOptions;
+	/** Called once per new attempt, after any checkpoint write. */
 	onAttempt?: (result: AttemptResult) => void;
 }
 
-/** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
-export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
-	const startedAt = new Date().toISOString();
+function selectSuite(options: RunSuiteOptions) {
 	validateTasks(options.suite.tasks, options.suite.name);
 	const tasks = options.tags?.length
 		? options.suite.tasks.filter((task) => task.tags?.some((tag) => options.tags?.includes(tag)))
@@ -232,56 +242,121 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const attemptsPerTask = options.attempts ?? 1;
 	if (!Number.isSafeInteger(attemptsPerTask) || attemptsPerTask <= 0)
 		throw new Error("attempts must be a positive integer");
-	const results: AttemptResult[] = [];
-	const observerErrors: string[] = [];
-	const config = structuredClone(options.config);
-	for (const task of tasks) {
-		for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {
-			const start = Date.now();
-			let result: AttemptResult;
-			try {
-				const observed = await options.runner(structuredClone(task), structuredClone(config), attempt);
-				if (observed.taskId !== task.id) throw new Error(`expected task ${task.id}, received ${observed.taskId}`);
-				result = structuredClone(observed);
-			} catch (error) {
-				result = {
-					taskId: task.id,
-					finalState: "failed",
-					holdoutPassed: false,
-					costUsd: 0,
-					wallClockMs: Date.now() - start,
-					tokens: 0,
-					turns: 0,
-					error: error instanceof Error ? error.message : String(error),
-				};
-			}
-			result.attempt = attempt;
-			results.push(result);
-			// A broken progress sink must neither mutate a verdict nor create a second attempt.
-			try {
-				await options.onAttempt?.(structuredClone(result));
-			} catch (error) {
-				observerErrors.push(`${task.id} #${attempt}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-	}
 	return {
-		runId: `run_${Date.now().toString(36)}_${crypto.randomUUID().replaceAll("-", "")}`,
-		label: options.suite.name,
-		startedAt,
-		finishedAt: new Date().toISOString(),
-		config,
-		...(observerErrors.length ? { observerErrors } : {}),
-		variant: options.variant ?? "default",
+		tasks,
 		plan: {
 			tasks: tasks.map((task) => task.id),
 			reserved: tasks.filter((task) => options.suite.holdoutTasks?.includes(task.id)).map((task) => task.id),
 			attemptsPerTask,
 			runtime: `${process.platform}/${process.arch}/node-${process.versions.node}`,
 		},
-		attempts: results,
-		metrics: computeMetrics(results),
 	};
+}
+
+/** Compare planned inputs before opening an SDK checkpoint. */
+export function checkpointIdentity(options: RunSuiteOptions, runnerId: string): CheckpointIdentity {
+	const { tasks, plan } = selectSuite(options);
+	return bindRun(options, tasks, plan, runnerId).identity;
+}
+
+/** Runs every task in the suite and computes metrics. Failures are data, not crashes. */
+export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
+	const fresh = {
+		runId: `run_${Date.now().toString(36)}_${crypto.randomUUID().replaceAll("-", "")}`,
+		startedAt: new Date().toISOString(),
+	};
+	const config = structuredClone(options.config);
+	const { runner, onAttempt, variant, checkpoint } = options;
+	const suite = structuredClone(options.suite);
+	const { tasks, plan } = selectSuite({ ...options, suite });
+	const { attemptsPerTask } = plan;
+	const results: AttemptResult[] = [];
+	const observerErrors: string[] = [];
+	const binding = checkpoint ? bindRun({ ...options, suite, config }, tasks, plan, checkpoint.runnerId) : undefined;
+	const saved = checkpoint && binding ? openCheckpoint(checkpoint, binding.identity, plan, fresh) : undefined;
+	const checkStop = () => {
+		if (saved && checkpoint?.signal?.aborted) throw new LabInterrupted(saved.progress());
+	};
+	try {
+		if (saved) await checkpoint?.onOpen?.(saved.progress());
+		for (const task of tasks) {
+			for (let attempt = 1; attempt <= attemptsPerTask; attempt++) {
+				checkStop();
+				binding?.assertCurrent(task);
+				const index = results.length;
+				const restored = saved?.restore(index);
+				if (restored?.result) {
+					results.push(restored.result);
+					if (restored.observerError) observerErrors.push(restored.observerError);
+					continue;
+				}
+				const start = Date.now();
+				let result: AttemptResult;
+				try {
+					const observed = await runner(
+						structuredClone(task),
+						structuredClone(config),
+						attempt,
+						saved?.taskDigest(task.id),
+					);
+					if (observed.taskId !== task.id)
+						throw new Error(`expected task ${task.id}, received ${observed.taskId}`);
+					result = structuredClone(observed);
+				} catch (error) {
+					if (error instanceof TaskInputChanged) throw error;
+					result = {
+						taskId: task.id,
+						finalState: "failed",
+						holdoutPassed: false,
+						costUsd: 0,
+						wallClockMs: Date.now() - start,
+						tokens: 0,
+						turns: 0,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
+				binding?.assertCurrent(task);
+				result.attempt = attempt;
+				saved?.save(index, result);
+				results.push(result);
+				// A broken progress sink must neither mutate a verdict nor create a second attempt.
+				try {
+					await onAttempt?.(structuredClone(result));
+				} catch (error) {
+					const message = `${task.id} #${attempt}: ${error instanceof Error ? error.message : String(error)}`;
+					observerErrors.push(message);
+					saved?.save(index, result, message);
+				}
+			}
+		}
+		checkStop();
+		const { runId, startedAt } = saved?.progress() ?? fresh;
+		const run: RunRecord = {
+			runId,
+			label: suite.name,
+			startedAt,
+			finishedAt: new Date().toISOString(),
+			config,
+			...(saved && runId !== fresh.runId ? { recovery: { reused: saved.reused, resumedAt: fresh.startedAt } } : {}),
+			...(observerErrors.length ? { observerErrors } : {}),
+			variant: variant ?? "default",
+			plan,
+			attempts: results,
+			metrics: computeMetrics(results),
+		};
+		if (saved) {
+			recordedTrials(run);
+			writeRunFiles(saved.root, run);
+		}
+		return run;
+	} finally {
+		saved?.close();
+	}
+}
+
+function writeRunFiles(dir: string, run: RunRecord): void {
+	atomicWrite(join(dir, "attempts.jsonl"), `${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`);
+	atomicWrite(join(dir, "run.json"), JSON.stringify(run, null, 2));
 }
 
 /** Writes a run to the lab directory the way the meta-harness reads it back. */
@@ -293,14 +368,7 @@ export function saveRun(runsDir: string, run: RunRecord): string {
 	// sees no record or can open both complete files.
 	mkdirSync(dir);
 	try {
-		const pending = join(dir, "run.json.tmp");
-		writeFileSync(
-			join(dir, "attempts.jsonl"),
-			`${run.attempts.map((attempt) => JSON.stringify(attempt)).join("\n")}\n`,
-			"utf8",
-		);
-		writeFileSync(pending, JSON.stringify(run, null, 2), "utf8");
-		renameSync(pending, join(dir, "run.json"));
+		writeRunFiles(dir, run);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
 		throw error;

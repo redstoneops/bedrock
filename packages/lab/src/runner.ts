@@ -17,6 +17,8 @@ import { Ledger } from "@bedrock/ledger";
 import { type BedrockConfig, createId, type Mission } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
 import type { AttemptResult, BenchTask, TaskRunner } from "./bench.ts";
+import { describeRunner } from "./identity.ts";
+import { TaskInputChanged } from "./trials.ts";
 
 export interface MissionRunnerOptions {
 	/** A fresh Ai per attempt, so costs are attributed per task. */
@@ -102,7 +104,7 @@ export function taskDigest(task: BenchTask, tree: string, evaluator?: Buffer): s
 
 /** A TaskRunner that executes local-fixture tasks as full missions. */
 export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
-	return async (task: BenchTask, config: BedrockConfig): Promise<AttemptResult> => {
+	const run: TaskRunner = async (task, config, _attempt, expectedTaskDigest): Promise<AttemptResult> => {
 		if (task.source?.kind === "terminal-bench") {
 			throw new Error(
 				`${task.id}: Terminal-Bench tasks run inside their Docker image; use the container isolation mode`,
@@ -124,13 +126,17 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			}
 			const budget = { ...config.budget };
 			if (task.maxUsd !== undefined) budget.usd = Math.min(task.maxUsd, budget.usd ?? task.maxUsd);
-			const ai = options.makeAi({ ...config, budget: { ...budget } });
 			const [head, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
 				cwd: workspace,
 				encoding: "utf8",
 			})
 				.trim()
 				.split("\n");
+			// A stable command can consume changing inputs. Compare the realized
+			// tree before constructing the worker or charging for a model call.
+			const digest = taskDigest(task, tree, evaluator);
+			if (expectedTaskDigest !== undefined && digest !== expectedTaskDigest) throw new TaskInputChanged(task.id);
+			const ai = options.makeAi({ ...config, budget: { ...budget } });
 			const { model } = ai.resolve("worker");
 			const workerModels = new Set([`${model.provider}/${model.id}`]);
 			const turnCap = options.turnCap ?? config.loop.workerTurnCap;
@@ -179,7 +185,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			return {
 				taskId: task.id,
 				inputs: {
-					taskDigest: taskDigest(task, tree, evaluator),
+					taskDigest: digest,
 					workerModels: [...workerModels],
 					maxAttempts,
 					parallel: maxParallel,
@@ -203,4 +209,15 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			if (!options.keep) rmSync(workspace, { recursive: true, force: true });
 		}
 	};
+	describeRunner(run, () => {
+		const { web, ...features } = options.features ?? {};
+		return {
+			features,
+			web: web ? { search: web.search, hosts: web.hosts, brave: Boolean(web.braveKey) } : undefined,
+			maxAttempts: options.maxAttempts ?? 3,
+			turnCap: options.turnCap,
+			makeAi: Function.prototype.toString.call(options.makeAi),
+		};
+	});
+	return run;
 }

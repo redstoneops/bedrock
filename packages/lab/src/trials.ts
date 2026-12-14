@@ -4,6 +4,15 @@ export interface Sample extends AttemptResult {
 	inputs: TrialInputs;
 }
 
+export class TaskInputChanged extends Error {
+	override name = "TaskInputChanged";
+	constructor(id: string) {
+		super(
+			`${id}: initial task inputs changed across repeats. Restore the original setup inputs or start a fresh run.`,
+		);
+	}
+}
+
 function validInputs(inputs: TrialInputs): boolean {
 	return (
 		Array.isArray(inputs.workerModels) &&
@@ -14,6 +23,11 @@ function validInputs(inputs: TrialInputs): boolean {
 		typeof inputs.pinnedModel === "boolean" &&
 		typeof inputs.modelPlanning === "boolean"
 	);
+}
+
+export function validateInputs(a: AttemptResult): void {
+	if (!a.inputs || !/^[a-f0-9]{64}$/.test(a.inputs.taskDigest)) throw new Error(`${a.taskId} lacks a task digest`);
+	if (!validInputs(a.inputs)) throw new Error(`${a.taskId} has invalid worker settings`);
 }
 
 export function validateTrial(a: AttemptResult): void {
@@ -71,11 +85,7 @@ export function samples(run: RunRecord, external = false): Map<string, AttemptRe
 	const groups = recordedTrials(run);
 	for (const a of run.attempts) {
 		if (a.error !== undefined) throw new Error(`${a.taskId} has a runner error`);
-		if (!external || a.inputs) {
-			if (!a.inputs || !/^[a-f0-9]{64}$/.test(a.inputs.taskDigest))
-				throw new Error(`${a.taskId} lacks a task digest`);
-			if (!validInputs(a.inputs)) throw new Error(`${a.taskId} has invalid worker settings`);
-		}
+		if (!external || a.inputs) validateInputs(a);
 		if ((!external || a.evaluation !== undefined) && a.evaluation?.kind !== "holdout")
 			throw new Error(`${a.taskId} lacks a consistent independent verdict`);
 	}

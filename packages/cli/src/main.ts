@@ -605,12 +605,17 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 	}
 }
 
+// Switching modes reuses the current settings, never the command that launched the previous screen.
+function handoffCli(cli: Cli, skills: string[]): Cli {
+	return { ...cli, positionals: [], values: { ...cli.values, goal: undefined, skill: skills, resume: false } };
+}
+
 async function missionMode(
 	cli: Cli,
 	config: BedrockConfig,
 	workspace: string,
 	goal: string | undefined,
-	initialCheering = false,
+	initial: { cheering?: boolean; resumeId?: string } = {},
 ): Promise<number> {
 	if (!wantsTui(cli)) {
 		if (!goal) return 2;
@@ -751,6 +756,7 @@ async function missionMode(
 				: undefined,
 		onRestore: (payload, source) => {
 			if (payload.meta.kind === "quick") {
+				sideChat.cancel();
 				switchToQuickSessionId = payload.meta.sessionId;
 				finished(0);
 				return;
@@ -807,11 +813,13 @@ async function missionMode(
 	};
 	announceAccess(app, cli, config);
 	app.start();
-	if (goal) void start(goal, initialCheering);
+	if (initial.resumeId) void sessions.pickAndResume(initial.resumeId);
+	else if (goal) void start(goal, initial.cheering);
 	else if (cli.values.resume === true) void sessions.pickAndResume();
 	const code = await done;
 	app.stop();
-	if (switchToQuickSessionId) return quickMode(cli, config, workspace, switchToQuickSessionId);
+	if (switchToQuickSessionId)
+		return quickMode(handoffCli(cli, skills.selected()), config, workspace, switchToQuickSessionId);
 	return code;
 }
 
@@ -823,7 +831,8 @@ async function quickMode(
 ): Promise<number> {
 	const prompt = [cli.positionals.join(" "), str(cli.values.goal) ?? ""].join(" ").trim();
 	const models = providerModels();
-	let handoff: { goal: string; skills: string[] } | undefined;
+	let handoff: { goal: string } | { resumeId: string } | undefined;
+	let selectedSkills: string[] = [];
 	const runtime = createRuntime({ config, workspace, autonomous: !wantsTui(cli), models });
 	try {
 		if (!wantsTui(cli)) {
@@ -895,7 +904,7 @@ async function quickMode(
 		let sending = false;
 		let accessChanged = false;
 		let turnGeneration = 0;
-		let activeSessionId: string = initialResumeId ?? runtime.sessionId;
+		let activeSessionId: string = runtime.sessionId;
 		let activeTitle = "";
 		let activeParentId: string | undefined;
 		let createdAt = new Date().toISOString();
@@ -976,7 +985,7 @@ async function quickMode(
 							? (goal) => {
 									persistQuick("finished");
 									sideChat.cancel();
-									handoff = { goal, skills: skills.selected() };
+									handoff = { goal };
 									finished();
 								}
 							: undefined,
@@ -1024,6 +1033,12 @@ async function quickMode(
 			current: () =>
 				session || turns > 0 ? { sessionId: activeSessionId, save: () => persistQuick("active") } : undefined,
 			onRestore: (payload, source) => {
+				if (payload.meta.kind === "mission") {
+					sideChat.cancel();
+					handoff = { resumeId: payload.meta.sessionId };
+					finished();
+					return;
+				}
 				if (source === "fork" && session && payload.meta.parentSessionId === activeSessionId) {
 					session.rebindSession(payload.meta.sessionId as Id<"session">);
 					activeSessionId = payload.meta.sessionId;
@@ -1116,16 +1131,19 @@ async function quickMode(
 		announceAccess(app, cli, config);
 		app.start();
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);
-		if (prompt.length > 0) app.editor.onSubmit?.(prompt);
-		else if (initialResumeId || cli.values.resume === true) void sessions.pickAndResume(initialResumeId);
+		if (initialResumeId) void sessions.pickAndResume(initialResumeId);
+		else if (prompt.length > 0) app.editor.onSubmit?.(prompt);
+		else if (cli.values.resume === true) void sessions.pickAndResume();
 		await done;
+		selectedSkills = skills.selected();
 		app.stop();
 	} finally {
 		runtime.close();
 	}
 	if (handoff) {
-		const next = { ...cli, positionals: [], values: { ...cli.values, skill: handoff.skills, resume: false } };
-		return missionMode(next, config, workspace, handoff.goal, true);
+		const next = handoffCli(cli, selectedSkills);
+		if ("resumeId" in handoff) return missionMode(next, config, workspace, undefined, handoff);
+		return missionMode(next, config, workspace, handoff.goal, { cheering: true });
 	}
 	return 0;
 }

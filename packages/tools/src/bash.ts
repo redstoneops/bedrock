@@ -1,6 +1,8 @@
 // @bedrock/tools: the shell tool.
 
+import { stripVTControlCharacters } from "node:util";
 import { truncateOutput } from "@bedrock/context";
+import { failureRows } from "@bedrock/protocol";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
@@ -119,10 +121,12 @@ const ERROR_LINE_PATTERN =
 export function extractErrorDigest(output: string, maxLines = 12): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
-	for (const raw of output.split("\n")) {
+	const lines = stripVTControlCharacters(output).split("\n");
+	const firstFailure = new Set(failureRows(lines));
+	for (const [index, raw] of lines.entries()) {
 		const trimmed = raw.trim();
 		if (!trimmed || trimmed.length < 4) continue;
-		if (!ERROR_LINE_PATTERN.test(trimmed)) continue;
+		if (!firstFailure.has(index) && !ERROR_LINE_PATTERN.test(trimmed)) continue;
 		const compact = trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed;
 		if (seen.has(compact)) continue;
 		seen.add(compact);

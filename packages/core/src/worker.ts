@@ -254,7 +254,7 @@ export function toWorkerEvent(event: AgentEvent): WorkerEvent | undefined {
 	}
 	if (event.type === "tool_execution_end") {
 		const result = originalToolResult(event.result);
-		const preview = toolPreview(result, false, event.toolName === "bash");
+		const preview = toolPreview(result, false, event.toolName === "bash", event.isError);
 		return {
 			type: "tool_end",
 			toolCallId: event.toolCallId,

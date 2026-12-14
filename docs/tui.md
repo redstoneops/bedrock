@@ -251,6 +251,19 @@ frames took 402 to 444 ms. Opening a long history still takes work. This stress
 case measures only formatting. It excludes model calls and terminal drawing.
 Timing varies with machine load and is not a pass criterion.
 
+### Reading failed checks
+
+Failed shell cards use up to three lines to show the first recognizable
+diagnostic, compared values or the source location. Unknown formats retain
+the last three lines. The plain CLI uses the same selection. Open `/tools bash`
+for more context. The exit code comes directly from execution. These display
+hints cannot change it.
+
+The 80-line display window keeps nearby lines around a recognized failure
+even in the middle of a command result. Each gap is labelled. Live progress
+uses a four-line tail. For larger logs the shell tool itself may already have
+shortened the result. Its artifact holds the captured output.
+
 ### Prompt retention
 
 A partial last line in the JSONL file is skipped. The next submission starts on

@@ -88,6 +88,11 @@ then include every line of both versions, including any unchanged rows.
 
 ## Reading command results
 
+On a failed command with truncated output, `Key errors` includes the first
+recognizable failure and nearby comparison values or source location, within
+the existing limit of 12 digest lines. The digest omits terminal escape
+sequences. Use the artifact for the captured output in its original order.
+
 The default Bash tool uses `pipefail`, including under Seatbelt and inside containers.
 If a test fails in `node --test | tail -20`, the tool returns a failure. Run checks directly
 for the clearest output and to enable [automatic retest feedback](loop.md#following-a-failed-check).

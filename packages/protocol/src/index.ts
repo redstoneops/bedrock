@@ -4,6 +4,7 @@
 // Packages import types from here so the mission loop, gate compiler,
 // verifier, TUI, daemon and lab agree on one vocabulary.
 
+export * from "./diagnostics.ts";
 export * from "./events.ts";
 export * from "./gate.ts";
 export * from "./ids.ts";

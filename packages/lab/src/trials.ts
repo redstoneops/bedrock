@@ -16,6 +16,11 @@ function validInputs(inputs: TrialInputs): boolean {
 	);
 }
 
+export function validateInputs(a: AttemptResult): void {
+	if (!a.inputs || !/^[a-f0-9]{64}$/.test(a.inputs.taskDigest)) throw new Error(`${a.taskId} lacks a task digest`);
+	if (!validInputs(a.inputs)) throw new Error(`${a.taskId} has invalid worker settings`);
+}
+
 export function validateTrial(a: AttemptResult): void {
 	if (typeof a?.taskId !== "string" || !a.taskId.trim()) throw new Error("invalid attempt task ID");
 	if (!["passed", "partial", "failed", "unverified", "cancelled", "exhausted"].includes(a.finalState))
@@ -71,11 +76,7 @@ export function samples(run: RunRecord, external = false): Map<string, AttemptRe
 	const groups = recordedTrials(run);
 	for (const a of run.attempts) {
 		if (a.error !== undefined) throw new Error(`${a.taskId} has a runner error`);
-		if (!external || a.inputs) {
-			if (!a.inputs || !/^[a-f0-9]{64}$/.test(a.inputs.taskDigest))
-				throw new Error(`${a.taskId} lacks a task digest`);
-			if (!validInputs(a.inputs)) throw new Error(`${a.taskId} has invalid worker settings`);
-		}
+		if (!external || a.inputs) validateInputs(a);
 		if ((!external || a.evaluation !== undefined) && a.evaluation?.kind !== "holdout")
 			throw new Error(`${a.taskId} lacks a consistent independent verdict`);
 	}

@@ -175,6 +175,53 @@ credentials. A fixture can move if its contents stay the same. Links must resolv
 inside the staged fixture. See [Bazel's action input model](https://bazel.build/remote/caching)
 for why explicitly declared inputs matter.
 
+## Recovering a run in the SDK
+
+Pass `checkpoint` to `runSuite` to save progress and automatically publish the
+finished run. Calling `saveRun` again would try to reserve the same ID. Without
+`checkpoint`, the SDK still leaves persistence to the caller.
+
+```ts
+import { LabInterrupted, runSuite, type RunSuiteOptions } from "@bedrock/lab"
+
+async function recover(options: RunSuiteOptions) {
+  const checkpoint = { runsDir: ".bedrock/lab/runs", runnerId: "worker-v1" }
+  const stop = new AbortController()
+  try {
+    return await runSuite({
+      ...options,
+      checkpoint: { ...checkpoint, signal: stop.signal },
+      onAttempt: () => stop.abort(), // Demonstrate stopping after one verdict.
+    })
+  } catch (error) {
+    if (!(error instanceof LabInterrupted)) throw error
+    return runSuite({
+      ...options,
+      checkpoint: { ...checkpoint, resume: error.progress.runId },
+    })
+  }
+}
+```
+
+`signal` stops between attempts, including after the last one. `listPendingRuns(dir)`
+returns the original ID, start time, reusable count and planned count. Pending
+runs have no score and stay out of `listRuns`, comparisons and promotion. Set
+`resume: true` to require exactly one compatible pending run. An explicit ID still
+requires matching inputs. A second writer, invalid data or an incompatible plan
+stops recovery before any new task starts.
+
+Only attempts with a consistent independent holdout are reusable. Preserve both
+positive and negative verdicts in their original positions. Cancelled attempts,
+runner errors, missing evidence and visible replays run again after interruption.
+`onAttempt` fires for new work once the attempt is on disk. A resumed result
+records `recovery.reused` at its last restart. The final metrics include each
+planned repeat once. They exclude abandoned work and downtime. Actual bills
+may include work lost before a checkpoint or retried after interruption.
+
+Use local storage with SQLite file locking. The checkpoint supports recovery
+after process death. It cannot undo external effects or guarantee exactly one
+API call. See [ADR 0022](adr/0022-lab-checkpoints.md).
+
 ## What a run records
 
 The run plan lists selected and reserved task IDs, requested repeats and the Node

@@ -17,7 +17,7 @@
 // then ignoring trailing whitespace, then ignoring all surrounding whitespace.
 // Every file is planned before anything is written.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
@@ -25,7 +25,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { reviewChange } from "./diff.ts";
 import { applyTextSpans } from "./exact.ts";
 import { normalize, splitLines } from "./hashline.ts";
-import { saveEdits } from "./save-edits.ts";
+import { type FileChange, saveEdits } from "./save-edits.ts";
 import { decodeSource, failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
 
 export type PatchOperation =
@@ -233,6 +233,31 @@ export function applyHunks(
 	return { ok: true, content: prefix + lines.map((line, index) => line + endings[index]).join("") };
 }
 
+type Location = { absolute: string; relative: string };
+type PatchRequest = { operation: PatchOperation; resolved: Location; target?: Location };
+
+function prepareChanges({ operation, resolved, target }: PatchRequest): FileChange[] {
+	if (operation.kind === "add") {
+		if (existsSync(resolved.absolute)) throw new Error(`${resolved.relative} already exists. Use *** Update File.`);
+		return [{ ...resolved, after: operation.lines.length ? `${operation.lines.join("\n")}\n` : "" }];
+	}
+	const stat = lstatSync(resolved.absolute, { throwIfNoEntry: false });
+	if (!stat?.isFile())
+		throw new Error(`Cannot ${operation.kind} ${resolved.relative}. Expected an existing regular file.`);
+	const source = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+	if (!source.ok) throw new Error(source.error);
+	const before = source.content;
+	if (operation.kind === "delete") return [{ ...resolved, before }];
+	const applied = applyHunks(before, operation.hunks, resolved.relative);
+	if (!applied.ok) throw new Error(applied.error);
+	if (!target) return [{ ...resolved, before, after: applied.content }];
+	if (existsSync(target.absolute)) throw new Error(`${target.relative} already exists. Choose a new destination.`);
+	return [
+		{ ...target, after: applied.content, mode: stat.mode },
+		{ ...resolved, before },
+	];
+}
+
 const applyPatchParameters = obj({
 	patch: str({ description: "The full patch text, from *** Begin Patch to *** End Patch." }),
 });
@@ -257,11 +282,13 @@ Include three lines of context around each change. Use one operation per file an
 		execute: async (
 			_toolCallId,
 			params: AgentToolParams<typeof applyPatchParameters>,
+			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
+			if (!params.patch.isWellFormed() || params.patch.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			const parsed = parseApplyPatch(params.patch);
 			if (!parsed.ok) return failure(parsed.error);
-			type Location = { absolute: string; relative: string };
-			const requests: { operation: PatchOperation; resolved: Location; target?: Location }[] = [];
+			const requests: PatchRequest[] = [];
 			const targets = new Map<string, string>();
 			for (const operation of parsed.operations) {
 				const resolved = resolveInside(ctx.workspace, operation.path);
@@ -289,68 +316,26 @@ Include three lines of context around each change. Use one operation per file an
 			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
 				return failure(`not approved: ${permission.reason}`);
 
-			type Planned = { absolute: string; relative: string; before: string; after?: string; removeFrom?: string };
-			const planned: Planned[] = [];
-			for (const { operation, resolved, target } of requests) {
-				const exists = existsSync(resolved.absolute);
-				if (operation.kind === "add") {
-					if (exists) return failure(`${resolved.relative} already exists; use *** Update File`);
-					planned.push({
-						absolute: resolved.absolute,
-						relative: resolved.relative,
-						before: "",
-						after: operation.lines.length ? `${operation.lines.join("\n")}\n` : "",
-					});
-				} else if (operation.kind === "delete") {
-					if (!exists) return failure(`cannot delete ${resolved.relative}: not found`);
-					planned.push({
-						absolute: resolved.absolute,
-						relative: resolved.relative,
-						before: readFileSync(resolved.absolute, "utf8"),
-						removeFrom: resolved.absolute,
-					});
-				} else {
-					if (!exists) return failure(`cannot update ${resolved.relative}: not found`);
-					const before = readFileSync(resolved.absolute, "utf8");
-					const applied = applyHunks(before, operation.hunks, resolved.relative);
-					if (!applied.ok) return failure(applied.error);
-					if (target) {
-						if (existsSync(target.absolute))
-							return failure(`${target.relative} already exists. Choose a new destination.`);
-						planned.push({
-							absolute: target.absolute,
-							relative: target.relative,
-							before: "",
-							after: applied.content,
-						});
-						planned.push({
-							absolute: resolved.absolute,
-							relative: resolved.relative,
-							before,
-							removeFrom: resolved.absolute,
-						});
-					} else
-						planned.push({
-							absolute: resolved.absolute,
-							relative: resolved.relative,
-							before,
-							after: applied.content,
-						});
-				}
+			const planned: FileChange[] = [];
+			try {
+				for (const request of requests) planned.push(...prepareChanges(request));
+			} catch (error) {
+				return failure(`apply_patch: ${(error as Error).message}`);
 			}
 			let additions = 0;
 			let deletions = 0;
 			const report: string[] = [];
 			for (const plan of planned) {
-				if (plan.after !== undefined) {
-					mkdirSync(dirname(plan.absolute), { recursive: true });
-					writeFileSync(plan.absolute, plan.after, "utf8");
-				}
-				if (plan.removeFrom) rmSync(plan.removeFrom);
-				const stat = reviewChange(plan.relative, plan.before, plan.after ?? "");
+				const stat = reviewChange(plan.relative, plan.before ?? "", plan.after ?? "");
 				additions += stat.additions;
 				deletions += stat.deletions;
 				report.push(`${plan.relative}: +${stat.additions} -${stat.deletions}\n${stat.preview}`);
+			}
+			if (signal?.aborted) return failure("Patch cancelled before saving.");
+			try {
+				saveEdits(planned);
+			} catch (error) {
+				return failure(`apply_patch: ${(error as Error).message}`);
 			}
 			return {
 				content: [{ type: "text", text: report.join("\n").trimEnd() }],

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
@@ -37,6 +37,41 @@ async function call(tool: { execute: unknown }, params: object): Promise<AgentTo
 const text = (result: AgentToolResult<unknown>) => (result.content[0]?.type === "text" ? result.content[0].text : "");
 
 describe("apply_patch grammar", () => {
+	it("retains executable permissions and final bytes on a move", async () => {
+		const source = "#!/bin/sh\r\necho 'Ação'";
+		const ctx = context({ old: source });
+		chmodSync(join(ctx.workspace, "old"), 0o751);
+		const patch = "*** Begin Patch\n*** Update File: old\n*** Move to: bin/tool\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(existsSync(join(ctx.workspace, "old"))).toBe(false);
+		expect(readFileSync(join(ctx.workspace, "bin/tool"), "utf8")).toBe(source);
+		expect(statSync(join(ctx.workspace, "bin/tool")).mode & 0o777).toBe(0o751);
+	});
+
+	it("leaves no new directories, changes or deletions when a later file is read-only", async () => {
+		const ctx = context({ original: "one\n", readonly: "two\n" });
+		chmodSync(join(ctx.workspace, "readonly"), 0o444);
+		const patch =
+			"*** Begin Patch\n*** Add File: nested/deep/new\n+new\n*** Delete File: original\n*** Update File: readonly\n-two\n+changed\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("read-only");
+		expect(existsSync(join(ctx.workspace, "nested"))).toBe(false);
+		expect(readFileSync(join(ctx.workspace, "original"), "utf8")).toBe("one\n");
+		expect(readFileSync(join(ctx.workspace, "readonly"), "utf8")).toBe("two\n");
+	});
+
+	it("does not overwrite an invalid UTF-8 source while applying a text patch", async () => {
+		const ctx = context({});
+		const bytes = Buffer.from([97, 10, 0xc3, 0x28]);
+		writeFileSync(join(ctx.workspace, "invalid"), bytes);
+		const patch = "*** Begin Patch\n*** Update File: invalid\n-a\n+b\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "invalid"))).toEqual(bytes);
+	});
+
 	it("retains source whitespace on fuzzy context rows and mixed line endings", async () => {
 		const source = "\ufeff// início  \r\nlet old = 1;\n  // café \r\n// tail";
 		const ctx = context({ "route.ts": source });

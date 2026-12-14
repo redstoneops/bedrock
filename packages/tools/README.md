@@ -83,3 +83,7 @@ Deleting every row leaves a zero-byte file.
 
 `str_replace` requires one exact occurrence. Like `code`, it matches against the
 LF view and preserves the stored endings outside the changed text.
+
+`apply_patch` uses the same staging and recovery as `edit` for updates, moves,
+creations and deletions. A successful move retains executable permissions.
+After a failure it removes newly created files and directories only when safe.

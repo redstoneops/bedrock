@@ -43,6 +43,37 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("publishing a multi-file edit", () => {
+	it("restores deleted files and removes new files and directories after a later publication error", () => {
+		const files = edits();
+		const created = { absolute: join(root, "new/child/empty"), relative: "new/child/empty", after: "" };
+		const removed = { absolute: files[0].absolute, relative: files[0].relative, before: original };
+		chmodSync(removed.absolute, 0o711);
+		expect(() =>
+			saveEdits([created, removed, files[1]], (src) => {
+				expect(readFileSync(created.absolute, "utf8")).toBe("");
+				expect(readdirSync(root)).not.toContain(removed.relative);
+				renameSync(src, join(root, "missing", "child"));
+			}),
+		).toThrow("ENOENT");
+		for (const file of files) expect(readFileSync(file.absolute, "utf8")).toBe(original);
+		expect(statSync(files[0].absolute).mode & 0o777).toBe(0o711);
+		expect(readdirSync(root).sort()).toEqual(names);
+	});
+
+	it("never overwrites a destination that appears during a batch", () => {
+		const file = edits()[0];
+		const created = { absolute: join(root, "new/value"), relative: "new/value", after: "desired" };
+		expect(() =>
+			saveEdits([file, created], (src, dest) => {
+				renameSync(src, dest);
+				if (String(src).endsWith("pending")) writeFileSync(created.absolute, "external");
+			}),
+		).toThrow("already exists");
+		expect(readFileSync(file.absolute, "utf8")).toBe(original);
+		expect(readFileSync(created.absolute, "utf8")).toBe("external");
+		expect(readdirSync(join(root, "new"))).toEqual(["value"]);
+	});
+
 	it("leaves both originals intact if the second file is read-only", async () => {
 		chmodSync(join(root, names[1]), 0o444);
 		const result = await createEditTool(context()).execute("readonly", { patch });

@@ -44,6 +44,21 @@ export interface MissionRunnerOptions {
 	onEvent?: Parameters<typeof runMission>[0]["onEvent"];
 }
 
+/** Validate the requested counts before setup or any model calls. */
+export function resolveLabLimits(
+	config: BedrockConfig,
+	options: Pick<MissionRunnerOptions, "turnCap" | "maxAttempts"> & { attempts?: number } = {},
+) {
+	const attempts = options.attempts ?? 1;
+	const turnCap = options.turnCap ?? config.loop.workerTurnCap;
+	const maxAttempts = options.maxAttempts ?? 3;
+	const parallel = config.loop.maxParallelWorkers;
+	for (const [flag, value] of Object.entries({ attempts, turns: turnCap, "max-attempts": maxAttempts, parallel })) {
+		if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`--${flag} expects a positive integer`);
+	}
+	return { attempts, turnCap, maxAttempts, parallel };
+}
+
 /** An empty evaluator supplies no evidence, even though an empty shell command exits 0. */
 export function runHoldout(workspace: string, commands: string[]): boolean {
 	if (!commands.length || commands.some((command) => !command.trim())) return false;
@@ -110,6 +125,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 				`${task.id}: Terminal-Bench tasks run inside their Docker image; use the container isolation mode`,
 			);
 		}
+		const { turnCap, maxAttempts, parallel: maxParallel } = resolveLabLimits(config, options);
 		const workspace = mkdtempSync(join(tmpdir(), `bedrock-lab-${task.id}-`));
 		const worktrees = mkdtempSync(join(tmpdir(), "bedrock-lab-wt-"));
 		const ledger = new Ledger({ path: ":memory:" });
@@ -139,9 +155,6 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			const ai = options.makeAi({ ...config, budget: { ...budget } });
 			const { model } = ai.resolve("worker");
 			const workerModels = new Set([`${model.provider}/${model.id}`]);
-			const turnCap = options.turnCap ?? config.loop.workerTurnCap;
-			const maxAttempts = options.maxAttempts ?? 3;
-			const maxParallel = config.loop.maxParallelWorkers;
 			const mission: Mission = {
 				id: createId("mission"),
 				spec: {
@@ -209,13 +222,15 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			if (!options.keep) rmSync(workspace, { recursive: true, force: true });
 		}
 	};
-	describeRunner(run, () => {
+	describeRunner(run, (config) => {
 		const { web, ...features } = options.features ?? {};
+		const { turnCap, maxAttempts, parallel } = resolveLabLimits(config, options);
 		return {
 			features,
 			web: web ? { search: web.search, hosts: web.hosts, brave: Boolean(web.braveKey) } : undefined,
-			maxAttempts: options.maxAttempts ?? 3,
-			turnCap: options.turnCap,
+			turnCap,
+			maxAttempts,
+			parallel,
 			makeAi: Function.prototype.toString.call(options.makeAi),
 		};
 	});

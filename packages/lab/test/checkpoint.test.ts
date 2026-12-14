@@ -11,6 +11,7 @@ import {
 	listRuns,
 	loadRun,
 	type RunSuiteOptions,
+	resolveLabLimits,
 	runSuite,
 } from "../src/index.ts";
 
@@ -191,6 +192,33 @@ describe("checkpointed lab runs", () => {
 		await expect(runSuite(options)).rejects.toThrow("consistent independent verdict");
 		expect(listPendingRuns(runsDir)[0].reusable).toBe(0);
 		expect(listRuns(runsDir)).toEqual([]);
+	});
+	it("checks effective native worker limits before a direct, in-memory or persisted run", async () => {
+		const { options, runsDir } = scenario();
+		let workers = 0;
+		const runner = createMissionRunner({
+			makeAi: () => {
+				workers++;
+				throw new Error("unexpected worker");
+			},
+		});
+		const config = options.config;
+		config.loop.maxParallelWorkers = 0.5;
+		await expect(runner(options.suite.tasks[0], config, 1)).rejects.toThrow("--parallel");
+		await expect(runSuite({ ...options, runner, checkpoint: undefined })).rejects.toThrow("--parallel");
+		await expect(runSuite({ ...options, runner })).rejects.toThrow("--parallel");
+		expect(existsSync(runsDir)).toBe(false);
+		expect(workers).toBe(0);
+		config.loop.maxParallelWorkers = 1;
+		expect(resolveLabLimits(config, { turnCap: 1, maxAttempts: 1 })).toEqual({
+			attempts: 1,
+			parallel: 1,
+			turnCap: 1,
+			maxAttempts: 1,
+		});
+		expect(() => resolveLabLimits(config, { turnCap: Number.NaN })).toThrow("--turns");
+		expect(() => resolveLabLimits(config, { maxAttempts: Number.MAX_SAFE_INTEGER + 1 })).toThrow("--max-attempts");
+		expect(() => resolveLabLimits(config, { attempts: 1.5 })).toThrow("--attempts");
 	});
 	it("rejects self-modifying storage before opening a checkpoint", async () => {
 		const { options, calls, checkpoint } = scenario();

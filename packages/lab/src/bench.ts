@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { BedrockConfig, FinalState, GateResult } from "@bedrock/protocol";
 import { atomicWrite, type CheckpointOptions, LabInterrupted, openCheckpoint } from "./checkpoint.ts";
-import { bindRun, type CheckpointIdentity } from "./identity.ts";
+import { bindRun, type CheckpointIdentity, runnerSettings } from "./identity.ts";
 import { recordedTrials, TaskInputChanged, validateTrial } from "./trials.ts";
 
 export interface BenchTask {
@@ -272,6 +272,9 @@ export async function runSuite(options: RunSuiteOptions): Promise<RunRecord> {
 	const { attemptsPerTask } = plan;
 	const results: AttemptResult[] = [];
 	const observerErrors: string[] = [];
+	// The binding resolves native worker limits for checkpointed runs.
+	// In-memory runs need the same preflight before attempting any task.
+	if (!checkpoint) runnerSettings(runner, config);
 	const binding = checkpoint ? bindRun({ ...options, suite, config }, tasks, plan, checkpoint.runnerId) : undefined;
 	const saved = checkpoint && binding ? openCheckpoint(checkpoint, binding.identity, plan, fresh) : undefined;
 	const checkStop = () => {

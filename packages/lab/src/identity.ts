@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import type { BedrockConfig } from "@bedrock/protocol";
 import type { BenchTask, RunRecord, RunSuiteOptions, TaskRunner } from "./bench.ts";
 
 export interface CheckpointIdentity {
@@ -12,9 +13,14 @@ export interface CheckpointIdentity {
 	runner: string;
 }
 
-const descriptors = new WeakMap<TaskRunner, () => unknown>();
-export function describeRunner(runner: TaskRunner, descriptor: () => unknown): void {
+type Descriptor = (config: BedrockConfig) => unknown;
+const descriptors = new WeakMap<TaskRunner, Descriptor>();
+export function describeRunner(runner: TaskRunner, descriptor: Descriptor): void {
 	descriptors.set(runner, descriptor);
+}
+
+export function runnerSettings(runner: TaskRunner, config: BedrockConfig) {
+	return descriptors.get(runner)?.(config);
 }
 
 function digest(value: unknown): string {
@@ -105,10 +111,10 @@ export function bindRun(
 		source: source?.kind,
 		fixture: fixture ? fixtures.get(fixture) : undefined,
 	}));
-	const describe = descriptors.get(options.runner);
 	const implementation = Function.prototype.toString.call(options.runner);
 	const harness = harnessDigest();
-	const runner = () => digest({ runnerId, implementation, descriptor: describe?.(), harness });
+	const runner = () =>
+		digest({ runnerId, implementation, descriptor: runnerSettings(options.runner, options.config), harness });
 	const identity: CheckpointIdentity = {
 		suite: digest({ name: options.suite.name, jobs, reserved: plan.reserved }),
 		settings: digest({
@@ -126,7 +132,7 @@ export function bindRun(
 		assertCurrent(task: BenchTask) {
 			if (task.fixture && treeDigest(task.fixture) !== fixtures.get(task.fixture))
 				throw new Error(`${task.id}: fixture or evaluator changed during the run`);
-			if (describe && runner() !== identity.runner)
+			if (descriptors.has(options.runner) && runner() !== identity.runner)
 				throw new Error(`${task.id}: runner settings changed during the run`);
 		},
 	};

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -54,6 +54,37 @@ function lab(task: Partial<BenchTask>, ...flags: string[]) {
 }
 
 describe("lab command", () => {
+	it.each([
+		["--max-attempts", "0"],
+		["--max-attempts", "0.5"],
+		["--parallel", "0"],
+		["--parallel", "0.5"],
+		["--turns", "0"],
+		["--attempts", "0"],
+	])("rejects %s %s before setup or reserving a run", (flag, value) => {
+		const root = mkdtempSync(join(tmpdir(), "bedrock-lab-limits-"));
+		onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+		const cwd = join(root, "project");
+		mkdirSync(cwd);
+		const marker = join(root, "setup");
+		const script = join(root, "script.json");
+		writeFileSync(script, JSON.stringify([{ text: "unexpected worker" }]));
+		const task = { id: "a", goal: "work", gate: ["true"], holdout: ["echo ok"], setup: `touch '${marker}'` };
+		writeFileSync(join(cwd, "suite.json"), JSON.stringify({ name: "invalid", description: "", tasks: [task] }));
+		const result = spawnSync(
+			process.execPath,
+			["--conditions=bedrock-source", cli, "lab", "run", "suite.json", flag, value],
+			{
+				cwd,
+				encoding: "utf8",
+				env: { ...process.env, HOME: root, BEDROCK_HOME: join(root, "home"), BEDROCK_SCRIPT: script },
+			},
+		);
+		expect(result.status, result.stderr).toBe(2);
+		expect(result.stderr).toContain(`${flag} expects a positive integer`);
+		expect(existsSync(marker)).toBe(false);
+		expect(existsSync(join(cwd, ".bedrock", "lab", "runs"))).toBe(false);
+	});
 	it("stops at the requested turn cap and records the effective model and features", () => {
 		const { run, status } = lab({}, "--turns", "1");
 		expect(status).toBe(1);

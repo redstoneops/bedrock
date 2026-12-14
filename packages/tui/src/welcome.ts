@@ -21,11 +21,31 @@ const ore = [
 	paint("  ▀▀██", RED) + paint("██▀▀  ", REDSTONE),
 ];
 const tagline = "agents that stand on verified ground";
-function banner(width: number, height: number) {
+export const WELCOME_FRAMES = 15;
+export const WELCOME_INTERVAL = 60;
+
+/** One traveling glint. The wordmark stays readable and never changes width. */
+function oreLight(line: string, row: number, frame?: number) {
+	if (frame === undefined) return paint(line, BOLD);
+	const edge = frame * 4 - row;
+	const part = (from: number, to: number, style: string) => {
+		const cells = line.slice(Math.max(0, from), Math.max(0, to));
+		return cells ? paint(cells, BOLD + style) : "";
+	};
+	return (
+		part(0, edge - 6, "") +
+		part(edge - 6, edge - 2, REDSTONE) +
+		part(edge - 2, edge, YELLOW) +
+		part(edge, edge + 2, REDSTONE) +
+		part(edge + 2, line.length, "")
+	);
+}
+
+function banner(width: number, height: number, frame?: number) {
 	if (width >= 48 && height >= 7) {
 		const center = (text: string) => " ".repeat(Math.max(0, Math.floor((width - visibleWidth(text)) / 2))) + text;
 		return [
-			...letters.map((line, i) => center(`${width >= 62 ? `${ore[i]}  ` : ""}${paint(line, BOLD)}`)),
+			...letters.map((line, i) => center(`${width >= 62 ? `${ore[i]}  ` : ""}${oreLight(line, i, frame)}`)),
 			center(paint("─◆─  ", REDSTONE) + paint(tagline, DIM) + paint("  ─◆─", REDSTONE)),
 			"",
 		];
@@ -82,7 +102,7 @@ export function renderWelcome(view: MissionView, width: number, height = 24): st
 		rows.push(shortcuts, info[1], info[0], ...info.slice(2));
 	}
 	const space = room - rows.length;
-	const brand = banner(span, space);
+	const brand = banner(span, space, view.welcomeFrame);
 	rows.unshift(...brand);
 	const spare = room - rows.length;
 	if (spare >= 3 && span >= 44) {

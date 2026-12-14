@@ -25,6 +25,13 @@ to enable protection for this project. See [Integrity and security](security.md)
 The welcome screen adapts to the space above the editor. The red ore emblem
 and lettering give way to a row of commands when the terminal is small.
 The model, access information and warning get space before the artwork.
+In a color terminal with room for the full wordmark, a light crosses the
+letters once in 900 ms. The editor works from the first frame. Typing or
+starting a task stops the effect. Set `BEDROCK_NO_ANIMATION=1` to disable
+animation or `BEDROCK_REDUCED_MOTION=1` to skip the sweep. A nonempty
+`NO_COLOR` also skips this color-only effect. See the
+[NO_COLOR convention](https://no-color.org/).
+
 The layout takes inspiration from the centered, width-aware
 [OpenCode home view](https://github.com/anomalyco/opencode/blob/1477694554e563b48e05301831aadf330353119a/packages/tui/src/routes/home.tsx).
 

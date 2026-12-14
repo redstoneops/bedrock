@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore } from "@bedrock/context";
@@ -37,6 +37,155 @@ async function call(tool: { execute: unknown }, params: object): Promise<AgentTo
 const text = (result: AgentToolResult<unknown>) => (result.content[0]?.type === "text" ? result.content[0].text : "");
 
 describe("apply_patch grammar", () => {
+	it("retains executable permissions and final bytes on a move", async () => {
+		const source = "#!/bin/sh\r\necho 'Ação'";
+		const ctx = context({ old: source });
+		chmodSync(join(ctx.workspace, "old"), 0o751);
+		const patch = "*** Begin Patch\n*** Update File: old\n*** Move to: bin/tool\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(existsSync(join(ctx.workspace, "old"))).toBe(false);
+		expect(readFileSync(join(ctx.workspace, "bin/tool"), "utf8")).toBe(source);
+		expect(statSync(join(ctx.workspace, "bin/tool")).mode & 0o777).toBe(0o751);
+	});
+
+	it("leaves no new directories, changes or deletions when a later file is read-only", async () => {
+		const ctx = context({ original: "one\n", readonly: "two\n" });
+		chmodSync(join(ctx.workspace, "readonly"), 0o444);
+		const patch =
+			"*** Begin Patch\n*** Add File: nested/deep/new\n+new\n*** Delete File: original\n*** Update File: readonly\n-two\n+changed\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("read-only");
+		expect(existsSync(join(ctx.workspace, "nested"))).toBe(false);
+		expect(readFileSync(join(ctx.workspace, "original"), "utf8")).toBe("one\n");
+		expect(readFileSync(join(ctx.workspace, "readonly"), "utf8")).toBe("two\n");
+	});
+
+	it("does not overwrite an invalid UTF-8 source while applying a text patch", async () => {
+		const ctx = context({});
+		const bytes = Buffer.from([97, 10, 0xc3, 0x28]);
+		writeFileSync(join(ctx.workspace, "invalid"), bytes);
+		const patch = "*** Begin Patch\n*** Update File: invalid\n-a\n+b\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "invalid"))).toEqual(bytes);
+	});
+
+	it("retains source whitespace on fuzzy context rows and mixed line endings", async () => {
+		const source = "\ufeff// início  \r\nlet old = 1;\n  // café \r\n// tail";
+		const ctx = context({ "route.ts": source });
+		const patch =
+			"*** Begin Patch\n*** Update File: route.ts\n // início\n-let old = 1;\n+let old = 2;\n // café\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(ctx.workspace, "route.ts"), "utf8")).toBe(source.replace("old = 1", "old = 2"));
+		expect(result.details).toMatchObject({ additions: 1, deletions: 1 });
+	});
+
+	it.each([
+		["old", ["old"], ["new"], "new"],
+		["old\n", ["old"], [], ""],
+		["old\r\n", ["old"], ["first", "second"], "first\r\nsecond\r\n"],
+		["", [], ["first"], "first\n"],
+	])("keeps the final newline policy of %j", (source, before, after, expected) => {
+		expect(applyHunks(source, [{ before, after, endOfFile: false }], "a")).toEqual({ ok: true, content: expected });
+	});
+
+	it("distinguishes a new zero-byte file from one blank row", async () => {
+		const ctx = context({});
+		const patch = "*** Begin Patch\n*** Add File: empty\n*** Add File: blank\n+\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(ctx.workspace, "empty"), "utf8")).toBe("");
+		expect(readFileSync(join(ctx.workspace, "blank"), "utf8")).toBe("\n");
+	});
+
+	it("clips a missing hunk without cutting a Unicode character", () => {
+		const hunk = { before: [`${"x".repeat(159)}🚀`], after: ["y"], endOfFile: false };
+		const result = applyHunks("unrelated\n", [hunk], "x");
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.isWellFormed()).toBe(true);
+	});
+
+	it("detects overlapping repeated sequences and keeps a later valid match after a near miss", () => {
+		const overlap = { before: ["a", "a"], after: ["changed"], endOfFile: false };
+		expect(applyHunks("a\na\na\n", [overlap], "x")).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("lines 1 and 2"),
+		});
+		const tail = { before: ["a", "b", "c"], after: ["tail"], endOfFile: false };
+		expect(applyHunks("a\nb\na\nb\nc\n", [tail], "x")).toEqual({ ok: true, content: "a\nb\ntail\n" });
+	});
+
+	it.each(["    pass\n", "pass\n"])("refuses multiple matches at the same strictness in %j", async (row) => {
+		const source = `def first():\n${row}def second():\n${row}`;
+		const ctx = context({ "route.py": source });
+		const patch = "*** Begin Patch\n*** Update File: route.py\n-pass\n+    return True\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("lines 2 and 4");
+		expect(readFileSync(join(ctx.workspace, "route.py"), "utf8")).toBe(source);
+	});
+
+	it("requires an explicit anchor to exist exactly once and respects the previous hunk", () => {
+		const before = "def first():\n    pass\ndef second():\n    pass\n";
+		const hunk = { before: ["    pass"], after: ["    return True"], endOfFile: false };
+		for (const header of ["missing", "def "]) {
+			expect(applyHunks(before, [{ ...hunk, header }], "x")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("anchor"),
+			});
+		}
+		const expected = before.replace("second():\n    pass", "second():\n    return True");
+		expect(applyHunks(before, [{ ...hunk, header: "def second" }], "x")).toEqual({ ok: true, content: expected });
+		expect(applyHunks(before, [{ ...hunk, endOfFile: true }], "x")).toEqual({ ok: true, content: expected });
+		const rewrite = { before: ["    return True"], after: ["    pass"], endOfFile: true };
+		expect(applyHunks(before, [{ ...hunk, endOfFile: true }, rewrite], "x")).toMatchObject({ ok: false });
+	});
+
+	it("prefers a single exact match over alternatives that would need whitespace repair", () => {
+		const hunk = { before: ["x"], after: ["y"], endOfFile: false };
+		expect(applyHunks("  x\nx\n", [hunk], "x")).toEqual({ ok: true, content: "  x\ny\n" });
+	});
+
+	it.each([
+		["*** Update File: old.ts\n*** Move to: present.ts", "already exists"],
+		["*** Update File: old.ts\n*** Move to: ./old.ts", "Repeated path"],
+		["*** Update File: old.ts\n-old\n+first\n*** Update File: ./old.ts\n-old\n+last", "Repeated path"],
+		["*** Add File: next.ts\n+new\n*** Add File: ./next.ts\n+other", "Repeated path"],
+		["*** Update File: old.ts\n*** Move to: next.ts\n*** Add File: next.ts\n+other", "Repeated path"],
+		["*** Delete File: old.ts\n*** Add File: old.ts/child.ts\n+new", "both a file and a directory"],
+		["*** Add File: child/file.ts\n+new\n*** Add File: child\n+new", "both a file and a directory"],
+	])("preflights colliding patch targets before writing %j", async (body, message) => {
+		const ctx = context({ "old.ts": "old\n", "present.ts": "owned\n" });
+		const patch = `*** Begin Patch\n*** Add File: first.ts\n+early\n${body}\n*** End Patch`;
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain(message);
+		expect(readFileSync(join(ctx.workspace, "old.ts"), "utf8")).toBe("old\n");
+		expect(readFileSync(join(ctx.workspace, "present.ts"), "utf8")).toBe("owned\n");
+		expect(existsSync(join(ctx.workspace, "first.ts"))).toBe(false);
+		expect(existsSync(join(ctx.workspace, "next.ts"))).toBe(false);
+		expect(existsSync(join(ctx.workspace, "child"))).toBe(false);
+	});
+
+	it("requests permission for the entire patch including move destinations", async () => {
+		const ctx = context({ "old.ts": "original\n" });
+		ctx.sandbox = new Sandbox({ workspace: ctx.workspace, preset: "strict", autonomous: false });
+		const requests: string[][] = [];
+		ctx.onPermission = async (request) => {
+			requests.push([...(request.paths ?? [])]);
+			return false;
+		};
+		const patch = "*** Begin Patch\n*** Update File: old.ts\n*** Move to: moved.ts\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(requests).toEqual([[join(ctx.workspace, "old.ts"), join(ctx.workspace, "moved.ts")]]);
+		expect(readFileSync(join(ctx.workspace, "old.ts"), "utf8")).toBe("original\n");
+		expect(existsSync(join(ctx.workspace, "moved.ts"))).toBe(false);
+	});
+
 	it("parses add, update with move, and delete", () => {
 		const parsed = parseApplyPatch(
 			"*** Begin Patch\n*** Add File: n.ts\n+one\n*** Update File: a.ts\n*** Move to: b.ts\n@@ fn\n x\n-y\n+z\n*** Delete File: old.ts\n*** End Patch",
@@ -91,6 +240,35 @@ describe("apply_patch grammar", () => {
 });
 
 describe("str_replace", () => {
+	it("honors a denied replacement without changing bytes", async () => {
+		const ctx = context({ value: "before\n" });
+		ctx.sandbox = new Sandbox({ workspace: ctx.workspace, preset: "strict", autonomous: false });
+		ctx.onPermission = async () => false;
+		const result = await call(createStrReplaceTool(ctx), { path: "value", old: "before", new: "after" });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "value"), "utf8")).toBe("before\n");
+	});
+
+	it("rejects malformed text before attempting an exact replacement", async () => {
+		const ctx = context({ value: "before\n" });
+		const result = await call(createStrReplaceTool(ctx), { path: "value", old: "before", new: "bad\ud800" });
+		expect(result.isError).toBe(true);
+		expect(readFileSync(join(ctx.workspace, "value"), "utf8")).toBe("before\n");
+	});
+
+	it("preserves mixed line endings and comments around a multiline replacement", async () => {
+		const source = "// Ação 📚\r\na = 0\n// café\r\nb = 1\n// tail";
+		const ctx = context({ "a.py": source });
+		const result = await call(createStrReplaceTool(ctx), {
+			path: "a.py",
+			old: "a = 0\n// café",
+			new: "a = 2\n// café",
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.details).toMatchObject({ additions: 1, deletions: 1 });
+		expect(readFileSync(join(ctx.workspace, "a.py"), "utf8")).toBe(source.replace("a = 0", "a = 2"));
+	});
+
 	it("replaces a unique occurrence and refuses ambiguity with line numbers and closest hints", async () => {
 		const ctx = context({ "a.ts": "let a = 1;\nlet b = 1;\nfunction computeFast(n) {\n  return n * 2;\n}\n" });
 		const tool = createStrReplaceTool(ctx);

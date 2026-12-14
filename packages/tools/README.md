@@ -64,3 +64,26 @@ New files can use plain content without a header.
 
 Use UTF-8 text. `read` rejects malformed bytes before generating a tag, and
 `code`, `edit` and `write` reject incomplete Unicode characters before saving.
+
+## Optional patch tools
+
+Pass `edits: ["hashline", "patch", "str_replace"]` to `createTools` to include
+the optional editors. For `apply_patch`, use one operation per file. Group
+separate hunks in the same update. A move needs a new destination. The tool
+checks all paths together, including both ends of a move.
+
+Supply enough unchanged context to identify one location. An `@@` anchor must
+match a unique existing line after the preceding hunk. Matching tries exact
+text, then ignores trailing whitespace, then leading whitespace too. If two
+matches tie at the strongest available level, add context and retry.
+
+Context lines retain their original spacing and line endings, even when the
+patch uses looser whitespace. An update preserves the final newline convention.
+Deleting every row leaves a zero-byte file.
+
+`str_replace` requires one exact occurrence. Like `code`, it matches against the
+LF view and preserves the stored endings outside the changed text.
+
+`apply_patch` uses the same staging and recovery as `edit` for updates, moves,
+creations and deletions. A successful move retains executable permissions.
+After a failure it removes newly created files and directories only when safe.

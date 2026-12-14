@@ -17,14 +17,16 @@
 // then ignoring trailing whitespace, then ignoring all surrounding whitespace.
 // Every file is planned before anything is written.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import { reviewChange } from "./diff.ts";
-import { normalize } from "./hashline.ts";
-import { failure, resolveInside, type ToolContext, toDetails } from "./types.ts";
+import { applyTextSpans } from "./exact.ts";
+import { normalize, splitLines } from "./hashline.ts";
+import { type FileChange, saveEdits } from "./save-edits.ts";
+import { decodeSource, failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
 
 export type PatchOperation =
 	| { kind: "add"; path: string; lines: string[] }
@@ -33,6 +35,8 @@ export type PatchOperation =
 
 export interface Hunk {
 	header?: string;
+	/** Pairs of unchanged context rows. A relaxed match must not rewrite them. */
+	context?: { before: number; after: number }[];
 	/** Lines as they are now (context and removed). */
 	before: string[];
 	/** Lines as they should be (context and added). */
@@ -102,6 +106,8 @@ export function parseApplyPatch(
 					const marker = row[0];
 					const body = row.slice(1);
 					if (marker === " " || row === "") {
+						current.context ??= [];
+						current.context.push({ before: current.before.length, after: current.after.length });
 						current.before.push(body);
 						current.after.push(body);
 					} else if (marker === "-") current.before.push(body);
@@ -130,24 +136,34 @@ export function parseApplyPatch(
 	return { ok: false, error: 'the patch must end with "*** End Patch"' };
 }
 
-const MATCHERS: Array<(a: string, b: string) => boolean> = [
-	(a, b) => a === b,
-	(a, b) => a.trimEnd() === b.trimEnd(),
-	(a, b) => a.trim() === b.trim(),
-];
+const LINE_KEYS: Array<(line: string) => string> = [(line) => line, (line) => line.trimEnd(), (line) => line.trim()];
 
-function findSequence(lines: string[], needle: string[], from: number, endOfFile: boolean): number {
-	if (needle.length === 0) return endOfFile ? lines.length : from;
-	for (const equal of MATCHERS) {
-		const starts = endOfFile
-			? [lines.length - needle.length]
-			: Array.from({ length: Math.max(0, lines.length - needle.length - from + 1) }, (_, offset) => from + offset);
-		for (const start of starts) {
-			if (start < 0) continue;
-			if (needle.every((line, offset) => equal(lines[start + offset] ?? "\u0000", line))) return start;
+function findSequence(lines: string[], needle: string[], from: number, endOfFile: boolean): number[] {
+	if (needle.length === 0) return [endOfFile ? lines.length : from];
+	const last = lines.length - needle.length;
+	if (last < from) return [];
+	for (const key of LINE_KEYS) {
+		// Knuth-Morris-Pratt over rows. Reuse matching prefixes after a near miss
+		// and detect overlapping occurrences without rescanning the source.
+		const pattern = needle.map(key);
+		const prefix = new Uint32Array(pattern.length);
+		const advance = (size: number, row: string) => {
+			while (size && row !== pattern[size]) size = prefix[size - 1];
+			return size + Number(row === pattern[size]);
+		};
+		for (let i = 1; i < pattern.length; i++) prefix[i] = advance(prefix[i - 1], pattern[i]);
+		const matches: number[] = [];
+		let size = 0;
+		for (let row = endOfFile ? last : from; row < lines.length; row++) {
+			size = advance(size, key(lines[row]));
+			if (size !== pattern.length) continue;
+			matches.push(row - size + 1);
+			if (matches.length === 2) break;
+			size = prefix[size - 1];
 		}
+		if (matches.length) return matches;
 	}
-	return -1;
+	return [];
 }
 
 /** Applies hunks to one file's content, in order. */
@@ -156,28 +172,90 @@ export function applyHunks(
 	hunks: Hunk[],
 	path: string,
 ): { ok: true; content: string } | { ok: false; error: string } {
-	const hadNewline = content.endsWith("\n");
-	const lines = normalize(content).split("\n");
-	if (hadNewline) lines.pop();
+	if (!hunks.length) return { ok: true, content };
+	const bom = content.startsWith("\ufeff");
+	const lines = splitLines(bom ? content.slice(1) : content);
+	const terminate = content.endsWith("\n") || !lines.length;
+	const endings: string[] = content.match(/\r?\n/g) ?? [];
+	if (lines.length > endings.length) endings.push(endings.at(-1) ?? "\n");
 	let cursor = 0;
+	let shift = 0;
 	for (const [number, hunk] of hunks.entries()) {
 		let from = cursor;
 		if (hunk.header) {
-			const anchor = lines.findIndex((line, index) => index >= cursor && line.includes(hunk.header as string));
-			if (anchor >= 0) from = anchor;
+			let anchor = -1;
+			for (let index = cursor; index < lines.length; index++) {
+				if (!lines[index].includes(hunk.header)) continue;
+				if (anchor !== -1)
+					return {
+						ok: false,
+						error: `${path}: hunk ${number + 1} has an ambiguous @@ anchor. Supply a unique source line.`,
+					};
+				anchor = index;
+			}
+			if (anchor === -1)
+				return {
+					ok: false,
+					error: `${path}: hunk ${number + 1} has no matching @@ anchor. Copy an existing source line.`,
+				};
+			from = anchor;
 		}
-		const start = findSequence(lines, hunk.before, from, hunk.endOfFile);
-		if (start < 0) {
-			const preview = hunk.before.slice(0, 3).join("\\n");
+		const [start, other] = findSequence(lines, hunk.before, from, hunk.endOfFile);
+		if (other !== undefined) {
+			return {
+				ok: false,
+				error: `${path}: hunk ${number + 1} is ambiguous at lines ${start + shift + 1} and ${other + shift + 1}. Add unchanged context or a unique @@ anchor.`,
+			};
+		}
+		if (start === undefined) {
+			const preview = textPrefix(hunk.before.slice(0, 3).join("\\n"), 160);
 			return {
 				ok: false,
 				error: `${path}: hunk ${number + 1} does not match the file (looked for "${preview}"). Read the file again and copy the context exactly.`,
 			};
 		}
-		lines.splice(start, hunk.before.length, ...hunk.after);
+		const replacement = [...hunk.after];
+		const local = endings[start] ?? endings[start - 1] ?? "\n";
+		const last = Math.max(0, hunk.before.length - 1);
+		const breaks = replacement.map((_, index) => endings[start + Math.min(index, last)] ?? local);
+		for (const pair of hunk.context ?? []) {
+			replacement[pair.after] = lines[start + pair.before];
+			breaks[pair.after] = endings[start + pair.before];
+		}
+		lines.splice(start, hunk.before.length, ...replacement);
+		endings.splice(start, hunk.before.length, ...breaks);
 		cursor = start + hunk.after.length;
+		shift += hunk.before.length - hunk.after.length;
 	}
-	return { ok: true, content: `${lines.join("\n")}${hadNewline || lines.length > 0 ? "\n" : ""}` };
+	if (!lines.length) return { ok: true, content: "" };
+	if (!terminate && lines.at(-1) !== "") endings[lines.length - 1] = "";
+	const prefix = bom && !lines[0].startsWith("\ufeff") ? "\ufeff" : "";
+	return { ok: true, content: prefix + lines.map((line, index) => line + endings[index]).join("") };
+}
+
+type Location = { absolute: string; relative: string };
+type PatchRequest = { operation: PatchOperation; resolved: Location; target?: Location };
+
+function prepareChanges({ operation, resolved, target }: PatchRequest): FileChange[] {
+	if (operation.kind === "add") {
+		if (existsSync(resolved.absolute)) throw new Error(`${resolved.relative} already exists. Use *** Update File.`);
+		return [{ ...resolved, after: operation.lines.length ? `${operation.lines.join("\n")}\n` : "" }];
+	}
+	const stat = lstatSync(resolved.absolute, { throwIfNoEntry: false });
+	if (!stat?.isFile())
+		throw new Error(`Cannot ${operation.kind} ${resolved.relative}. Expected an existing regular file.`);
+	const source = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+	if (!source.ok) throw new Error(source.error);
+	const before = source.content;
+	if (operation.kind === "delete") return [{ ...resolved, before }];
+	const applied = applyHunks(before, operation.hunks, resolved.relative);
+	if (!applied.ok) throw new Error(applied.error);
+	if (!target) return [{ ...resolved, before, after: applied.content }];
+	if (existsSync(target.absolute)) throw new Error(`${target.relative} already exists. Choose a new destination.`);
+	return [
+		{ ...target, after: applied.content, mode: stat.mode },
+		{ ...resolved, before },
+	];
 }
 
 const applyPatchParameters = obj({
@@ -199,80 +277,65 @@ export function createApplyPatchTool(ctx: ToolContext): AgentTool<typeof applyPa
 +file content
 *** Delete File: src/old.ts
 *** End Patch
-Include three lines of context around each change so the hunk is unambiguous. All files are checked before any is written.`,
+Include three lines of context around each change. Use one operation per file and one Update with multiple hunks for separate changes. Move destinations must be new. All files are checked before any is written.`,
 		parameters: applyPatchParameters,
 		execute: async (
 			_toolCallId,
 			params: AgentToolParams<typeof applyPatchParameters>,
+			signal,
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
+			if (!params.patch.isWellFormed() || params.patch.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			const parsed = parseApplyPatch(params.patch);
 			if (!parsed.ok) return failure(parsed.error);
-			type Planned = { absolute: string; relative: string; before: string; after?: string; removeFrom?: string };
-			const planned: Planned[] = [];
+			const requests: PatchRequest[] = [];
+			const targets = new Map<string, string>();
 			for (const operation of parsed.operations) {
 				const resolved = resolveInside(ctx.workspace, operation.path);
 				if (!resolved.ok) return failure(resolved.error);
-				const permission = ctx.sandbox.check({ tool: "apply_patch", paths: [resolved.absolute] });
-				if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
-				const exists = existsSync(resolved.absolute);
-				if (operation.kind === "add") {
-					if (exists) return failure(`${resolved.relative} already exists; use *** Update File`);
-					planned.push({
-						absolute: resolved.absolute,
-						relative: resolved.relative,
-						before: "",
-						after: `${operation.lines.join("\n")}\n`,
-					});
-				} else if (operation.kind === "delete") {
-					if (!exists) return failure(`cannot delete ${resolved.relative}: not found`);
-					planned.push({
-						absolute: resolved.absolute,
-						relative: resolved.relative,
-						before: readFileSync(resolved.absolute, "utf8"),
-						removeFrom: resolved.absolute,
-					});
-				} else {
-					if (!exists) return failure(`cannot update ${resolved.relative}: not found`);
-					const before = readFileSync(resolved.absolute, "utf8");
-					const applied = applyHunks(before, operation.hunks, resolved.relative);
-					if (!applied.ok) return failure(applied.error);
-					if (operation.moveTo) {
-						const target = resolveInside(ctx.workspace, operation.moveTo);
-						if (!target.ok) return failure(target.error);
-						planned.push({
-							absolute: target.absolute,
-							relative: target.relative,
-							before: "",
-							after: applied.content,
-						});
-						planned.push({
-							absolute: resolved.absolute,
-							relative: resolved.relative,
-							before,
-							removeFrom: resolved.absolute,
-						});
-					} else
-						planned.push({
-							absolute: resolved.absolute,
-							relative: resolved.relative,
-							before,
-							after: applied.content,
-						});
+				const target =
+					operation.kind === "update" && operation.moveTo
+						? resolveInside(ctx.workspace, operation.moveTo)
+						: undefined;
+				if (target && !target.ok) return failure(target.error);
+				for (const path of target ? [resolved, target] : [resolved]) {
+					if (targets.has(path.absolute))
+						return failure(`Repeated path ${path.relative}. Use one update with multiple hunks.`);
+					targets.set(path.absolute, path.relative);
 				}
+				requests.push({ operation, resolved, target });
+			}
+			for (const path of targets.keys()) {
+				for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+					if (targets.has(parent)) return failure(`${targets.get(parent)} cannot be both a file and a directory.`);
+				}
+			}
+			const request = { tool: "apply_patch", paths: [...targets.keys()] };
+			const permission = ctx.sandbox.check(request);
+			if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
+				return failure(`not approved: ${permission.reason}`);
+
+			const planned: FileChange[] = [];
+			try {
+				for (const request of requests) planned.push(...prepareChanges(request));
+			} catch (error) {
+				return failure(`apply_patch: ${(error as Error).message}`);
 			}
 			let additions = 0;
 			let deletions = 0;
 			const report: string[] = [];
 			for (const plan of planned) {
-				if (plan.after !== undefined) {
-					mkdirSync(dirname(plan.absolute), { recursive: true });
-					writeFileSync(plan.absolute, plan.after, "utf8");
-				}
-				if (plan.removeFrom) rmSync(plan.removeFrom);
-				const stat = reviewChange(plan.relative, plan.before, plan.after ?? "");
+				const stat = reviewChange(plan.relative, plan.before ?? "", plan.after ?? "");
 				additions += stat.additions;
 				deletions += stat.deletions;
 				report.push(`${plan.relative}: +${stat.additions} -${stat.deletions}\n${stat.preview}`);
+			}
+			if (signal?.aborted) return failure("Patch cancelled before saving.");
+			try {
+				saveEdits(planned);
+			} catch (error) {
+				return failure(`apply_patch: ${(error as Error).message}`);
 			}
 			return {
 				content: [{ type: "text", text: report.join("\n").trimEnd() }],
@@ -301,10 +364,18 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 		): Promise<AgentToolResult<JsonValue | undefined>> => {
 			const resolved = resolveInside(ctx.workspace, params.path);
 			if (!resolved.ok) return failure(resolved.error);
-			const permission = ctx.sandbox.check({ tool: "edit", paths: [resolved.absolute] });
+			const request = { tool: "edit", paths: [resolved.absolute] };
+			const permission = ctx.sandbox.check(request);
 			if (permission.effect === "deny") return failure(`denied: ${permission.reason}`);
+			if (permission.effect === "ask" && !(await ctx.onPermission?.(request, permission)))
+				return failure(`not approved: ${permission.reason}`);
+			if (!params.old.isWellFormed() || !params.new.isWellFormed() || params.new.includes("\0"))
+				return failure("Supply valid Unicode text without NUL.");
 			if (!existsSync(resolved.absolute)) return failure(`file not found: ${resolved.relative}`);
-			const before = normalize(readFileSync(resolved.absolute, "utf8"));
+			const decoded = decodeSource(readFileSync(resolved.absolute), resolved.relative);
+			if (!decoded.ok) return failure(decoded.error);
+			const source = decoded.content;
+			const before = normalize(source);
 			const old = normalize(params.old);
 			if (old.length === 0) return failure("old text is empty");
 			const first = before.indexOf(old);
@@ -320,9 +391,15 @@ export function createStrReplaceTool(ctx: ToolContext): AgentTool<typeof strRepl
 					`the text occurs ${lineNumbers.length} times in ${resolved.relative} (at lines ${lineNumbers.slice(0, 8).join(", ")}); include more surrounding context`,
 				);
 			}
-			const after = before.slice(0, first) + normalize(params.new) + before.slice(first + old.length);
-			writeFileSync(resolved.absolute, after, "utf8");
-			const { preview, ...stat } = reviewChange(resolved.relative, before, after);
+			const after = applyTextSpans(source, [
+				{ start: first, end: first + old.length, replacement: normalize(params.new) },
+			]);
+			const { preview, ...stat } = reviewChange(resolved.relative, source, after);
+			try {
+				saveEdits([{ absolute: resolved.absolute, relative: resolved.relative, before: source, after }]);
+			} catch (error) {
+				return failure(`str_replace: ${(error as Error).message}`);
+			}
 			return {
 				content: [
 					{

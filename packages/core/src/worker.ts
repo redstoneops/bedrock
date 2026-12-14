@@ -36,7 +36,7 @@ import { toolPreview } from "./tool-display.ts";
 export type WorkerEvent =
 	| { type: "turn"; turn: number }
 	| { type: "text"; text: string; start: boolean }
-	| { type: "activity"; activity: WorkerActivity }
+	| { type: "activity"; activity: WorkerActivity; partialResponse?: boolean }
 	| { type: "check_feedback"; feedback: CheckFeedback }
 	| { type: "tool_progress"; toolCallId: string; preview: string[] }
 	| { type: "tool_start"; toolCallId: string; name: string; args: unknown }
@@ -625,9 +625,14 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	});
 	options.controller?.attach(agent);
 
-	const stream = workerEventStream(options.onEvent);
+	let visibleResponse = false;
+	const stream = workerEventStream((event) => {
+		if (event.type === "text" && event.text.trim()) visibleResponse = true;
+		options.onEvent?.(event);
+	});
 	const unsubscribe = agent.subscribe((event: AgentEvent) => {
 		if (event.type === "turn_start") {
+			visibleResponse = false;
 			stats.turns += 1;
 			options.onEvent?.({ type: "turn", turn: stats.turns });
 		}
@@ -676,7 +681,12 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		for (let recovery = 0; recovery < 8; recovery++) {
 			const failure = lastProviderError(agent.state.messages);
 			if (!failure || finished || options.controller?.cancelled || stats.turns >= spec.turnCap) break;
-			const retrying = () => options.onEvent?.({ type: "activity", activity: "retrying" });
+			const retrying = () =>
+				options.onEvent?.({
+					type: "activity",
+					activity: "retrying",
+					...(visibleResponse ? { partialResponse: true } : {}),
+				});
 			let promptMessage =
 				"[harness] The previous request failed at the provider. Continue the task from where you left off.";
 			if (isContextOverflowError(failure) && overflowCompactions < 2) {

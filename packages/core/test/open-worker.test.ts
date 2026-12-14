@@ -5,7 +5,7 @@ import { Ai } from "@bedrock/ai";
 import { ArtifactStore } from "@bedrock/context";
 import { compileGate } from "@bedrock/gate";
 import { Ledger } from "@bedrock/ledger";
-import { createId, defaultConfig, type Mission } from "@bedrock/protocol";
+import { type BedrockEvent, createId, defaultConfig, type Mission } from "@bedrock/protocol";
 import { MemoryAuditLog, Sandbox } from "@bedrock/sandbox";
 import {
 	createModels,
@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
+	forwardWorkerEvent,
 	MissionController,
 	planApproaches,
 	type RunWorkerOptions,
@@ -192,3 +193,28 @@ describe("open task worker", () => {
 		expect(result.report.summary).toBe("Prepared an outline");
 	});
 });
+
+it.each(["Interrupted fragment", ""])(
+	"marks only visible partial output across a recovered model error (%s)",
+	async (fragment) => {
+		const events: BedrockEvent[] = [];
+		const mission = createId("mission"),
+			worker = createId("worker");
+		const args = new Map();
+		const result = await run(
+			[
+				fauxAssistantMessage(fragment, { stopReason: "error", errorMessage: "maximum context length" }),
+				fauxAssistantMessage("Complete answer"),
+			],
+			{ onEvent: (event) => forwardWorkerEvent(event, worker, args, (e) => events.push(e), mission) },
+		);
+		expect(result.report.summary).toBe("Complete answer");
+		const visible = events.flatMap((event) =>
+			event.type === "notice" ? [event.text] : event.type === "assistant_delta" && event.text ? [event.text] : [],
+		);
+		const notices = visible.filter((item) => item.includes("Response interrupted"));
+		expect(notices).toHaveLength(fragment ? 1 : 0);
+		if (fragment) expect(visible.join("")).toMatch(/Interrupted fragmentResponse interrupted.*Complete answer/);
+		expect(events.some((event) => event.type === "worker_activity" && event.activity === "retrying")).toBe(true);
+	},
+);

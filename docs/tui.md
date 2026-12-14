@@ -89,6 +89,12 @@ header while the mission runs. Side Chat opens a second pane on demand. Press Ct
 switch between the main prompt and Side Chat. Each keeps its own unsent text, cursor
 position and undo history. Page Up and Page Down scroll the focused transcript.
 End returns that pane to its latest message. Esc in Side Chat returns to the main prompt.
+Each pending side reply has an independent clock, including with reduced motion.
+`/sidechat close` hides the pane and leaves the request running. While the main
+prompt is idle, the activity row keeps the timer and the `/sidechat` shortcut
+visible until the reply arrives. A small label announces a new reply or notice
+without showing its contents. Reopen the pane to read the message and clear the
+label. During a main task the side status shares the activity row when it fits.
 
 ```
 ◆ Bedrock · execute · <goal>                                    ◆ auto · ▰▱▱▱▱▱ $0.42/$20.00

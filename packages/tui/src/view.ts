@@ -48,6 +48,8 @@ export interface SideChatState {
 	open: boolean;
 	focus: "main" | "sidechat";
 	busy: boolean;
+	startedAt?: number;
+	unread?: "assistant" | "notice";
 	messages: SideChatMessage[];
 	scroll?: number;
 	pageSize?: number;

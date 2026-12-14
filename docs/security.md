@@ -43,10 +43,15 @@ Docker. Without a container image or Seatbelt, **POLICY ONLY** means that Bedroc
 policy is active but there is no OS-level restriction on shell files or network.
 
 The worker shell policy does not isolate Bedrock itself. Gate commands and explicitly
-loaded extensions run on the host. Inspect those programs before using them. Separate
+loaded `--extension` modules run on the host. Inspect those programs before using them. Separate
 worktrees help review changes but do not restrict what a local command can access.
 
 `runAsync` streams output, kills the whole process group on abort or timeout, and never blocks the event loop.
+
+[Live tools](extensions.md) execute in a separate QuickJS guest with JSON input and
+output. Project manifests are read as local data. Their descriptions, guidance and
+results may influence the model. Review definitions in `/extensions` before using
+unfamiliar projects. Never put credentials in tool definitions, skill text or inputs.
 
 ## Secrets (`redact.ts`)
 

@@ -15,6 +15,7 @@ import {
 	fauxText,
 	fauxThinking,
 	fauxToolCall,
+	getCurrentTools,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
@@ -252,4 +253,39 @@ it("resets the thinking streak after a tool and counts responses instead of bloc
 	expect(result.turns).toBe(10);
 	expect(result.reportSource).toBe("text");
 	expect(result.report.summary).toBe("Complete.");
+});
+
+it("declares and runs a named JavaScript tool within the same worker prompt", async () => {
+	const seen: string[][] = [];
+	let result = "";
+	const outcome = await run([
+		(context) => {
+			seen.push(getCurrentTools(context.messages).map((tool) => tool.name));
+			return fauxAssistantMessage([
+				fauxToolCall("create_extension", {
+					name: "count_bad",
+					description: "Count input rows that failed",
+					code: "return input.rows.filter(row=>row.failed).length",
+					instructions: "Avoid counting skipped rows.",
+				}),
+			]);
+		},
+		(context) => {
+			seen.push(getCurrentTools(context.messages).map((tool) => tool.name));
+			result = JSON.stringify(context.messages.filter((m) => m.role === "user"));
+			return fauxAssistantMessage([
+				fauxToolCall("count_bad", { input: { rows: [{ failed: true }, { failed: false }, { failed: true }] } }),
+			]);
+		},
+		(context) => {
+			result += JSON.stringify(context.messages.at(-1));
+			return fauxAssistantMessage("Report ready.");
+		},
+	]);
+	expect(seen[0]).not.toContain("count_bad");
+	expect(seen[1]).toContain("count_bad");
+	expect(seen[1]).toContain("finish");
+	expect(result).toContain("Avoid counting skipped rows.");
+	expect(result).toContain('"text":"2"');
+	expect(outcome.stats.failedToolCalls).toBe(0);
 });

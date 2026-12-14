@@ -33,6 +33,11 @@ const groups: Record<string, Command[]> = {
 		{ name: "sidebar", description: "Toggle plan and gate details (Ctrl+B)", missionOnly: true },
 	],
 	SESSION: [
+		{
+			name: "extensions",
+			description: "Inspect live tools, instructions and session skills",
+			argumentHint: "[name]",
+		},
 		{ name: "context", description: "Inspect the model window or undo manual compaction", argumentHint: "[full]" },
 		{ name: "compact", description: "Condense earlier turns and keep the original chat" },
 		{ name: "history", description: "Search prompts to edit (Ctrl+R)", argumentHint: "[query]" },

@@ -66,7 +66,7 @@ import {
 	type WorkerSpec,
 } from "@bedrock/protocol";
 import { Sandbox } from "@bedrock/sandbox";
-import { diffStat, type EditTool, type LedgerSink, type WebToolsOptions } from "@bedrock/tools";
+import { diffStat, type EditTool, type LedgerSink, LiveSession, type WebToolsOptions } from "@bedrock/tools";
 import {
 	computeFinalState,
 	defaultVerifiers,
@@ -106,6 +106,7 @@ export interface MissionOptions {
 	/** Request evidence-based feedback from the advisor after each attempt. */
 	cheeringGoal?: boolean;
 	extensions?: BedrockExtension[];
+	live?: LiveSession;
 	delivery?: "commit" | "pr" | "auto-merge";
 	mission: Mission;
 	ai: Ai;
@@ -209,6 +210,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const { mission, ai, artifacts, ledger, controller } = options;
 	const startedAt = Date.now();
 	const primary = mission.workspace;
+	const live = options.live ?? new LiveSession();
+	// Extension manifests are project-local runtime state like the session index.
+	// Source edits and project skills still go through the candidate worktree.
+	const liveProject = { workspace: primary, sandbox: options.sandbox, artifacts, onPermission: options.onPermission };
 	const hooks = extensionHooks(options.extensions ?? []);
 	const emit = (event: BedrockEvent) => {
 		options.onEvent?.(event);
@@ -680,6 +685,8 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 				}
 				const pendingArgs = new Map<string, unknown>();
 				const outcome = await runWorker({
+					live,
+					liveProject,
 					openTask,
 					spec,
 					workerId: worker.workerId,

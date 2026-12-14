@@ -75,10 +75,21 @@ Use a lowercase kebab-case name of at most 64 characters matching
 the installed folder. Without `--local`, the installer uses the project's `.agents/skills/` when
 `.agents/` exists and the user store otherwise. The UI accepts `/skills add --local ./check-csv.md`.
 
-The installer refuses duplicate names at the destination. The [`save_skill` tool](tools.md) writes to
+The installer refuses duplicate names at the destination. By default the [`save_skill` tool](tools.md) writes to
 `.agents/skills/` and requires an explicit `overwrite: true` to replace a document. After a passing mission,
 reflection can add a guide when enabled and the workspace already uses `.agents/`. It leaves existing
 documents intact. Review generated instructions before committing them.
+
+## Use a skill immediately
+
+An agent can call `save_skill` with a kebab-case `name`, a short `description`,
+a Markdown `body` and `scope` set to `session` or `project`. Session recipes
+travel with the saved conversation. Project recipes are source files and
+follow normal worktree review. Use `use_skill({})` to list current recipes
+and `use_skill({"name":"check-cents"})` to load a recipe into the next turn.
+The tool looks in the session, then `.agents/skills`, then `.bedrock/skills`.
+Session recipes are visible in `/extensions`. Markdown is guidance. Loading
+it never runs commands. Each document is limited to 24 KiB.
 
 ## Keep project context small
 

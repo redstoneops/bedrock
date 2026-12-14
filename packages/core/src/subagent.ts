@@ -8,7 +8,15 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import type { Ai } from "@bedrock/ai";
-import { createTools, type EditTool, failure, type ToolContext, toDetails, type WebToolsOptions } from "@bedrock/tools";
+import {
+	createTools,
+	type EditTool,
+	failure,
+	LiveSession,
+	type ToolContext,
+	toDetails,
+	type WebToolsOptions,
+} from "@bedrock/tools";
 import {
 	Agent,
 	type AgentTool,
@@ -18,6 +26,7 @@ import {
 } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, JsonValue } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { bindLiveAgent, LIVE_GUIDANCE } from "./live-agent.ts";
 import { withIdleLimit } from "./stream.ts";
 import { isTransientError, lastProviderError } from "./worker.ts";
 
@@ -37,6 +46,8 @@ Never edit tests or checks to make them pass. Do not fabricate results. Your fin
 export interface SubagentOptions {
 	ai: Ai;
 	context: ToolContext;
+	live?: LiveSession;
+	liveProject?: ToolContext;
 	edits?: EditTool[];
 	web?: WebToolsOptions;
 	/** Inherit the parent worker's selection when delegation has no interactive switch. */
@@ -78,7 +89,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 			const resolved = options.ai.resolve("worker");
 			const agent = new Agent({
 				initialState: {
-					systemPrompt: SUBAGENT_PROMPT,
+					systemPrompt: [SUBAGENT_PROMPT, LIVE_GUIDANCE].join("\n"),
 					model: resolved.model,
 					thinkingLevel: resolved.effort as ThinkingLevel,
 					tools: createTools(options.context, { edits: options.edits, web: options.web }),
@@ -86,6 +97,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 				streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
 				finishTurn: async () => (turns >= turnCap ? { action: "end" as const } : undefined),
 			});
+			bindLiveAgent(agent, options.live ?? new LiveSession(), options.context, options.liveProject);
 			active += 1;
 			const id = ++spawned;
 			const cancelled = () => failure(`subagent ${id} cancelled`);

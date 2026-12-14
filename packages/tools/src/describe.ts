@@ -91,6 +91,12 @@ export function describeToolCall(name: string, args: unknown): string {
 			const offset = typeof record.offset === "number" ? ` @${record.offset}` : "";
 			return clip(`outline ${str(record.path) ?? "?"}${query ? ` matching ${query}` : ""}${offset}`);
 		}
+		case "create_extension":
+			return clip(
+				`create_extension ${str(record.name) ?? "?"} · ${record.scope === "project" ? "project" : "session"}`,
+			);
+		case "use_skill":
+			return clip(`use_skill ${str(record.name) ?? "list"}`);
 		case "save_skill":
 			return clip(`save_skill ${str(record.name) ?? "?"}`);
 		case "artifact":

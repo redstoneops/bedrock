@@ -65,6 +65,7 @@ export interface GlobalSessionPayload {
 	fullTranscript?: string[];
 	/** Number of initial messages covered by manual compaction. Original messages remain intact. */
 	compactUntil?: number;
+	live?: unknown;
 	lastGoal?: string;
 }
 
@@ -211,6 +212,7 @@ export function saveGlobalSession(
 		transcript?: readonly string[];
 		lastGoal?: string;
 		compactUntil?: number;
+		live?: unknown;
 		maxSessionsPerProject?: number;
 	},
 	root = defaultSessionsRoot(),
@@ -235,6 +237,7 @@ export function saveGlobalSession(
 		messages,
 		transcript: compactTranscriptLines(fullTranscript),
 		...(storeTranscript ? { fullTranscript } : {}),
+		...(input.live ? { live: input.live } : {}),
 		...(validPrefix(until, messages.length) ? { compactUntil: until } : {}),
 		// The editor submits this text again. Keep every requirement, even when the previews are shorter.
 		...(input.lastGoal ? { lastGoal: input.lastGoal } : {}),
@@ -364,6 +367,7 @@ export function forkGlobalSession(
 			messages,
 			transcript: partial ? undefined : (source.fullTranscript ?? source.transcript),
 			compactUntil: source.compactUntil,
+			live: partial ? undefined : source.live,
 			lastGoal: partial ? undefined : source.lastGoal,
 		},
 		root,

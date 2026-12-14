@@ -75,6 +75,7 @@ which returns zero only for a verified pass. [How open tasks work](docs/adr/0021
 | `/tools` · `/tools bash` | Inspect tool calls or filter by name, target or purpose. |
 | `/checks` · `/proof` | Inspect results, recorded risks and the proof file. |
 | `/resume` · `/fork` | Reopen saved work or branch from a session. |
+| `/extensions [name]` | Inspect a live tool, its source or a session skill. |
 | `/context` · `/compact` · `/context full` | Inspect the model window, summarize older turns or undo a manual checkpoint. |
 | `/shortcuts` · `/help model` | Find shortcuts or search the command catalog. |
 
@@ -181,7 +182,10 @@ See [Git delivery](docs/git.md) for dirty checkouts, branch history and failure 
 - **Project knowledge.** Keep rules in `AGENTS.md`, context in `.agents/CONTEXT.md` or
   `.bedrock/CONTEXT.md`, and reusable workflows under `.agents/skills/` or `.bedrock/skills/`.
   The [four included skills](docs/skills.md) cover repository mapping, testing, debugging and PR review.
-- **JavaScript.** Load a reviewed file explicitly with `--extension ./quality.mjs`.
+- **Live tools.** Ask the agent to build a tool, check an example and use it in the same
+  conversation. Save it for this session or the project. [Live extensions](docs/extensions.md)
+  run JavaScript in QuickJS with JSON input and output. Inspect them with `/extensions`.
+- **Host JavaScript.** Load a reviewed file explicitly with `--extension ./quality.mjs`.
   [Extensions](docs/extensions.md) add guidance, visible checks, holdouts and event observers.
 - **Node SDK.** Use [`createBedrock`](docs/sdk.md) for full missions or `createVerifier` to check
   work produced by your own agent. The SDK builds and links locally from this monorepo.

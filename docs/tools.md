@@ -12,7 +12,9 @@ Code: `packages/tools/src/` (generic tools) and `packages/core/src/tools.ts` (ga
 | `str_replace` | `patch.ts` | one exact, unique occurrence; reports line numbers on ambiguity and closest lines when missing |
 | `apply_patch` | `patch.ts` | Codex grammar; exact, then trailing-whitespace, then whitespace-insensitive hunk matching |
 | `compute` | `compute.ts` | sandboxed Python (`math`, `fractions`, `decimal`, `itertools`, `statistics`, `heapq`, `bisect`, `re`) or Node `BigInt` evaluator |
-| `save_skill` | `skill-tool.ts` | writes validated kebab-case `SKILL.md` into `<workspace>/.agents/skills/<name>/SKILL.md` and preserves existing [skills](skills.md) unless `overwrite: true` |
+| `create_extension` | `live.ts` | register a named [JavaScript tool or instructions](extensions.md) for a session or project, with an optional test before activation |
+| `use_skill` | `skill-tool.ts` | list or read current session and project skills by name |
+| `save_skill` | `skill-tool.ts` | saves a session skill or writes validated kebab-case `SKILL.md` into `<workspace>/.agents/skills/<name>/SKILL.md` and preserves existing [skills](skills.md) unless `overwrite: true` |
 | `artifact` | `artifact-tool.ts` | page or grep a stored output by `art_…` handle |
 | `grep` / `find` / `ls` | `grep.ts`, `search.ts` | grep streams ripgrep JSON with a built-in fallback. File discovery uses a directory walker |
 | `bash` | `bash.ts` | sandboxed, non-blocking, streams partial output, abortable, surfaces key compiler/test errors above truncated output with artifact handle |

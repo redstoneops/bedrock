@@ -16,6 +16,7 @@ import {
 	type EditTool,
 	type FinishReport,
 	type LedgerSink,
+	LiveSession,
 	type ToolContext,
 	type WebToolsOptions,
 } from "@bedrock/tools";
@@ -27,6 +28,7 @@ import { ChatContext } from "./chat-context.ts";
 import { compactHistory, isContextOverflowError } from "./compaction.ts";
 import type { MissionController } from "./controller.ts";
 import { createCheckFeedback, originalToolResult } from "./feedback.ts";
+import { bindLiveAgent, LIVE_GUIDANCE } from "./live-agent.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
@@ -93,6 +95,9 @@ export interface RunWorkerOptions {
 	onLedgerEntry?: (entry: LedgerEntry) => void;
 	/** Tools appended to the default set (gate checks, kernel, tests inject fakes). */
 	extraTools?: AgentTool[];
+	live?: LiveSession;
+	/** Local manifest store shared across mission worktrees. */
+	liveProject?: ToolContext;
 	/** Ask the human; undefined in autonomous runs. */
 	ask?: (question: string, options?: string[]) => Promise<string | undefined>;
 	onPermission?: ToolContext["onPermission"];
@@ -180,6 +185,7 @@ export function workerSystemPrompt(options: {
 			: "- Orient first: inspect directory structure, use `outline` on large files before reading whole modules, find the tests, and reproduce the failure before changing anything.",
 		"- Leave commits, branch changes, pushes and pull requests to the harness. Keep the candidate in your working tree.",
 		CODE_GUIDANCE,
+		LIVE_GUIDANCE,
 		"- Read before you edit. The read tool returns tagged lines; your edit patch must carry the tag it saw. A stale tag is rejected: re-read and retry.",
 		"- Never guess math, bit-twiddling, recurrences, bigints, probabilities, or tricky edge cases in prose: verify them with `compute` (or the persistent `python` kernel when available) and compare brute-force vs optimized implementations on small/random cases.",
 		"- Before calling `finish`, adversarially test your own change against boundary inputs (empty, zero, negative, overflow, non-ASCII, error paths) — never rely on only happy-path smoke tests.",
@@ -418,6 +424,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 	if (openTask)
 		finishTool.description =
 			"Report the answer and any files produced. Include checks you ran, their results and anything you could not confirm. This report is a worker claim.";
+	const live = options.live ?? new LiveSession();
 	const tools: AgentTool[] = [
 		...createTools(toolContext, { edits: options.edits, web: options.web }),
 		...(options.subagents === false
@@ -426,6 +433,8 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					createSubagentTool({
 						ai,
 						context: toolContext,
+						live,
+						liveProject: options.liveProject,
 						pinnedModel: options.pinnedModel,
 						relentless: options.relentless,
 						edits: options.edits,
@@ -641,6 +650,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		},
 	});
 	const chatContext = new ChatContext(() => agent.state.messages, options.contextBudgetTokens);
+	bindLiveAgent(agent, live, toolContext, options.liveProject);
 	options.controller?.attach(agent, chatContext);
 
 	let visibleResponse = false;

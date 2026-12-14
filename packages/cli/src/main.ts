@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import { Ai, hasUnknownPricing, isLocalProvider, refreshModelCatalog } from "@bedrock/ai";
 import {
 	type ChatContext,
+	LiveSession,
 	loadExtensions,
 	MissionController,
 	type MissionOptions,
@@ -81,6 +82,7 @@ import { createSideChat } from "./sidechat.ts";
 import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { contextCommand, contextLabel } from "./tui-context.ts";
+import { showExtensions } from "./tui-extensions.ts";
 import { missionCommand } from "./tui-mission.ts";
 import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
@@ -461,6 +463,7 @@ interface MissionHooks {
 	onCost?: (usd: number) => void;
 	workerGuidance?: string;
 	restoredSession?: GlobalSessionMeta;
+	onLive?: (live: LiveSession) => void;
 	resumeCheckpoint?: boolean;
 	onSessionSaved?: (meta: GlobalSessionMeta) => void;
 }
@@ -498,6 +501,8 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 	const sessionId = restored?.sessionId ?? runtime.sessionId;
 	const startedAt = restored?.createdAt ?? new Date().toISOString();
 	const previous = restored ? loadGlobalSession(workspace, restored.sessionId) : undefined;
+	const live = new LiveSession(previous?.live);
+	hooks.onLive?.(live);
 	const transcript = [...(previous?.fullTranscript ?? previous?.transcript ?? [])];
 	if (transcript.at(-1) !== `you: ${goal}`) transcript.push(`you: ${goal}`);
 	const streams = new Map<string, number>();
@@ -546,6 +551,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 				},
 				transcript,
 				lastGoal: goal,
+				live: live.snapshot(),
 			});
 			hooks.onSessionSaved?.(payload.meta);
 		} catch {
@@ -572,6 +578,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 		try {
 			const outcome = await runMission({
 				cheeringGoal: hooks.cheeringGoal,
+				live,
 				strictGate: cli.values["strict-gate"] === true,
 				extensions: await loadExtensions(list(cli.values.extension) ?? [], workspace),
 				delivery: cli.values["auto-merge"]
@@ -696,6 +703,7 @@ async function missionMode(
 	// Mission Control.
 	let controller: MissionController | undefined;
 	let lastProof: string | undefined;
+	let live = new LiveSession();
 	let activeSessionId: string | undefined;
 	let pending: { meta: GlobalSessionMeta; goal: string; fork: boolean } | undefined;
 	let resumeFromCli = Boolean(goal && cli.values.resume === true);
@@ -757,6 +765,7 @@ async function missionMode(
 			if (account.command(command, args)) return true;
 			if (skills.command(command, args)) return true;
 			if (sessions.command(command, args)) return true;
+			if (command === "extensions") return showExtensions(app, live, workspace, config, args);
 			if (contextCommand(app, command, args, () => controller?.contexts ?? [])) return true;
 			return missionCommand(app, command, args, {
 				workspace,
@@ -785,6 +794,7 @@ async function missionMode(
 				return;
 			}
 			activeSessionId = payload.meta.sessionId;
+			live = new LiveSession(payload.live);
 			pending = undefined;
 			replaySessionTranscript(app, payload);
 			const nextGoal = payload.lastGoal ?? payload.meta.title;
@@ -815,6 +825,9 @@ async function missionMode(
 		try {
 			const result = await executeMission(cli, config, workspace, missionGoal, {
 				controller: current,
+				onLive: (next) => {
+					live = next;
+				},
 				cheeringGoal,
 				workerGuidance: skills.context(),
 				restoredSession,
@@ -896,6 +909,7 @@ async function quickMode(
 					web: cli.web,
 					sessionId: (resumedPayload?.meta.sessionId as Id<"session"> | undefined) ?? runtime.sessionId,
 					initialMessages: resumedPayload?.messages,
+					live: new LiveSession(resumedPayload?.live),
 					compactUntil: resumedPayload?.compactUntil,
 					onEvent: emit,
 					systemPrompt: quickPrompt(skillContext(list(cli.values.skill) ?? [], undefined, workspace)),
@@ -922,6 +936,7 @@ async function quickMode(
 					},
 					messages: session.exportMessages() as unknown as ReadonlyArray<Record<string, unknown>>,
 					compactUntil: session.context.compactUntil,
+					live: session.live.snapshot(),
 				});
 				process.stdout.write("\n");
 				return status === "cancelled" ? 130 : status === "failed" ? 1 : 0;
@@ -939,6 +954,7 @@ async function quickMode(
 		let session: QuickSession | undefined;
 		let pendingMessages: QuickSessionOptions["initialMessages"];
 		let pendingContext: ChatContext | undefined;
+		let live = new LiveSession();
 		let lastStatus: GlobalSessionStatus = "active";
 		let lastGuidance = "";
 		let sending = false;
@@ -973,6 +989,7 @@ async function quickMode(
 					},
 					messages: (session?.exportMessages() ?? pendingMessages) as ReadonlyArray<Record<string, unknown>>,
 					compactUntil: (session?.context ?? pendingContext)?.compactUntil,
+					live: live.snapshot(),
 				});
 			} catch (error) {
 				app.note(`Could not save this Quick turn. ${(error as Error).message}`);
@@ -1019,6 +1036,7 @@ async function quickMode(
 				account.command(command, args) ||
 				skills.command(command, args) ||
 				sessions.command(command, args) ||
+				(command === "extensions" && showExtensions(app, live, workspace, config, args)) ||
 				contextCommand(
 					app,
 					command,
@@ -1068,6 +1086,7 @@ async function quickMode(
 				web: cli.web,
 				sessionId,
 				initialMessages,
+				live,
 				compactUntil,
 				systemPrompt: quickPrompt(guidance),
 				onEvent: (event) => {
@@ -1113,6 +1132,7 @@ async function quickMode(
 				}
 				// Browsing a session must work offline. Bind the model only when the user sends a prompt.
 				session = undefined;
+				live = new LiveSession(payload.live);
 				const transcript = payload.fullTranscript ?? payload.transcript;
 				pendingMessages =
 					payload.messages.length > 0
@@ -1167,6 +1187,7 @@ async function quickMode(
 					createdAt = new Date().toISOString();
 					turns = 0;
 					compactUntil = undefined;
+					live = new LiveSession();
 					session = undefined;
 				} else if (session && (accessChanged || guidance !== lastGuidance)) {
 					if (guidance !== lastGuidance) app.note("Applying updated skill selection to conversation.");

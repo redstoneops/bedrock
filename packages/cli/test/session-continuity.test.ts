@@ -103,6 +103,7 @@ function terminal(provider: "script" | "local" = "script", tokensPerSecond?: num
 		);
 	};
 	return {
+		setSteps: (steps: unknown[]) => writeFileSync(script, JSON.stringify({ steps })),
 		seed,
 		run,
 		requests: () =>
@@ -407,4 +408,60 @@ it("keeps a manual checkpoint across CLI launches and restores the original requ
 	await app.run(["quick", "--no-tui", ...localModel, "--resume", "Show the original"]);
 	expect(JSON.stringify(app.requests().at(-1))).toContain(text);
 	expect(app.load(first.meta.sessionId)?.compactUntil).toBeUndefined();
+}, 20000);
+
+it("restores session tools and skills only in the selected chat and shares project tools across launches", async () => {
+	const app = terminal();
+	const create = (name: string, scope: string) => ({
+		name: "create_extension",
+		args: { scope, name, description: "Return n plus one", code: "return input.n + 1" },
+	});
+	app.setSteps([
+		{ tools: [create("next_row", "session"), create("next_page", "project")] },
+		{
+			tools: [
+				{
+					name: "save_skill",
+					args: {
+						name: "check-row",
+						description: "Review rows",
+						scope: "session",
+						body: "Compare adjacent rows.",
+					},
+				},
+			],
+		},
+		{ text: "Local setup ready" },
+	]);
+	await app.run(
+		["quick", "Configure my workspace"],
+		[
+			["ready · /help", "/extensions\r"],
+			["LIVE EXTENSIONS", "\x1b"],
+			["Local setup ready", "/quit\r"],
+		],
+	);
+	const source = app.list()[0];
+	app.setSteps([
+		{
+			tools: [
+				{ name: "next_row", args: { input: { n: 41 } } },
+				{ name: "next_page", args: { input: { n: 7 } } },
+				{ name: "use_skill", args: { name: "check-row" } },
+			],
+		},
+		{ text: "Inspected" },
+	]);
+	await app.run(["quick", "--resume", "--no-tui", "Continue"]);
+	const results = app
+		.load(source.sessionId)
+		?.messages.filter((m) => m.role === "toolResult")
+		.slice(-3);
+	expect(results?.map((m) => m.isError)).toEqual([false, false, false]);
+	expect(JSON.stringify(results)).toContain("Compare adjacent rows.");
+	expect(results?.[0].content).toEqual([{ type: "text", text: "42" }]);
+	await app.run(["quick", "--no-tui", "Separate conversation"]);
+	const fresh = app.load(app.list()[0].sessionId);
+	expect(fresh?.live).toBeUndefined();
+	expect(fresh?.messages.filter((m) => m.role === "toolResult").map((m) => m.isError)).toEqual([true, false, true]);
 }, 20000);

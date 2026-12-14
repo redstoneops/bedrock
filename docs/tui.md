@@ -159,6 +159,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | permission popup | Allow once, decline or allow later requests for this protected session |
 | `/btw <question>` | open a separate question popup. Press Esc twice to close. Extra Esc presses are ignored for 950 ms |
 | `/sidechat [question\|close\|clear]` | open a parallel read-only split-pane chat about the live task without interrupting or steering workers (`Ctrl+O` toggles focus, `Esc` returns focus) |
+| `/extensions [name]` | inspect session skills, project guidance and live JavaScript tools, including their source |
 | `/resume [session-id]` | browse and resume a saved session for this project directory from `~/.sessions` |
 | `/fork [title\|session-id]` | fork the active (or a chosen) session into a new branch in `~/.sessions` |
 | `/sandbox [on\|off\|status]` | enable protection, save local access or report the active policy. No argument enables protection |

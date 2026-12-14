@@ -21,13 +21,14 @@
 		"test": "vitest run --root ../.. packages/tools"
 	},
 	"dependencies": {
+		"@bedrock/context": "0.1.0",
 		"@bedrock/protocol": "0.1.0",
 		"@bedrock/sandbox": "0.1.0",
-		"@bedrock/context": "0.1.0",
-		"@earendil-works/pi-ai": "1.5.2",
 		"@earendil-works/pi-agent-core": "1.5.2",
+		"@earendil-works/pi-ai": "1.5.2",
 		"@earendil-works/pi-schema": "1.5.2",
-		"diff": "8.0.4"
+		"diff": "8.0.4",
+		"quickjs-emscripten": "0.32.0"
 	},
 	"engines": {
 		"node": ">=22.19.0"

@@ -25,6 +25,11 @@ function actionMark(name: string): string {
 		case "web_search":
 		case "web_fetch":
 			return paint("◎", STEEL);
+		case "create_extension":
+			return paint("✦", AMBER);
+		case "save_skill":
+		case "use_skill":
+			return paint("▥", MINT);
 		case "subagent":
 			return paint("◈", REDSTONE);
 		case "checks":
@@ -83,6 +88,10 @@ function isChange(row: string): boolean {
 /** Keep both sides of a replacement visible even after a large group of deletions. */
 function compact(rows: string[], edit: boolean, card: ToolCallCard): string[] {
 	const content = rows.filter((row) => row.trim() && !row.startsWith("¶") && !/^exit -?\d+ · \d+ms$/.test(row));
+	if (card.name === "use_skill" && content[0] === "---") {
+		const end = content.indexOf("---", 1);
+		if (end > 0 && content[end + 1]) return content.slice(end + 1, end + 3);
+	}
 	if (edit && card.status !== "error") {
 		const changes = content.filter(isChange);
 		if (changes.length <= 4 && changes.length) return changes;

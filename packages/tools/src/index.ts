@@ -71,10 +71,11 @@ export {
 } from "./hashline.ts";
 export type { FinishReport, LedgerSink } from "./ledger-tool.ts";
 export { createFinishTool, createLedgerTool } from "./ledger-tool.ts";
+export { type LiveEntry, LiveSession, type LiveSnapshot, liveBindings } from "./live.ts";
 export { createOutlineTool, extractSymbols, type SymbolItem } from "./outline.ts";
 export { applyHunks, createApplyPatchTool, createStrReplaceTool, parseApplyPatch } from "./patch.ts";
 export { createFindTool, createGrepTool, createListTool, globMatch, walkFiles } from "./search.ts";
-export { createSaveSkillTool } from "./skill-tool.ts";
+export { createSaveSkillTool, createUseSkillTool, type LiveSkill } from "./skill-tool.ts";
 export { createAskTool, createTodoTool } from "./todo.ts";
 export type { TodoItem, ToolContext } from "./types.ts";
 export { failure, resolveInside, runSandboxed, text, toDetails } from "./types.ts";

@@ -8,10 +8,11 @@ import type { Ai } from "@bedrock/ai";
 import type { ArtifactStore } from "@bedrock/context";
 import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
-import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
+import { createTools, type EditTool, LiveSession, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { ChatContext } from "./chat-context.ts";
 import { createCheckFeedback } from "./feedback.ts";
+import { bindLiveAgent, LIVE_GUIDANCE } from "./live-agent.ts";
 import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
@@ -24,6 +25,7 @@ export const QUICK_SYSTEM_PROMPT = [
 	"You are Bedrock in quick mode: a careful coding and mathematical reasoning agent working directly in the user's workspace.",
 	"Orient fast with `outline` before reading huge files. Make the smallest change that solves the request. Read before you edit: reads return tagged lines and edit patches must carry the tag; a stale tag is rejected, so re-read and retry.",
 	CODE_GUIDANCE,
+	LIVE_GUIDANCE,
 	"Verify non-trivial arithmetic, combinatorics, recurrences, bigints, and edge cases with `compute` instead of mental math, and adversarially check boundary cases before claiming completion.",
 	"After changing code, run the command that proves it (tests, build, or the reproduction) and report its exit code. Never claim a command passed unless you ran it.",
 	"Need the user to perform a manual action or pick an option before you continue? Call `ask(question, options)` — execution waits cleanly for their selected choice or custom text reply and continues right after.",
@@ -42,6 +44,7 @@ export interface QuickSessionOptions {
 	sessionId?: Id<"session">;
 	initialMessages?: ReadonlyArray<{ role: string }>;
 	compactUntil?: number;
+	live?: LiveSession;
 	ask?: ToolContext["ask"];
 	onPermission?: ToolContext["onPermission"];
 	requestNetwork?: ToolContext["requestNetwork"];
@@ -81,6 +84,7 @@ export function restoredChatContext(
 export class QuickSession {
 	readonly agent: Agent;
 	readonly context: ChatContext;
+	readonly live: LiveSession;
 	readonly missionId: Id<"mission"> = createId("mission");
 	readonly workerId: Id<"worker"> = createId("worker");
 	sessionId: Id<"session">;
@@ -91,6 +95,7 @@ export class QuickSession {
 
 	constructor(options: QuickSessionOptions) {
 		this.#options = options;
+		this.live = options.live ?? new LiveSession();
 		this.sessionId = options.sessionId ?? createId("session");
 		const resolved = options.ai.resolve("worker");
 		const context: ToolContext = {
@@ -104,7 +109,13 @@ export class QuickSession {
 		};
 		const tools = [
 			...createTools(context, { edits: options.edits, web: options.web }),
-			createSubagentTool({ ai: options.ai, context, edits: options.edits, web: options.web }) as AgentTool,
+			createSubagentTool({
+				ai: options.ai,
+				context,
+				live: this.live,
+				edits: options.edits,
+				web: options.web,
+			}) as AgentTool,
 		];
 		const contextFiles = readContextFiles(options.workspace, PROJECT_CONTEXT_FILES);
 		this.agent = new Agent({
@@ -146,6 +157,7 @@ export class QuickSession {
 			Math.floor((resolved.model.contextWindow || 200000) * 0.6),
 			options.compactUntil,
 		);
+		bindLiveAgent(this.agent, this.live, context);
 		this.agent.sessionId = this.sessionId;
 		const stream = workerEventStream((mapped) => {
 			if (mapped.type === "tool_start") this.#args.set(mapped.toolCallId, mapped.args);

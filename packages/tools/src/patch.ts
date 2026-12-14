@@ -50,17 +50,23 @@ export function parseApplyPatch(
 	text: string,
 ): { ok: true; operations: PatchOperation[] } | { ok: false; error: string } {
 	const lines = normalize(text).split("\n");
-	let index = lines.findIndex((line) => line.trim() === "*** Begin Patch");
-	if (index < 0) return { ok: false, error: 'a patch must start with "*** Begin Patch"' };
+	let index = lines.findIndex((line) => line.trim().length > 0);
+	if (index < 0 || lines[index].trimEnd() !== "*** Begin Patch")
+		return { ok: false, error: 'a patch must start with "*** Begin Patch"' };
 	index += 1;
 	const operations: PatchOperation[] = [];
 	while (index < lines.length) {
 		const line = lines[index];
-		if (line.trim() === "*** End Patch")
+		if (line.trimEnd() === "*** End Patch") {
+			if (lines.slice(index + 1).some((row) => row.trim().length > 0))
+				return { ok: false, error: 'unexpected content after "*** End Patch". Send one patch per call.' };
 			return operations.length > 0 ? { ok: true, operations } : { ok: false, error: "the patch has no operations" };
+		}
 		const add = /^\*\*\* Add File: (.+)$/.exec(line);
 		const del = /^\*\*\* Delete File: (.+)$/.exec(line);
 		const update = /^\*\*\* Update File: (.+)$/.exec(line);
+		const file = add ?? del ?? update;
+		if (file && !file[1].trim()) return { ok: false, error: `expected a file path at line ${index + 1}` };
 		if (add) {
 			const body: string[] = [];
 			index += 1;
@@ -87,17 +93,23 @@ export function parseApplyPatch(
 			const move = /^\*\*\* Move to: (.+)$/.exec(lines[index] ?? "");
 			if (move) {
 				moveTo = move[1].trim();
+				if (!moveTo) return { ok: false, error: `update ${update[1]}: expected a destination after Move to` };
 				index += 1;
 			}
 			const hunks: Hunk[] = [];
 			let current: Hunk | undefined;
 			while (index < lines.length && !/^\*\*\* (Add|Delete|Update) File: |^\*\*\* End Patch/.test(lines[index])) {
 				const row = lines[index];
-				if (row.startsWith("@@")) {
+				if (current?.endOfFile) {
+					if (row.trim().length > 0)
+						return { ok: false, error: `update ${update[1]}: unexpected line after "*** End of File"` };
+				} else if (row.startsWith("@@")) {
 					current = { header: row.slice(2).trim() || undefined, before: [], after: [], endOfFile: false };
 					hunks.push(current);
-				} else if (row.trim() === "*** End of File") {
-					if (current) current.endOfFile = true;
+				} else if (row.trimEnd() === "*** End of File") {
+					if (!current || current.before.length + current.after.length === 0)
+						return { ok: false, error: `update ${update[1]}: expected hunk lines before "*** End of File"` };
+					current.endOfFile = true;
 				} else {
 					if (!current) {
 						current = { before: [], after: [], endOfFile: false };
@@ -119,6 +131,12 @@ export function parseApplyPatch(
 						};
 				}
 				index += 1;
+			}
+			if (index === lines.length) break;
+			for (const hunk of hunks) {
+				const unchanged = hunk.context?.length ?? 0;
+				if (hunk.before.length === unchanged && hunk.after.length === unchanged)
+					return { ok: false, error: `update ${update[1]}: each hunk must contain an added or removed line` };
 			}
 			if (hunks.length === 0 && !moveTo) return { ok: false, error: `update ${update[1]} has no hunks` };
 			operations.push({ kind: "update", path: update[1].trim(), moveTo, hunks });

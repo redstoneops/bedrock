@@ -72,6 +72,12 @@ the optional editors. For `apply_patch`, use one operation per file. Group
 separate hunks in the same update. A move needs a new destination. The tool
 checks all paths together, including both ends of a move.
 
+Send one block between `*** Begin Patch` and `*** End Patch`. Each hunk
+needs an addition or a deletion. A move with no edits can omit hunks.
+Place `*** End of File` after the last row of a hunk to anchor it at the
+end of the source. Prefix literal marker text with the context space.
+The parser rejects malformed trailing operations before it executes any edit.
+
 Supply enough unchanged context to identify one location. An `@@` anchor must
 match a unique existing line after the preceding hunk. Matching tries exact
 text, then ignores trailing whitespace, then leading whitespace too. If two

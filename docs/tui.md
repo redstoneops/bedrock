@@ -133,6 +133,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | Ctrl+C | press twice within 1.5 seconds to interrupt work, or quit when idle. The first press only shows a hint |
 | Ctrl+K / Ctrl+L / Ctrl+B | agent hub / ledger pane / detailed strategy & gate drawer |
 | `/relentless` | toggle autonomous never-give-up mode |
+| Wheel or trackpad | scroll the focused chat or popup. Set `BEDROCK_MOUSE=0` for native selection |
 | PgUp / PgDn / End | scroll the transcript. End returns to live output when scrolled back, otherwise it moves to the end of the input line |
 | Ctrl+P | open the command picker; use arrows and Enter or type to filter |
 | Ctrl+R or `/history [query]` | search past prompts and load one for editing |
@@ -152,7 +153,7 @@ for the ledger or Ctrl+B for strategy and gate details.
 | `/skill [name\|off]` | pick, select or disable a skill for this session |
 | interactive `ask` prompt | when an agent asks for action/clarification, select an offered option, type a custom answer directly, or pick `Custom answer…` without stopping the run |
 | permission popup | Allow once, decline or allow later requests for this protected session |
-| `/btw <question>` | ask about the current work from the visible transcript; answered by a separate model call, never steered into the workers |
+| `/btw <question>` | open a separate question popup. Press Esc twice to close. Extra Esc presses are ignored for 950 ms |
 | `/sidechat [question\|close\|clear]` | open a parallel read-only split-pane chat about the live task without interrupting or steering workers (`Ctrl+O` toggles focus, `Esc` returns focus) |
 | `/resume [session-id]` | browse and resume a saved session for this project directory from `~/.sessions` |
 | `/fork [title\|session-id]` | fork the active (or a chosen) session into a new branch in `~/.sessions` |

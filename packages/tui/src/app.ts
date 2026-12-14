@@ -18,6 +18,7 @@ import {
 	type Terminal,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
+import { BtwPopup, type SideQuestion } from "./btw-popup.ts";
 import { commandHelp, commandsFor, shortcuts } from "./commands.ts";
 import { InterruptConfirmation } from "./interrupt.ts";
 import { livePanel } from "./live-panel.ts";
@@ -86,6 +87,31 @@ export class MissionApp {
 		this.view.interruptHint = hint;
 		this.tui.requestRender();
 	});
+	#btw?: BtwPopup;
+	#guard = 0;
+	#mouse = process.env.TERM !== "dumb" && process.env.BEDROCK_MOUSE !== "0";
+	openBtw(text: string, ask: SideQuestion) {
+		if (this.#closePicker || this.#answer) return;
+		const close = () => {
+			popup.dispose();
+			overlay.hide();
+			this.#btw = undefined;
+			this.#closePicker = undefined;
+			this.#guard = Date.now() + 950;
+			this.#nextQuestion();
+			this.tui.requestRender();
+		};
+		const popup = new BtwPopup(
+			() => this.terminal.rows,
+			() => this.tui.requestRender(),
+			close,
+			ask,
+		);
+		const overlay = this.tui.showOverlay(popup, { width: "80%", anchor: "center" });
+		this.#btw = popup;
+		this.#closePicker = close;
+		popup.submit(text, ask);
+	}
 	#started = false;
 	#asking = false;
 	#askWaiters: Array<(show: boolean) => void> = [];
@@ -155,6 +181,7 @@ export class MissionApp {
 		if (this.#started) return;
 		this.#started = true;
 		this.tui.start();
+		if (this.#mouse) this.terminal.write("\x1b[?1000h\x1b[?1006h");
 		if (
 			this.view.animate &&
 			!process.env.NO_COLOR &&
@@ -233,6 +260,7 @@ export class MissionApp {
 		this.#closePicker?.();
 		this.#answer?.(undefined);
 		this.#syncTicker();
+		if (this.#mouse) this.terminal.write("\x1b[?1006l\x1b[?1000l");
 		this.tui.stop();
 	}
 
@@ -663,6 +691,27 @@ export class MissionApp {
 			return { consume: true };
 		}
 		this.#interrupt.reset();
+		if (matchesKey(data, "escape") && Date.now() < this.#guard) {
+			this.#guard = Date.now() + 950;
+			return { consume: true };
+		}
+		const mouse = /^\u001b\[<(\d+);\d+;\d+([Mm])$/.exec(data);
+		if (mouse) {
+			const button = Number(mouse[1]) & 67;
+			if (mouse[2] === "M" && (button === 64 || button === 65)) {
+				const delta = button === 64 ? 3 : -3;
+				const side = this.view.sideChat;
+				const panel = this.view.panel;
+				if (this.#btw) this.#btw.scroll(-delta);
+				else if (!this.#closePicker) {
+					if (panel) panel.offset = Math.max(0, panel.offset - delta);
+					else if (side.focus === "sidechat") side.scroll = Math.max(0, (side.scroll ?? 0) + delta);
+					else this.view.scroll = Math.max(0, this.view.scroll + delta);
+				}
+				this.tui.requestRender();
+			}
+			return { consume: true };
+		}
 		if (this.#closePicker) return undefined;
 		// During asynchronous provider transitions, keystrokes must not reach history or a worker.
 		if (this.view.accountPending && !this.#answer) {

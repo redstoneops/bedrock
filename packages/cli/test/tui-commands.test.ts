@@ -83,7 +83,12 @@ it("answers /btw from the transcript while busy, without submitting a steer", as
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		expect(submitted).toEqual([]);
 		expect(prompt).toContain("npm test -- parser");
-		expect(app.view.conversation.at(-1)?.text).toBe("↳ It is running the parser tests.");
+		expect(terminal.writes.join("")).toContain("It is running the parser tests.");
+		expect(app.view.conversation.at(-1)?.text).toBe("$ npm test -- parser");
+		terminal.type("\x1b");
+		terminal.type("\x1b");
+		terminal.type("\x1b");
+		expect(app.view.interrupted).toBe(false);
 	} finally {
 		app.stop();
 	}
@@ -241,6 +246,34 @@ it("preserves the complete proof path on compact terminals", () => {
 		expect(app.view.panel?.lines.join("")).toBe(proof);
 		app.tui.renderNow(true);
 		expect(terminal.screen().join("\n")).toContain("proof.md");
+	} finally {
+		app.stop();
+	}
+});
+
+it("scrolls earlier chat lines with the wheel and protects the main task after closing BTW", () => {
+	const terminal = new VirtualTerminal(80, 24);
+	let stopped = 0;
+	const app = new MissionApp({ terminal, tickMs: 0, onInterrupt: () => stopped++ });
+	app.start();
+	try {
+		app.setBusy(true);
+		for (let n = 0; n < 50; n++) app.note(`history row ${n}`);
+		terminal.type("\x1b[<64;22;8M");
+		expect(app.view.scroll).toBe(3);
+		terminal.type("\x1b[<65;22;8M");
+		expect(app.view.scroll).toBe(0);
+		let signal: AbortSignal | undefined;
+		app.openBtw("what changed?", async (_, abort) => {
+			signal = abort;
+			return "answer";
+		});
+		terminal.type("\x1b");
+		expect(signal?.aborted).toBe(false);
+		terminal.type("\x1b");
+		expect(signal?.aborted).toBe(true);
+		terminal.type("\x1b");
+		expect(stopped).toBe(0);
 	} finally {
 		app.stop();
 	}

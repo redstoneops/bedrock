@@ -12,28 +12,20 @@ Answer from the transcript below only. Be brief (at most a few sentences). If th
 /** Handles `/btw <question>`; returns false for other commands. */
 export function btwCommand(app: MissionApp, command: string, args: string, ai: () => Promise<Ai>): boolean {
 	if (command !== "btw") return false;
-	const question = args.trim();
-	if (!question) {
-		app.note("Usage: /btw <question> — asks about the current work without interrupting it");
-		return true;
-	}
-	app.note(`btw: ${question}`);
-	const transcript = app.view.conversation
-		.slice(-60)
-		.map((line) => `${line.kind === "text" ? "agent" : line.kind}: ${line.text}`)
-		.join("\n")
-		.slice(-12_000);
-	void (async () => {
-		try {
-			const answer = await (await ai()).call(
-				"smol",
-				`${BTW_PROMPT}\n\nGoal: ${app.view.goal || "(none)"}\nPhase: ${app.view.phase}\n\nTranscript:\n${transcript}\n\nQuestion: ${question}`,
-				{ maxTokens: 600 },
-			);
-			app.note(`↳ ${answer.text.trim() || "(no answer)"}`);
-		} catch (error) {
-			app.note(`btw failed: ${(error as Error).message}`);
-		}
-	})();
+	app.openBtw(args, async (question, signal) => {
+		const transcript = app.view.conversation
+			.slice(-60)
+			.map((line) => `${line.kind === "text" ? "agent" : line.kind}: ${line.text}`)
+			.join("\n")
+			.slice(-12_000);
+		const client = await ai();
+		signal.throwIfAborted();
+		const answer = await client.call(
+			"smol",
+			`${BTW_PROMPT}\n\nGoal: ${app.view.goal || "(none)"}\nPhase: ${app.view.phase}\n\nTranscript:\n${transcript}\n\nQuestion: ${question}`,
+			{ maxTokens: 600, signal },
+		);
+		return answer.text;
+	});
 	return true;
 }

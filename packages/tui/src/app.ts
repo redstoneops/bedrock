@@ -26,6 +26,7 @@ import { FRAME_MS, MissionControl, paint } from "./render.ts";
 import { CYAN, GRAY } from "./style.ts";
 import { toolDetails, toolText } from "./tool-cards.ts";
 import { MissionView } from "./view.ts";
+import { WELCOME_FRAMES, WELCOME_INTERVAL } from "./welcome.ts";
 
 const EDITOR_THEME: EditorTheme = {
 	borderColor: (text) => paint(text, GRAY),
@@ -74,6 +75,7 @@ export class MissionApp {
 	#replyEditor?: Editor;
 	#options: MissionAppOptions;
 	#ticker?: ReturnType<typeof setInterval>;
+	#opening?: ReturnType<typeof setInterval>;
 	#answer?: (text: string | undefined) => void;
 	#secret?: string;
 	#closePicker?: () => void;
@@ -151,13 +153,42 @@ export class MissionApp {
 		if (this.#started) return;
 		this.#started = true;
 		this.tui.start();
+		if (
+			this.view.animate &&
+			!process.env.NO_COLOR &&
+			!this.view.busy &&
+			!this.view.conversation.length &&
+			this.terminal.columns >= 52 &&
+			this.terminal.rows >= 24
+		) {
+			const started = Date.now();
+			this.view.welcomeFrame = 0;
+			this.#opening = setInterval(() => {
+				const frame = Math.max(
+					(this.view.welcomeFrame ?? 0) + 1,
+					Math.floor((Date.now() - started) / WELCOME_INTERVAL),
+				);
+				if (frame >= WELCOME_FRAMES || this.view.busy || this.view.conversation.length) this.#endOpening();
+				else this.view.welcomeFrame = frame;
+				this.tui.requestRender();
+			}, WELCOME_INTERVAL);
+			this.#opening.unref?.();
+		}
 		this.#syncTicker();
 		this.tui.requestRender();
 	}
 
-	/** No redraws or live timers while idle. A static indicator still refreshes the elapsed seconds. */
+	#endOpening(): void {
+		if (!this.#opening) return;
+		clearInterval(this.#opening);
+		this.#opening = undefined;
+		this.view.welcomeFrame = undefined;
+	}
+
+	/** No recurring redraws or timers after the opening light settles. A static indicator still refreshes the elapsed seconds. */
 	#syncTicker(): void {
 		const active = (this.view.busy && !this.view.interrupted && !this.view.accountPending) || this.view.sideChat.busy;
+		if (active) this.#endOpening();
 		const tick = this.#options.tickMs ?? (this.view.animate ? FRAME_MS : 1000);
 		if (!this.#started || !active || tick <= 0) {
 			if (this.#ticker) clearInterval(this.#ticker);
@@ -179,6 +210,7 @@ export class MissionApp {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#endOpening();
 		for (const finish of this.#askWaiters.splice(0)) finish(false);
 		this.#interrupt.reset();
 		this.#closePicker?.();
@@ -577,6 +609,7 @@ export class MissionApp {
 	}
 
 	#globalKey(data: string): { consume?: boolean } | undefined {
+		this.#endOpening();
 		if (matchesKey(data, "ctrl+c")) {
 			const action =
 				(this.view.busy && !this.view.interrupted) || this.view.sideChat.busy || this.view.accountPending

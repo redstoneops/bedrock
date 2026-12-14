@@ -5,8 +5,9 @@
 // characters never break the layout. Assistant text goes through pi-tui's
 // Markdown component, cached per message so streaming re-renders stay cheap.
 
-import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Markdown, type MarkdownTheme, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { activityLabel, signal, spinner, WIRE_WIDTH } from "./activity.ts";
+import { fit, wrap } from "./columns.ts";
 import { livePanel } from "./live-panel.ts";
 import { progressDetail, progressHint, progressPanel } from "./progress.ts";
 import {
@@ -28,9 +29,12 @@ import {
 } from "./style.ts";
 import { renderToolCard, toolDetails, toolText } from "./tool-cards.ts";
 import { type ConversationLine, MissionView, partialDetails, resultLabel, reviewDetails } from "./view.ts";
+import { renderWelcome } from "./welcome.ts";
 
 export { FRAME_MS } from "./activity.ts";
+export { fit, wrap } from "./columns.ts";
 export { paint, REDSTONE } from "./style.ts";
+export { renderWelcome } from "./welcome.ts";
 
 /** The Markdown theme for assistant messages. */
 export const MARKDOWN_THEME: MarkdownTheme = {
@@ -49,13 +53,6 @@ export const MARKDOWN_THEME: MarkdownTheme = {
 	strikethrough: (text) => paint(text, STRIKE),
 	underline: (text) => paint(text, UNDERLINE),
 };
-
-/** Pads or clips to exactly `width` visible columns. */
-export function fit(text: string, width: number): string {
-	const clipped = truncateToWidth(text, Math.max(0, width), "…");
-	const pad = Math.max(0, width - visibleWidth(clipped));
-	return `${clipped}${" ".repeat(pad)}`;
-}
 
 function money(value: number): string {
 	return `$${value.toFixed(2)}`;
@@ -281,57 +278,6 @@ function renderLine(view: MissionView, line: ConversationLine, width: number, no
 			);
 		}
 	}
-}
-
-const LOGO = ["█▀▄ █▀▀ █▀▄ █▀█ █▀█ █▀▀ █▄▀", "█▀▄ █▀▀ █ █ █▀▄ █ █ █   █▀▄", "▀▀  ▀▀▀ ▀▀  ▀ ▀ ▀▀▀ ▀▀▀ ▀ ▀"];
-
-/** Keep the next action and permission warnings visible even when the editor opens completions. */
-export function renderWelcome(view: MissionView, width: number, height = 24): string[] {
-	const wide = width >= 80;
-	const span = Math.max(1, Math.min(88, width - 4));
-	const indent = " ".repeat(Math.max(0, Math.floor((width - span) / 2)));
-	const chat = view.layout === "chat";
-	const warnings = view.accessWarning ? wrap(view.accessWarning, span).map((line) => paint(line, YELLOW)) : [];
-	const room = height - warnings.length;
-	const label = (name: string) => paint(name, `${BOLD}${REDSTONE}`);
-	const action = (name: string, text: string) => `${label(name.padEnd(12))}${text}`;
-	const model = view.model ?? "automatic";
-	const access = view.access ?? "not reported";
-	const session = [
-		`${paint("Model   ", DIM)}${model}${view.model && !model.startsWith("auto (") ? paint(" (all roles)", DIM) : ""}`,
-		`${paint("Access  ", DIM)}${paint(access, view.accessWarning || access.includes("allow-all") ? YELLOW : GREEN)}`,
-		`${paint("Web     ", DIM)}${view.web ?? "off"}`,
-		...(view.sessionLabel ? [`${paint("Session ", DIM)}${view.sessionLabel}`] : []),
-	];
-	const actions = [
-		action("/login", "Sign in"),
-		action("/model", "Choose a model"),
-		action("/providers", "Cloud or local"),
-		action(chat ? "/resume" : "/plan", chat ? "Reopen a session" : "Preview a task offline"),
-	];
-	const rows: string[] = [];
-	if (room >= (wide ? 12 : 16) && span >= 38) {
-		const cube = [paint(" ▄███▄ ", "\x1b[38;5;210m"), paint("█▀███▀█", REDSTONE), paint(" ▀███▀ ", "\x1b[38;5;160m")];
-		rows.push(...LOGO.map((line, i) => `${cube[i]}  ${paint(line, BOLD)}`));
-		rows.push(paint("agents that stand on verified ground", DIM), "");
-	}
-	if (room >= 6 && wide) {
-		const left = Math.floor(span * 0.46);
-		const pair = (a: string, b: string) => fit(a, left) + b;
-		rows.push(pair(paint("GET STARTED", BOLD), paint("SESSION", BOLD)));
-		for (const [i, line] of actions.entries()) rows.push(pair(line, session[i] ?? ""));
-	} else if (room >= 8) {
-		rows.push(paint("GET STARTED", BOLD), ...actions, "", ...session);
-	} else {
-		rows.push(label("/login   /model   /providers"), session[0], session[1]);
-		if (room >= 4) rows.push(actions[3]);
-	}
-	if (rows.length + 2 <= room && span >= 40) {
-		rows.push("", `${paint("Try  ", DIM)}${chat ? "Explain the last change" : "/plan Fix the failing test"}`);
-	}
-	// Warnings come first when space is scarce, leaving at least one row for actions.
-	const visible = [...rows.slice(0, Math.max(1, room)), ...warnings];
-	return visible.slice(0, height).map((line) => indent + fit(line, span));
 }
 
 /** Compact live checklist bar whenever the agent updates its `todo` tool. */
@@ -764,11 +710,6 @@ export function renderMission(view: MissionView, width: number, height: number, 
 	const lines = [header, status, ...detail, ...body.slice(-bodyHeight), renderLedger(view, width)];
 	if (withInput) lines.push(renderInput(view, width));
 	return lines.map((line) => fit(line, width));
-}
-
-/** Wraps text to `width` columns, preserving explicit newlines. */
-export function wrap(text: string, width: number): string[] {
-	return wrapTextWithAnsi(text, Math.max(4, width));
 }
 
 /** A pi-tui component that renders the cockpit for a fixed height source. */

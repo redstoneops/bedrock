@@ -117,6 +117,8 @@ export class MissionView {
 	progress = newProgress();
 	/** Only public activity states and tool names belong in the status bar. */
 	animate = true;
+	/** Only defined while the wordmark lights up on first paint. */
+	welcomeFrame?: number;
 	modelActivity?: WorkerActivity;
 	#runningTools = new Map<string, ToolCallCard>();
 	missionId?: Id<"mission">;

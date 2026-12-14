@@ -71,3 +71,8 @@ Pass `edits: ["hashline", "patch", "str_replace"]` to `createTools` to include
 the optional editors. For `apply_patch`, use one operation per file. Group
 separate hunks in the same update. A move needs a new destination. The tool
 checks all paths together, including both ends of a move.
+
+Supply enough unchanged context to identify one location. An `@@` anchor must
+match a unique existing line after the preceding hunk. Matching tries exact
+text, then ignores trailing whitespace, then leading whitespace too. If two
+matches tie at the strongest available level, add context and retry.

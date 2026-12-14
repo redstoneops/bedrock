@@ -24,7 +24,7 @@ import type { JsonValue } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import { reviewChange } from "./diff.ts";
 import { normalize } from "./hashline.ts";
-import { failure, resolveInside, type ToolContext, toDetails } from "./types.ts";
+import { failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
 
 export type PatchOperation =
 	| { kind: "add"; path: string; lines: string[] }
@@ -130,24 +130,34 @@ export function parseApplyPatch(
 	return { ok: false, error: 'the patch must end with "*** End Patch"' };
 }
 
-const MATCHERS: Array<(a: string, b: string) => boolean> = [
-	(a, b) => a === b,
-	(a, b) => a.trimEnd() === b.trimEnd(),
-	(a, b) => a.trim() === b.trim(),
-];
+const LINE_KEYS: Array<(line: string) => string> = [(line) => line, (line) => line.trimEnd(), (line) => line.trim()];
 
-function findSequence(lines: string[], needle: string[], from: number, endOfFile: boolean): number {
-	if (needle.length === 0) return endOfFile ? lines.length : from;
-	for (const equal of MATCHERS) {
-		const starts = endOfFile
-			? [lines.length - needle.length]
-			: Array.from({ length: Math.max(0, lines.length - needle.length - from + 1) }, (_, offset) => from + offset);
-		for (const start of starts) {
-			if (start < 0) continue;
-			if (needle.every((line, offset) => equal(lines[start + offset] ?? "\u0000", line))) return start;
+function findSequence(lines: string[], needle: string[], from: number, endOfFile: boolean): number[] {
+	if (needle.length === 0) return [endOfFile ? lines.length : from];
+	const last = lines.length - needle.length;
+	if (last < from) return [];
+	for (const key of LINE_KEYS) {
+		// Knuth-Morris-Pratt over rows. Reuse matching prefixes after a near miss
+		// and detect overlapping occurrences without rescanning the source.
+		const pattern = needle.map(key);
+		const prefix = new Uint32Array(pattern.length);
+		const advance = (size: number, row: string) => {
+			while (size && row !== pattern[size]) size = prefix[size - 1];
+			return size + Number(row === pattern[size]);
+		};
+		for (let i = 1; i < pattern.length; i++) prefix[i] = advance(prefix[i - 1], pattern[i]);
+		const matches: number[] = [];
+		let size = 0;
+		for (let row = endOfFile ? last : from; row < lines.length; row++) {
+			size = advance(size, key(lines[row]));
+			if (size !== pattern.length) continue;
+			matches.push(row - size + 1);
+			if (matches.length === 2) break;
+			size = prefix[size - 1];
 		}
+		if (matches.length) return matches;
 	}
-	return -1;
+	return [];
 }
 
 /** Applies hunks to one file's content, in order. */
@@ -160,15 +170,36 @@ export function applyHunks(
 	const lines = normalize(content).split("\n");
 	if (hadNewline) lines.pop();
 	let cursor = 0;
+	let shift = 0;
 	for (const [number, hunk] of hunks.entries()) {
 		let from = cursor;
 		if (hunk.header) {
-			const anchor = lines.findIndex((line, index) => index >= cursor && line.includes(hunk.header as string));
-			if (anchor >= 0) from = anchor;
+			let anchor = -1;
+			for (let index = cursor; index < lines.length; index++) {
+				if (!lines[index].includes(hunk.header)) continue;
+				if (anchor !== -1)
+					return {
+						ok: false,
+						error: `${path}: hunk ${number + 1} has an ambiguous @@ anchor. Supply a unique source line.`,
+					};
+				anchor = index;
+			}
+			if (anchor === -1)
+				return {
+					ok: false,
+					error: `${path}: hunk ${number + 1} has no matching @@ anchor. Copy an existing source line.`,
+				};
+			from = anchor;
 		}
-		const start = findSequence(lines, hunk.before, from, hunk.endOfFile);
-		if (start < 0) {
-			const preview = hunk.before.slice(0, 3).join("\\n");
+		const [start, other] = findSequence(lines, hunk.before, from, hunk.endOfFile);
+		if (other !== undefined) {
+			return {
+				ok: false,
+				error: `${path}: hunk ${number + 1} is ambiguous at lines ${start + shift + 1} and ${other + shift + 1}. Add unchanged context or a unique @@ anchor.`,
+			};
+		}
+		if (start === undefined) {
+			const preview = textPrefix(hunk.before.slice(0, 3).join("\\n"), 160);
 			return {
 				ok: false,
 				error: `${path}: hunk ${number + 1} does not match the file (looked for "${preview}"). Read the file again and copy the context exactly.`,
@@ -176,6 +207,7 @@ export function applyHunks(
 		}
 		lines.splice(start, hunk.before.length, ...hunk.after);
 		cursor = start + hunk.after.length;
+		shift += hunk.before.length - hunk.after.length;
 	}
 	return { ok: true, content: `${lines.join("\n")}${hadNewline || lines.length > 0 ? "\n" : ""}` };
 }

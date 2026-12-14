@@ -37,6 +37,54 @@ async function call(tool: { execute: unknown }, params: object): Promise<AgentTo
 const text = (result: AgentToolResult<unknown>) => (result.content[0]?.type === "text" ? result.content[0].text : "");
 
 describe("apply_patch grammar", () => {
+	it("clips a missing hunk without cutting a Unicode character", () => {
+		const hunk = { before: [`${"x".repeat(159)}🚀`], after: ["y"], endOfFile: false };
+		const result = applyHunks("unrelated\n", [hunk], "x");
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.isWellFormed()).toBe(true);
+	});
+
+	it("detects overlapping repeated sequences and keeps a later valid match after a near miss", () => {
+		const overlap = { before: ["a", "a"], after: ["changed"], endOfFile: false };
+		expect(applyHunks("a\na\na\n", [overlap], "x")).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("lines 1 and 2"),
+		});
+		const tail = { before: ["a", "b", "c"], after: ["tail"], endOfFile: false };
+		expect(applyHunks("a\nb\na\nb\nc\n", [tail], "x")).toEqual({ ok: true, content: "a\nb\ntail\n" });
+	});
+
+	it.each(["    pass\n", "pass\n"])("refuses multiple matches at the same strictness in %j", async (row) => {
+		const source = `def first():\n${row}def second():\n${row}`;
+		const ctx = context({ "route.py": source });
+		const patch = "*** Begin Patch\n*** Update File: route.py\n-pass\n+    return True\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("lines 2 and 4");
+		expect(readFileSync(join(ctx.workspace, "route.py"), "utf8")).toBe(source);
+	});
+
+	it("requires an explicit anchor to exist exactly once and respects the previous hunk", () => {
+		const before = "def first():\n    pass\ndef second():\n    pass\n";
+		const hunk = { before: ["    pass"], after: ["    return True"], endOfFile: false };
+		for (const header of ["missing", "def "]) {
+			expect(applyHunks(before, [{ ...hunk, header }], "x")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("anchor"),
+			});
+		}
+		const expected = before.replace("second():\n    pass", "second():\n    return True");
+		expect(applyHunks(before, [{ ...hunk, header: "def second" }], "x")).toEqual({ ok: true, content: expected });
+		expect(applyHunks(before, [{ ...hunk, endOfFile: true }], "x")).toEqual({ ok: true, content: expected });
+		const rewrite = { before: ["    return True"], after: ["    pass"], endOfFile: true };
+		expect(applyHunks(before, [{ ...hunk, endOfFile: true }, rewrite], "x")).toMatchObject({ ok: false });
+	});
+
+	it("prefers a single exact match over alternatives that would need whitespace repair", () => {
+		const hunk = { before: ["x"], after: ["y"], endOfFile: false };
+		expect(applyHunks("  x\nx\n", [hunk], "x")).toEqual({ ok: true, content: "  x\ny\n" });
+	});
+
 	it.each([
 		["*** Update File: old.ts\n*** Move to: present.ts", "already exists"],
 		["*** Update File: old.ts\n*** Move to: ./old.ts", "Repeated path"],

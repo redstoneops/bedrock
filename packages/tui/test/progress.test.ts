@@ -141,3 +141,32 @@ it("waits for public text and counts each worker's current block independently",
 	view.apply({ type: "worker_activity", ...base, activity: "responding" });
 	expect(detail()).toContain("Waiting for first text");
 });
+
+it("keeps observed provider retries separate from tool failures through recovery", () => {
+	const view = new MissionView().apply(start).apply(call({ status: "ok" }));
+	const retry = { type: "worker_activity", ...base, activity: "retrying" } as const;
+	view.apply(retry);
+	const lines = renderMission(view, 60, 18, { now: view.progress.updatedAt + 2200 }).map(strip);
+	expect(lines[1]).toContain("Retrying");
+	expect(lines[2]).toContain("Provider retry · 2s elapsed");
+	const progress = () => progressPanel(view, 60).map(strip).join("\n");
+	expect(progress()).toContain("0 tool errors");
+	expect(progress()).toContain("Provider retries: 1");
+	view.apply({ type: "worker_activity", ...base, activity: "waiting" });
+	view.apply(retry);
+	view.apply({ type: "worker_activity", ...base, activity: "responding" });
+	view.endWork();
+	expect(progress()).toContain("Provider retries: 2");
+	view.beginWork();
+	expect(progress()).not.toContain("Provider retries");
+});
+
+it("prefers a new coding phase to an older action and keeps active tools first", () => {
+	const view = new MissionView().apply(start).apply(call({ status: "ok" }));
+	const detail = () => strip(renderMission(view, 60, 18)[2]);
+	view.apply({ type: "worker_activity", ...base, activity: "coding" });
+	expect(detail()).toContain("Preparing an edit");
+	view.apply(call({ toolCallId: "second", label: "edit app.ts" }));
+	view.apply({ type: "worker_activity", ...base, activity: "retrying" });
+	expect(detail()).toContain("edit app.ts");
+});

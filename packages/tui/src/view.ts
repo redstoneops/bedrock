@@ -107,6 +107,8 @@ function newProgress() {
 		calls: 0,
 		edits: 0,
 		errors: 0,
+		retries: 0,
+		retryStartedAt: 0,
 		reply: undefined as ReplyCount | undefined,
 		updatedAt: Date.now(),
 		recent: [] as Action[],
@@ -336,6 +338,10 @@ export class MissionView {
 				break;
 			}
 			case "worker_activity":
+				if (event.activity === "retrying") {
+					this.progress.retries++;
+					this.progress.retryStartedAt = this.progress.updatedAt;
+				}
 				if (event.activity === "responding") this.progress.reply = undefined;
 				this.modelActivity = event.activity;
 				break;

@@ -211,8 +211,10 @@ in that block. Each worker has its own counter. The transcript updates as text
 arrives and the counter refreshes with the clock.
 
 **Composing code** means the model is preparing an edit. **Running** shows the
-tool name and **Retrying** indicates a new attempt. Private reasoning and raw
-tool arguments stay out of the indicator.
+tool name. **Retrying** times the current recovery from the public retry event.
+`/progress` counts these events across workers separately from tool errors. The
+counts remain available after the turn and reset on the next one. Private reasoning
+and raw tool arguments stay out of the indicator.
 
 When there is room, a signal travels back and forth on a short wire beside the clock.
 It indicates ongoing work. Its position says nothing about how much work remains.

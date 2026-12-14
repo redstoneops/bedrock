@@ -66,6 +66,22 @@ path. Existing checks, user requirements, publication and lab evaluation keep th
   A headless run stays on the selected model. Stagnation can increase reasoning effort
   without rotating that model. `--relentless` explicitly enables automatic rotation.
 
+### Silent model requests
+
+Quick, worker and delegated requests get a five-minute limit on a single
+gap between model events, including the initial wait. Each event resets the
+clock. Running a shell command, waiting on a question or studying a large
+codebase across many turns does not spend this allowance between requests.
+Use `BEDROCK_STREAM_IDLE_MS=600000` for ten minutes or `0` to disable this
+timer for a slow provider. Invalid values use the default.
+
+A timeout ends the incomplete request, discards partial tool arguments and
+signals cancellation to the provider. A provider can still bill for remote
+work. Normal retry, turn and model settings apply. The deadline follows
+[Codex's stream idle setting](https://github.com/openai/codex/blob/9596d6e/codex-rs/model-provider-info/src/lib.rs)
+and the separation of request and stream gaps described in
+[Oh My Pi](https://github.com/can1357/oh-my-pi/blob/1b7951d/packages/ai/src/types.ts).
+
 ## Following a failed check
 
 In Quick and open missions, a failed check gives the worker a short instruction with the

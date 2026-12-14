@@ -14,6 +14,7 @@ import { createCheckFeedback } from "./feedback.ts";
 import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
+import { withIdleLimit } from "./stream.ts";
 import { createSubagentTool } from "./subagent.ts";
 import { workerEventStream } from "./worker.ts";
 
@@ -86,7 +87,7 @@ export class QuickSession {
 				tools,
 				...(options.initialMessages?.length ? { messages: options.initialMessages as AgentMessage[] } : {}),
 			},
-			streamFn: options.ai.models.streamSimple.bind(options.ai.models),
+			streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
 		});
 		this.agent.sessionId = this.sessionId;
 		const stream = workerEventStream((mapped) => {

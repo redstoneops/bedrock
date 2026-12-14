@@ -29,6 +29,7 @@ import {
 	replayEvolution,
 	reportComparison,
 	reportRun,
+	resolveLabLimits,
 	runSuite,
 } from "@bedrock/lab";
 import {
@@ -1349,13 +1350,22 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 		return 2;
 	}
 	const suite = loadSuite(suitePath);
-	const turnCap = number(cli.values.turns) ?? config.loop.workerTurnCap;
-	if (!Number.isSafeInteger(turnCap) || turnCap <= 0) throw new Error("--turns expects a positive integer");
+	let limits: ReturnType<typeof resolveLabLimits>;
+	try {
+		limits = resolveLabLimits(config, {
+			attempts: number(cli.values.attempts),
+			turnCap: number(cli.values.turns),
+			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
+		});
+	} catch (error) {
+		process.stderr.write(`bedrock lab ${sub}: ${error instanceof Error ? error.message : String(error)}\n`);
+		return 2;
+	}
 	const probe = createRuntime({
 		config: {
 			...config,
 			web: cli.values.web === false ? "off" : cli.values.web === true ? "full" : config.web,
-			loop: { ...config.loop, workerTurnCap: turnCap },
+			loop: { ...config.loop, workerTurnCap: limits.turnCap },
 		},
 		workspace,
 		autonomous: true,
@@ -1409,7 +1419,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 				);
 			},
 		},
-		attempts: number(cli.values.attempts) ?? 1,
+		attempts: limits.attempts,
 		tags: str(cli.values.tags)?.split(","),
 		runner: createMissionRunner({
 			makeAi: (taskConfig) => {
@@ -1420,7 +1430,7 @@ async function labMode(cli: Cli, config: BedrockConfig, workspace: string): Prom
 				ai.setAvailableProviders(available);
 				return ai;
 			},
-			maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon ? 1000 : 6),
+			maxAttempts: limits.maxAttempts,
 			features: {
 				modelPlanning: !scripted,
 				pinnedModel: Boolean(str(cli.values.model) || effective.roles.roles.worker?.model),

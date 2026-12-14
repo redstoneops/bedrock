@@ -122,6 +122,12 @@ relative to the manifest. Unknown tags that select no tasks and attempt counts o
 positive integers stop the run before any task is attempted. A failed preflight never
 produces a zero-task score.
 
+`--turns`, `--max-attempts`, `--parallel` and `--attempts` must be positive
+[safe integers](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger).
+The lab rejects zero and fractional counts before opening a run, running setup
+or contacting a model. `resolveLabLimits(config, options)` exposes the native
+worker's preflight in the SDK. Dollar budgets can still be fractional.
+
 `--turns N` limits each worker. `--attempts K` repeats the complete task with a fresh
 workspace. When `BEDROCK_SCRIPT` is set, the CLI reads the script at launch.
 Each attempt starts again at step one. The run records the scripted model and disabled advisor and red team, as

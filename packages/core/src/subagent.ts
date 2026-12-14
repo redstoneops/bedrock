@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, JsonValue } from "@earendil-works/pi-ai";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { withIdleLimit } from "./stream.ts";
 import { isTransientError, lastProviderError } from "./worker.ts";
 
 const params = obj({
@@ -82,7 +83,7 @@ export function createSubagentTool(options: SubagentOptions): AgentTool<typeof p
 					thinkingLevel: resolved.effort as ThinkingLevel,
 					tools: createTools(options.context, { edits: options.edits, web: options.web }),
 				},
-				streamFn: options.ai.models.streamSimple.bind(options.ai.models),
+				streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
 				finishTurn: async () => (turns >= turnCap ? { action: "end" as const } : undefined),
 			});
 			active += 1;

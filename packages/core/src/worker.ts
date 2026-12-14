@@ -27,6 +27,7 @@ import { compactContext, compactHistory, isContextOverflowError } from "./compac
 import type { MissionController } from "./controller.ts";
 import { createCheckFeedback, originalToolResult } from "./feedback.ts";
 import { CODE_GUIDANCE, gateText } from "./prompts.ts";
+import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
 import { toolPreview } from "./tool-display.ts";
@@ -469,7 +470,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			thinkingLevel: resolved.effort as ThinkingLevel,
 			tools,
 		},
-		streamFn: ai.models.streamSimple.bind(ai.models),
+		streamFn: withIdleLimit(ai.models.streamSimple.bind(ai.models)),
 		transformContext: options.contextBudgetTokens
 			? async (messages) =>
 					compactContext(messages, {

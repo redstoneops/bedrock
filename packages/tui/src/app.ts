@@ -91,7 +91,10 @@ export class MissionApp {
 		this.#options = options;
 		this.view = new MissionView();
 		this.view.animate =
-			options.tickMs !== 0 && process.env.TERM !== "dumb" && process.env.BEDROCK_NO_ANIMATION !== "1";
+			options.tickMs !== 0 &&
+			process.env.TERM !== "dumb" &&
+			process.env.BEDROCK_NO_ANIMATION !== "1" &&
+			process.env.BEDROCK_REDUCED_MOTION !== "1";
 		this.view.layout = options.layout ?? "mission";
 		this.view.status =
 			this.view.layout === "chat" ? "quick mode · no verification gate" : "describe a mission to start";

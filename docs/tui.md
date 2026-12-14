@@ -190,8 +190,14 @@ indicator and total elapsed time, even during a long pause before the first toke
 Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
 the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new
 attempt. Private reasoning stays out of the indicator.
-Set `BEDROCK_NO_ANIMATION=1` to keep a static dot and an updating clock. This is automatic for
-`TERM=dumb`.
+
+When there is room, a signal travels back and forth on a short wire beside the clock.
+It indicates ongoing work. Its position says nothing about how much work remains.
+The signal gives way to check results, worker counts and controls on small screens.
+
+Use `BEDROCK_REDUCED_MOTION=1 bedrock` for a static dot and a clock that updates once
+per second. `BEDROCK_NO_ANIMATION=1` and `TERM=dumb` also select this mode. You can
+combine it with `NO_COLOR=1`.
 
 A second row shows the current tool target and purpose or the last completed action. After 12 seconds
 without new activity it shows the quiet interval. A heartbeat alone does not reset that clock.

@@ -1379,6 +1379,15 @@ export function forwardWorkerEvent(
 	const at = new Date().toISOString();
 	switch (event.type) {
 		case "activity":
+			if (event.activity === "retrying" && event.partialResponse) {
+				emit({
+					type: "notice",
+					missionId,
+					level: "warning",
+					text: "Response interrupted. The preceding text is incomplete. Retrying the model request.",
+					at,
+				});
+			}
 			emit({ type: "worker_activity", missionId, workerId, activity: event.activity, at });
 			break;
 		case "turn":

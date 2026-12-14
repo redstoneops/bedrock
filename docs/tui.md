@@ -16,6 +16,13 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `tool-cards.ts` | compact transcript cards and expanded output for `/tools` |
 | `virtual-terminal.ts` | an in-memory `Terminal` that replays pi-tui output into a screen buffer, for tests |
 
+## Interrupted replies
+
+If a mission starts streaming text and a provider retry interrupts that reply,
+a warning separates the fragment from the next attempt in the transcript,
+plain output and event log. Retrying before any public text still updates
+the live activity. Only a completed response can become the review summary.
+
 ## First session
 
 Run `bedrock` to open Mission Control. Check the **Access** row before submitting work.

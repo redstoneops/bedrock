@@ -6,6 +6,7 @@ import {
 	type GlobalSessionPayload,
 	listProjectSessions,
 	loadGlobalSession,
+	quickTranscript,
 } from "@bedrock/memory";
 import type { MissionApp } from "@bedrock/tui";
 import type { SelectItem } from "@earendil-works/pi-tui";
@@ -14,7 +15,7 @@ export interface TuiSessionsOptions {
 	app: MissionApp;
 	workspace: string;
 	sessionsRoot?: string;
-	current: () => { sessionId?: string; save?: () => GlobalSessionMeta | undefined } | undefined;
+	current: () => { sessionId: string } | undefined;
 	onRestore: (payload: GlobalSessionPayload, source: "resume" | "fork") => void;
 }
 
@@ -31,14 +32,6 @@ export function sessionPickerItems(sessions: GlobalSessionMeta[]): SelectItem[] 
 	});
 }
 
-/** Extracts compact transcript lines from the TUI view for lightweight persistence. */
-export function collectTranscriptExcerpt(app: MissionApp, limit = 60): string[] {
-	return app.view.conversation
-		.slice(-limit)
-		.map((entry) => (entry.kind === "user" ? `you: ${entry.text}` : entry.text))
-		.filter((line) => line.trim().length > 0);
-}
-
 /** Formats a compact session/fork badge for the TUI footer and welcome card. */
 export function formatSessionBadge(meta: Pick<GlobalSessionMeta, "sessionId" | "parentSessionId">): string {
 	const id = meta.sessionId.slice(0, 10);
@@ -52,9 +45,16 @@ export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionP
 	app.note(
 		`session ${payload.meta.sessionId}${parentNote} · ${payload.meta.kind} · ${payload.meta.status} · ${payload.meta.turns} turns`,
 	);
-	for (const line of payload.transcript.slice(-24)) {
+	// Older headless chats only saved user prompts in their preview. Rebuild it from the actual turns.
+	const turns =
+		payload.meta.kind === "quick" && payload.messages.some((message) => message.role === "assistant")
+			? quickTranscript(payload.messages)
+			: [];
+	for (const line of (turns.length ? turns : payload.transcript).slice(-24)) {
 		if (line.startsWith("you: ")) {
 			app.view.conversation.push({ kind: "user", text: line.slice(5) });
+		} else if (payload.meta.kind === "quick" && line.startsWith("assistant: ")) {
+			app.view.note(line.slice("assistant: ".length), "text");
 		} else {
 			app.view.note(line);
 		}
@@ -114,10 +114,14 @@ export function tuiSessions(options: TuiSessionsOptions) {
 			return forked;
 		}
 
+		if (/^ses_\S*$/.test(args)) {
+			app.note(`No unique session matches "${args}" in ${basename(workspace)}. Use /resume to see the IDs.`);
+			return undefined;
+		}
+
 		const live = options.current();
 		if (live?.sessionId) {
-			const saved = live.save?.();
-			const sourceId = saved?.sessionId ?? live.sessionId;
+			const sourceId = live.sessionId;
 			const forked = forkGlobalSession(workspace, sourceId, { title: args || undefined }, sessionsRoot);
 			if (forked) {
 				options.onRestore(forked, "fork");

@@ -12,6 +12,7 @@ import {
 	type MissionOptions,
 	QUICK_SYSTEM_PROMPT,
 	QuickSession,
+	type QuickSessionOptions,
 	runMission,
 	scout,
 } from "@bedrock/core";
@@ -78,7 +79,7 @@ import { createSideChat } from "./sidechat.ts";
 import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
-import { collectTranscriptExcerpt, formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
+import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
 import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
 
@@ -837,6 +838,8 @@ async function quickMode(
 	initialResumeId?: string,
 ): Promise<number> {
 	const prompt = [cli.positionals.join(" "), str(cli.values.goal) ?? ""].join(" ").trim();
+	const resumeLatest = !initialResumeId && cli.values.resume === true && prompt.length > 0;
+	const latest = resumeLatest ? listProjectSessions(workspace).find((entry) => entry.kind === "quick") : undefined;
 	const models = providerModels();
 	let handoff: { goal: string } | { resumeId: string; source: "resume" | "fork" } | undefined;
 	let selectedSkills: string[] = [];
@@ -857,9 +860,7 @@ async function quickMode(
 				const emit = cli.values.json ? jsonEmitter() : proseEmitter();
 				await prepareAi(runtime.ai, runtime.scripted, (text) => process.stderr.write(`${text}\n`));
 				const startedAt = new Date().toISOString();
-				const resumed =
-					cli.values.resume === true ? listProjectSessions(workspace).find((s) => s.kind === "quick") : undefined;
-				const resumedPayload = resumed ? loadGlobalSession(workspace, resumed.sessionId) : undefined;
+				const resumedPayload = latest ? loadGlobalSession(workspace, latest.sessionId) : undefined;
 				const session = new QuickSession({
 					ai: runtime.ai,
 					workspace,
@@ -887,12 +888,12 @@ async function quickMode(
 						updatedAt: new Date().toISOString(),
 						model: `${model.provider}/${model.id}`,
 						turns: (resumedPayload?.meta.turns ?? 0) + 1,
-						costUsd: runtime.ai.cost.usd,
+						costUsd: (resumedPayload?.meta.costUsd ?? 0) + runtime.ai.cost.usd,
 						status,
 						parentSessionId: resumedPayload?.meta.parentSessionId,
+						forkedFromMessages: resumedPayload?.meta.forkedFromMessages,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
-					transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
 				});
 				process.stdout.write("\n");
 				return status === "cancelled" ? 130 : status === "failed" ? 1 : 0;
@@ -908,19 +909,23 @@ async function quickMode(
 			finished = resolve;
 		});
 		let session: QuickSession | undefined;
+		let pendingMessages: QuickSessionOptions["initialMessages"];
 		let lastGuidance = "";
 		let sending = false;
 		let accessChanged = false;
 		let turnGeneration = 0;
 		let activeSessionId: string = runtime.sessionId;
 		let activeTitle = "";
-		let activeParentId: string | undefined;
+		let origin: GlobalSessionMeta | undefined;
+		// Runtime spend spans chats. Charge only the delta since this chat was selected.
+		let startingSpend = runtime.ai.cost.usd;
+		const chatCost = () => (origin?.costUsd ?? 0) + Math.max(0, runtime.ai.cost.usd - startingSpend);
 		let createdAt = new Date().toISOString();
 		let turns = 0;
-		const persistQuick = (status: GlobalSessionStatus = "active"): GlobalSessionMeta | undefined => {
-			if (!session && turns === 0) return undefined;
+		const persistQuick = (status: GlobalSessionStatus) => {
+			if (!session) return;
 			try {
-				return saveGlobalSession({
+				saveGlobalSession({
 					meta: {
 						sessionId: activeSessionId,
 						kind: "quick",
@@ -930,15 +935,15 @@ async function quickMode(
 						updatedAt: new Date().toISOString(),
 						model: app.view.model,
 						turns,
-						costUsd: runtime.ai.cost.usd,
+						costUsd: chatCost(),
 						status,
-						parentSessionId: activeParentId,
+						parentSessionId: origin?.parentSessionId,
+						forkedFromMessages: origin?.forkedFromMessages,
 					},
-					messages: (session?.exportMessages() ?? []) as unknown as Record<string, unknown>[],
-					transcript: collectTranscriptExcerpt(app),
-				}).meta;
-			} catch {
-				return undefined;
+					messages: session.exportMessages() as unknown as Record<string, unknown>[],
+				});
+			} catch (error) {
+				app.note(`Could not save this Quick turn. ${(error as Error).message}`);
 			}
 		};
 		const app: MissionApp = new MissionApp({
@@ -959,8 +964,8 @@ async function quickMode(
 				account.cancel();
 				sideChat.cancel();
 				turnGeneration += 1;
+				if (session?.busy) persistQuick("cancelled");
 				session?.abort();
-				persistQuick(session?.lastTurnStatus ?? "finished");
 				finished();
 			},
 			onCommand: (command, args) =>
@@ -991,7 +996,6 @@ async function quickMode(
 					start:
 						command === "cheering-goal"
 							? (goal) => {
-									persistQuick(session?.lastTurnStatus ?? "finished");
 									sideChat.cancel();
 									handoff = { goal };
 									finished();
@@ -1008,7 +1012,7 @@ async function quickMode(
 		const newSession = (
 			guidance: string,
 			sessionId: Id<"session"> = activeSessionId as Id<"session">,
-			initialMessages?: ReadonlyArray<Record<string, unknown> & { role: string }>,
+			initialMessages?: QuickSessionOptions["initialMessages"],
 		) =>
 			new QuickSession({
 				ai: runtime.ai,
@@ -1021,7 +1025,7 @@ async function quickMode(
 				initialMessages,
 				systemPrompt: quickPrompt(guidance),
 				onEvent: (event) => {
-					app.setCost(runtime.ai.cost.usd);
+					app.setCost(chatCost());
 					app.apply(event);
 				},
 				ask: (question, options) => app.ask(question, options),
@@ -1038,8 +1042,7 @@ async function quickMode(
 		const sessions = tuiSessions({
 			app,
 			workspace,
-			current: () =>
-				session || turns > 0 ? { sessionId: activeSessionId, save: () => persistQuick("active") } : undefined,
+			current: () => (session || origin ? { sessionId: activeSessionId } : undefined),
 			onRestore: (payload, source) => {
 				if (payload.meta.kind === "mission") {
 					sideChat.cancel();
@@ -1047,21 +1050,23 @@ async function quickMode(
 					finished();
 					return;
 				}
-				if (source === "fork" && session && payload.meta.parentSessionId === activeSessionId) {
-					session.rebindSession(payload.meta.sessionId as Id<"session">);
-					activeSessionId = payload.meta.sessionId;
-					activeParentId = payload.meta.parentSessionId;
-					activeTitle = payload.meta.title;
-					app.view.sessionLabel = formatSessionBadge(payload.meta);
+				const liveFork = source === "fork" && payload.meta.parentSessionId === activeSessionId;
+				origin = payload.meta;
+				startingSpend = runtime.ai.cost.usd;
+				activeSessionId = origin.sessionId;
+				activeTitle = origin.title;
+				createdAt = origin.createdAt;
+				turns = origin.turns;
+				app.setCost(chatCost());
+				if (liveFork && session) {
+					session.rebindSession(activeSessionId as Id<"session">);
+					app.view.sessionLabel = formatSessionBadge(origin);
 					app.tui.requestRender();
 					return;
 				}
-				activeSessionId = payload.meta.sessionId;
-				activeParentId = payload.meta.parentSessionId;
-				activeTitle = payload.meta.title;
-				createdAt = payload.meta.createdAt;
-				turns = payload.meta.turns;
-				const initialMessages =
+				// Browsing a session must work offline. Bind the model only when the user sends a prompt.
+				session = undefined;
+				pendingMessages =
 					payload.messages.length > 0
 						? payload.messages
 						: payload.transcript.length > 0
@@ -1073,16 +1078,6 @@ async function quickMode(
 									},
 								]
 							: undefined;
-				const guidance = skills.context();
-				lastGuidance = guidance;
-				void prepareAi(runtime.ai, runtime.scripted)
-					.then(() => {
-						session = newSession(guidance, activeSessionId as Id<"session">, initialMessages);
-					})
-					.catch(() => {
-						// Model will initialize on next send with restored session state still active.
-						session = undefined;
-					});
 				replaySessionTranscript(app, payload);
 			},
 		});
@@ -1102,47 +1097,49 @@ async function quickMode(
 				app.view.model = `${model.provider}/${model.id}`;
 				const guidance = skills.context();
 				const previous = session?.agent.state.model;
-				let carryMessages: ReadonlyArray<Record<string, unknown> & { role: string }> | undefined;
+				let carryMessages = pendingMessages;
 				if (previous && (previous.provider !== model.provider || previous.id !== model.id)) {
 					app.note(`Starting a fresh chat for ${model.provider}/${model.id}; previous messages won't be sent.`);
 					activeSessionId = createId("session");
-					activeParentId = undefined;
+					origin = undefined;
+					startingSpend = runtime.ai.cost.usd;
+					app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId });
 					activeTitle = text;
 					createdAt = new Date().toISOString();
 					turns = 0;
 					session = undefined;
 				} else if (session && (accessChanged || guidance !== lastGuidance)) {
 					if (guidance !== lastGuidance) app.note("Applying updated skill selection to conversation.");
-					carryMessages = session.exportMessages() as unknown as Array<Record<string, unknown> & { role: string }>;
+					carryMessages = session.exportMessages();
 					session = undefined;
-				} else if (!session && turns > 0) {
-					const stored = loadGlobalSession(workspace, activeSessionId);
-					carryMessages = stored?.messages;
 				}
 				session ??= newSession(guidance, activeSessionId as Id<"session">, carryMessages);
+				pendingMessages = undefined;
 				accessChanged = false;
 				lastGuidance = guidance;
 				if (!activeTitle) activeTitle = text;
 				await session.send(text);
 				turns += 1;
 				const status = generation === turnGeneration ? session.lastTurnStatus : "cancelled";
-				persistQuick(status === "finished" ? "active" : status);
+				persistQuick(status);
 			} catch (error) {
 				app.note((error as Error).message);
 			} finally {
 				sending = false;
-				app.setCost(runtime.ai.cost.usd);
+				app.setCost(chatCost());
 				app.setBusy(false, generation === turnGeneration ? "ready · /help" : "interrupted · type another prompt");
 			}
 		};
 		app.view.goal = "quick";
-		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId, parentSessionId: activeParentId });
+		app.view.sessionLabel = formatSessionBadge({ sessionId: activeSessionId });
 		announceAccess(app, cli, config);
 		app.start();
 		if (runtime.scripted) app.note(`scripted model from ${runtime.scripted} (no real provider)`);
 		if (initialResumeId) void sessions.pickAndResume(initialResumeId);
-		else if (prompt.length > 0) app.editor.onSubmit?.(prompt);
-		else if (cli.values.resume === true) void sessions.pickAndResume();
+		else if (prompt.length > 0) {
+			if (latest) await sessions.pickAndResume(latest.sessionId);
+			app.editor.onSubmit?.(prompt);
+		} else if (cli.values.resume === true) void sessions.pickAndResume();
 		await done;
 		selectedSkills = skills.selected();
 		app.stop();

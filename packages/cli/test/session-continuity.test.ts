@@ -15,14 +15,23 @@ afterEach(() => {
 
 const localModel = ["--model", "ollama/session-test"];
 
-function terminal(provider: "script" | "local" = "script") {
+function terminal(provider: "script" | "local" = "script", tokensPerSecond?: number) {
 	const home = mkdtempSync(join(tmpdir(), "bedrock-session-home-"));
 	const workspace = mkdtempSync(join(tmpdir(), "bedrock-session-work-"));
 	roots.push(home, workspace);
 	const sessions = join(home, ".sessions");
 	const script = join(home, "script.json");
 	const trace = join(home, "requests.jsonl");
-	writeFileSync(script, JSON.stringify({ steps: [{ text: "Scripted answer" }] }));
+	writeFileSync(
+		script,
+		JSON.stringify({
+			steps: [
+				{ text: tokensPerSecond ? "Scripted answer. ".repeat(40) : "Scripted answer" },
+				{ text: "A second scripted answer" },
+			],
+			tokensPerSecond,
+		}),
+	);
 
 	// Pipes carry deterministic key sequences. The CLI and pi-tui still drive the whole interactive lifecycle.
 	const run = async (args: string[], steps: [string, string][] = [], expectedCode = 0) => {
@@ -239,5 +248,125 @@ describe("session continuity in the CLI", () => {
 		const app = terminal("local");
 		await app.run(["quick", ...localModel, "Simulate failure"], [["Fixture rejected the turn", "/quit\r"]]);
 		expect(app.list()[0].status).toBe("failed");
+	});
+
+	it("attaches a launch prompt to the latest Quick chat even after a newer mission", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Inspect the scheduler"]);
+		const original = app.list()[0];
+		const mission = app.seed("mission", "Newer mission");
+		await app.run(["quick", "--resume", ...localModel, "Continue"], [["ready · /help", "/quit\r"]]);
+		const resumed = app.load(original.sessionId);
+		expect(resumed?.meta.turns).toBe(2);
+		expect(resumed?.meta.createdAt).toBe(original.createdAt);
+		expect(resumed?.meta.title).toBe(original.title);
+		expect(app.list()).toHaveLength(2);
+		expect(app.load(mission.meta.sessionId)).toEqual(mission);
+		const requests = app.requests();
+		expect(requests).toHaveLength(2);
+		expect(requests[1].map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+		expect(JSON.stringify(requests[1][0])).toContain(original.title);
+		expect(JSON.stringify(requests[1][2])).toContain("Continue");
+	});
+
+	it("reads a Quick archive without calling the provider or rewriting it on exit", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Keep this chat intact"]);
+		const original = app.load(app.list()[0].sessionId);
+		await app.run(
+			["quick", ...localModel],
+			[
+				["Bedrock", `/resume ${original?.meta.sessionId}\r`],
+				["Keep this chat intact", "/quit\r"],
+			],
+		);
+		expect(app.requests()).toHaveLength(1);
+		expect(app.load(app.list()[0].sessionId)).toEqual(original);
+	});
+
+	it("leaves the right cost and history on each side of a live fork", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Base of the chat");
+		await app.run(
+			["quick", "--resume", "Inspect it"],
+			[
+				["ready · /help", "/fork Alternative\r"],
+				["forked live session", "Try another way\r"],
+				["ready · /help", "/quit\r"],
+			],
+		);
+		const parent = app.load(source.meta.sessionId);
+		expect(parent?.meta.costUsd).toBe(source.meta.costUsd);
+		expect(parent?.meta.status).toBe("finished");
+		expect(parent?.meta.turns).toBe(2);
+		const branch = app.list().find((entry) => entry.parentSessionId === source.meta.sessionId);
+		expect(branch?.title).toBe("Alternative");
+		expect(branch?.createdAt).not.toBe(source.meta.createdAt);
+		expect(branch?.turns).toBe(3);
+		expect(branch?.forkedFromMessages).toBe(parent?.messages.length);
+		expect(branch?.costUsd).toBe(0);
+	});
+
+	it("keeps prior spending and fork metadata through a headless continuation", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Important context");
+		await app.run(["quick", "--no-tui", "--resume", "Review"]);
+		const parent = app.load(source.meta.sessionId);
+		expect(parent?.meta.costUsd).toBe(source.meta.costUsd);
+		await app.run(["fork", source.meta.sessionId]);
+		await app.run(["quick", "--no-tui", "--resume", "Review alternative"]);
+		const fork = app.list()[0];
+		expect(fork.parentSessionId).toBe(source.meta.sessionId);
+		expect(fork.forkedFromMessages).toBe(parent?.messages.length);
+		expect(fork.costUsd).toBe(0);
+		expect(app.load(source.meta.sessionId)).toEqual(parent);
+	});
+
+	it("keeps the cancelled status on exit after an interrupted Quick turn", async () => {
+		const app = terminal("script", 12);
+		await app.run(
+			["quick", "Check the cache"],
+			[
+				["Scripted", "\x03\x03"],
+				["interrupted · type another prompt", "/quit\r"],
+			],
+		);
+		expect(app.list()[0].status).toBe("cancelled");
+	});
+
+	it("treats an unknown saved session ID as a failed lookup and keeps the current chat", async () => {
+		const app = terminal();
+		const source = app.seed("quick", "Working chat");
+		await app.run(
+			["quick"],
+			[
+				["Bedrock", `/resume ${source.meta.sessionId}\r`],
+				["Working chat", "/fork ses_not_found\r"],
+				["No unique session", "/quit\r"],
+			],
+		);
+		expect(app.list()).toHaveLength(1);
+		expect(app.load(source.meta.sessionId)).toEqual(source);
+	});
+
+	it("shows both sides of a headless chat without persisting replay banners", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Store the project plan"]);
+		const chat = app.list()[0];
+		expect(app.load(chat.sessionId)?.transcript).toEqual(["you: Store the project plan", "assistant: Local reply"]);
+		await app.run(
+			["quick", ...localModel],
+			[
+				["Bedrock", `/resume ${chat.sessionId}\r`],
+				["Local reply", "Inspect the next item\r"],
+				["ready · /help", "/quit\r"],
+			],
+		);
+		expect(app.load(chat.sessionId)?.transcript).toEqual([
+			"you: Store the project plan",
+			"assistant: Local reply",
+			"you: Inspect the next item",
+			"assistant: Local reply",
+		]);
 	});
 });

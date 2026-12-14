@@ -7,6 +7,8 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 | `view.ts` | `MissionView`: a pure projection of `BedrockEvent`s (strategy, workers, transcript, tool cards, gate rows, ledger, proof) |
 | `render.ts` | pure rendering: `renderMission(view, width, height)` plus the panes; Markdown for assistant text |
 | `app.ts` | `MissionApp`: `TuiMainScreen` + cockpit component + pi-tui `Editor`, keys and slash commands |
+| `welcome.ts` | Responsive wordmark, session details and first actions |
+| `columns.ts` | ANSI-aware width and wrapping for panes and welcome content |
 | `picker.ts` | Searchable pi-tui dropdown used for commands, providers, login methods, models and skills |
 | `activity.ts` | Public model, tool and phase labels for the status row and Quick session panel |
 | `live-panel.ts` | Current status, task, cost and verification details |
@@ -19,6 +21,12 @@ Code: `packages/tui/src/`. Built on `@earendil-works/pi-tui` (ADR-0007).
 Run `bedrock` to open Mission Control. Check the **Access** row before submitting work.
 Local access is the default. Commands run as your user without approval. Use `/sandbox on`
 to enable protection for this project. See [Integrity and security](security.md).
+
+The welcome screen adapts to the space above the editor. The red ore emblem
+and lettering give way to a row of commands when the terminal is small.
+The model, access information and warning get space before the artwork.
+The layout takes inspiration from the centered, width-aware
+[OpenCode home view](https://github.com/anomalyco/opencode/blob/1477694554e563b48e05301831aadf330353119a/packages/tui/src/routes/home.tsx).
 
 Type `/` to see suggestions, or press Ctrl+P and search by name or description. Arrow keys
 move, Enter selects, Ctrl+U clears a search and Esc closes it. Search accepts multiple

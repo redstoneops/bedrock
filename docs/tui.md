@@ -185,7 +185,9 @@ panel. Esc returns to the transcript. The elapsed time on running tools refreshe
 second even during silence. Each result contains at most 80 preview lines. The panel
 uses public labels and output previews and never expands raw argument objects.
 
-The header shows phase, goal, worker model and spend. The line below reserves space for a rotating
+The header shows phase, goal, worker model and spend. On narrow screens the phase
+and numeric totals take priority over the model name, goal preview and budget meter.
+The line below reserves space for a rotating
 indicator and total elapsed time, even during a long pause before the first token. **Thinking** means
 Bedrock is waiting for the model. **Responding** indicates public text, **Composing code** means
 the model is preparing an edit, **Running** shows the tool name and **Retrying** indicates a new

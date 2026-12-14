@@ -50,7 +50,8 @@ export function resolveLabLimits(
 	options: Pick<MissionRunnerOptions, "turnCap" | "maxAttempts"> & { attempts?: number } = {},
 ) {
 	const attempts = options.attempts ?? 1;
-	const turnCap = options.turnCap ?? config.loop.workerTurnCap;
+	// Benchmarks retain a fixed control even when interactive missions have no cap.
+	const turnCap = options.turnCap ?? config.loop.workerTurnCap ?? 120;
 	const maxAttempts = options.maxAttempts ?? 3;
 	const parallel = config.loop.maxParallelWorkers;
 	for (const [flag, value] of Object.entries({ attempts, turns: turnCap, "max-attempts": maxAttempts, parallel })) {
@@ -140,7 +141,7 @@ export function createMissionRunner(options: MissionRunnerOptions): TaskRunner {
 			]) {
 				execFileSync("git", args, { cwd: workspace });
 			}
-			const budget = { ...config.budget };
+			const budget = { wallClockMs: 4 * 60 * 60 * 1000, ...config.budget };
 			if (task.maxUsd !== undefined) budget.usd = Math.min(task.maxUsd, budget.usd ?? task.maxUsd);
 			const [head, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
 				cwd: workspace,

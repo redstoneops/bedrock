@@ -117,7 +117,7 @@ export function createBedrock(options: BedrockOptions): Bedrock {
 		if (input.resume) {
 			const saved = readCheckpoint(stateDir);
 			if (!saved || saved.goal !== mission.spec.goal) throw new Error("No matching checkpoint for this goal");
-			if (saved.workersUsed >= (input.maxAttempts ?? 3))
+			if (input.maxAttempts !== undefined && saved.workersUsed >= input.maxAttempts)
 				throw new Error("Increase maxAttempts to continue this checkpoint");
 		}
 		const extensions: BedrockExtension[] = [];

@@ -30,6 +30,7 @@ import { CODE_GUIDANCE, gateText } from "./prompts.ts";
 import { withIdleLimit } from "./stream.ts";
 import { StuckDetector } from "./stuck-detector.ts";
 import { createSubagentTool } from "./subagent.ts";
+import { THINKING_RETRY, THINKING_STOP, ThinkingLoop } from "./thinking-loop.ts";
 import { toolPreview } from "./tool-display.ts";
 
 /** Events a worker emits to the mission loop and the TUI. */
@@ -138,6 +139,7 @@ export interface RunWorkerOptions {
 }
 
 export interface WorkerOutcome {
+	thinkingLoop?: boolean;
 	/** Source of a normal worker report, independent of verification. Absent on interruption or failure. */
 	reportSource?: "finish" | "text";
 	turns: number;
@@ -443,6 +445,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 
 	let finished = false;
 	let providerAborted = false;
+	const turnLimit = spec.turnCap ?? Infinity;
+	const thinking = new ThinkingLoop();
+	let thinkingLoop = false;
 	let turnCapReached = false;
 	let stoppedReason: string | undefined;
 	let finishRejections = 0;
@@ -482,6 +487,23 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			if (finished) return { action: "end" as const };
 			const usedTools = toolsThisTurn > 0;
 			toolsThisTurn = 0;
+			const decision = thinking.observe(turn.message);
+			if (decision !== "normal" && !usedTools) {
+				if (options.controller?.cancelled) return { action: "end" };
+				if (decision === "stop") {
+					thinkingLoop = true;
+					stoppedReason = THINKING_STOP;
+					stats.blockers++;
+					options.onEvent?.({ type: "advisor", tag: "blocker", text: THINKING_STOP });
+					return { action: "end" };
+				}
+				stoppedReason = options.shouldStop?.({ ...stats, turnsSinceNewFact: stats.turns - lastFactTurn });
+				if (stats.turns >= turnLimit) turnCapReached = true;
+				if (turnCapReached || stoppedReason) return { action: "end" };
+				if (!agent.hasQueuedMessages())
+					agent.steer({ role: "user", content: THINKING_RETRY, timestamp: Date.now() });
+				return { action: "continue" };
+			}
 			if (openTask && !usedTools) {
 				const { stopReason, content, errorMessage } = turn.message;
 				if (options.controller?.cancelled || stopReason === "error") return { action: "end" as const };
@@ -509,7 +531,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 				}
 				// Give an empty turn a single opportunity to recover. Never ask for
 				// JSON or an artificial finish call in an open task.
-				if (stats.turns >= spec.turnCap) turnCapReached = true;
+				if (stats.turns >= turnLimit) turnCapReached = true;
 				else if (queued) return { action: "continue" as const };
 				else if (nudges++ === 0) {
 					agent.steer({
@@ -523,7 +545,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			}
 			// A model that stops talking has not finished: nudge it back to work a few times.
 			if (!usedTools && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
-				if (nudges < maxNudges && stats.turns < spec.turnCap && !options.controller?.cancelled) {
+				if (nudges < maxNudges && stats.turns < turnLimit && !options.controller?.cancelled) {
 					nudges += 1;
 					agent.steer({
 						role: "user",
@@ -548,7 +570,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					});
 				}
 			}
-			if (stats.turns >= spec.turnCap) {
+			if (stats.turns >= turnLimit) {
 				turnCapReached = true;
 				return { action: "end" as const };
 			}
@@ -596,7 +618,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 					terminate: false,
 				};
 			}
-			if (options.verifyFinish && finishRejections < maxRejections && stats.turns < spec.turnCap) {
+			if (options.verifyFinish && finishRejections < maxRejections && stats.turns < turnLimit) {
 				let failing: string | undefined;
 				try {
 					failing = await options.verifyFinish(signal);
@@ -667,7 +689,9 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			}
 		}
 		// Recovery below decides which provider errors are terminal.
-		if (event.type !== "message_end") stream(event);
+		if (event.type === "message_end") {
+			if (event.message.role === "assistant") ai.cost.add(spec.role, event.message.usage);
+		} else stream(event);
 	});
 
 	const brief = [spec.brief, options.briefExtra].filter((part): part is string => Boolean(part)).join("\n\n");
@@ -680,7 +704,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		let overflowCompactions = 0;
 		for (let recovery = 0; recovery < 8; recovery++) {
 			const failure = lastProviderError(agent.state.messages);
-			if (!failure || finished || options.controller?.cancelled || stats.turns >= spec.turnCap) break;
+			if (!failure || finished || options.controller?.cancelled || stats.turns >= turnLimit) break;
 			const retrying = () =>
 				options.onEvent?.({
 					type: "activity",
@@ -766,7 +790,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 			: stoppedReason
 				? `stopped early: ${stoppedReason}`
 				: turnCapReached
-					? `turn cap (${spec.turnCap}) reached without finishing`
+					? `turn cap (${turnLimit}) reached without finishing`
 					: error
 						? `worker crashed: ${error}`
 						: "worker stopped without a finish report",
@@ -779,6 +803,7 @@ export async function runWorker(options: RunWorkerOptions): Promise<WorkerOutcom
 		report: finalReport,
 		...(reportSource ? { reportSource } : {}),
 		turnCapReached,
+		thinkingLoop,
 		stoppedReason,
 		stats,
 		error,

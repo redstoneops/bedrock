@@ -218,3 +218,38 @@ it.each(["Interrupted fragment", ""])(
 		expect(events.some((event) => event.type === "worker_activity" && event.activity === "retrying")).toBe(true);
 	},
 );
+
+it("stops on the fifth consecutive thinking-only reply and emits one public advisor blocker", async () => {
+	const events: WorkerEvent[] = [];
+	const result = await run(
+		[
+			...Array.from({ length: 5 }, () => fauxAssistantMessage([fauxThinking("private reasoning"), fauxText(" ")])),
+			fauxAssistantMessage("sixth"),
+		],
+		{ onEvent: (e) => events.push(e) },
+	);
+	expect(result.turns).toBe(5);
+	expect(result.reportSource).toBeUndefined();
+	expect(result.stoppedReason).toContain("5 consecutive");
+	expect(events.filter((e) => e.type === "advisor" && e.tag === "blocker")).toHaveLength(1);
+	expect(JSON.stringify(events)).not.toContain("private reasoning");
+});
+
+it("resets the thinking streak after a tool and counts responses instead of blocks", async () => {
+	const thoughts = () =>
+		Array.from({ length: 4 }, () => fauxAssistantMessage([fauxThinking("one"), fauxThinking("two")]));
+	const result = await run(
+		[
+			...thoughts(),
+			fauxAssistantMessage([fauxThinking("thought"), fauxToolCall("ls", { path: "." })]),
+			...thoughts(),
+			fauxAssistantMessage("Complete."),
+		],
+		{},
+		false,
+		12,
+	);
+	expect(result.turns).toBe(10);
+	expect(result.reportSource).toBe("text");
+	expect(result.report.summary).toBe("Complete.");
+});

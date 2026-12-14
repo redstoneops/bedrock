@@ -74,8 +74,8 @@ export interface LoopConfig {
 	/** Compile a gate before solving. Disable only for `quick` mode. */
 	gateFirst: boolean;
 	maxParallelWorkers: number;
-	/** Sequential turn cap per worker before the budget policy prefers parallel rollouts. */
-	workerTurnCap: number;
+	/** Optional hard turn limit per worker. Omit for open-ended execution. */
+	workerTurnCap?: number;
 	selection: SelectionMode;
 	refine: RefineMode;
 	/** Run the advisor model after each worker turn. */
@@ -144,14 +144,13 @@ export function defaultConfig(): BedrockConfig {
 		loop: {
 			gateFirst: true,
 			maxParallelWorkers: 4,
-			workerTurnCap: 120,
 			selection: "rtv",
 			refine: "pdr",
 			advisor: true,
 			redTeam: true,
 			kernel: false,
 		},
-		budget: { usd: 20, wallClockMs: 4 * 60 * 60 * 1000, maxParallelWorkers: 4 },
+		budget: { usd: 20, maxParallelWorkers: 4 },
 		edits: { default: "hashline", fallback: ["str_replace", "patch"], contextLines: 3 },
 		permissions: "yolo",
 		isolation: "worktree",

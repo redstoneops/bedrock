@@ -91,6 +91,7 @@ import { reflect, reflectSkill } from "./reflect.ts";
 import { canReview, observeChecks } from "./review.ts";
 import { discoverProjectSkills, PACKAGE_WARNING, readContextFiles, scout } from "./scout.ts";
 import { type Approach, planApproaches } from "./strategist.ts";
+import { THINKING_STOP } from "./thinking-loop.ts";
 import { toolDescription } from "./tool-display.ts";
 import { createChecksTool, createPythonTool } from "./tools.ts";
 import { isBillingOrQuotaError, runWorker, type WorkerEvent, type WorkerOutcome } from "./worker.ts";
@@ -119,9 +120,9 @@ export interface MissionOptions {
 	onPermission?: Parameters<typeof runWorker>[0]["onPermission"];
 	/** Validate acceptance checks against the base tree in a throwaway worktree. */
 	validateAcceptance?: boolean;
-	/** Total worker budget across all rounds (default 3). */
+	/** Optional total worker budget across all rounds. */
 	maxAttempts?: number;
-	/** Per-worker turn cap (default 120). */
+	/** Optional per-worker turn cap. */
 	turnCap?: number;
 	/** Called when the gate is compiled, so an interactive surface can approve or edit it. */
 	approveGate?: (gate: Gate) => Promise<Gate>;
@@ -444,10 +445,10 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 	const policy =
 		options.policy ??
 		new DefaultBudgetPolicy({
-			turnCap: options.turnCap ?? 120,
+			turnCap: options.turnCap ?? Infinity,
 			maxParallelWorkers: options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4,
 		});
-	const maxWorkers = Math.max(1, options.maxAttempts ?? 3);
+	const maxWorkers = Math.max(1, options.maxAttempts ?? Infinity);
 	const maxParallel =
 		useWorktrees && !openTask ? Math.max(1, options.maxParallel ?? mission.spec.budget.maxParallelWorkers ?? 4) : 1;
 	const worktreeRoot =
@@ -643,7 +644,7 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 					workspace: worker.workspace,
 					branch: worker.worktree?.branch,
 					baseCommit: base,
-					turnCap: options.turnCap ?? 120,
+					turnCap: options.turnCap,
 					kernel: enableKernel,
 				};
 				emit({ type: "worker_spawned", missionId: mission.id, workerId: worker.workerId, spec, at: now() });
@@ -944,7 +945,12 @@ export async function runMission(options: MissionOptions): Promise<MissionResult
 
 		// A normal open response is ready to read. Replaying the same request without a
 		// test signal cannot improve the verdict or authorize a publication.
-		if (openTask) break;
+		if (openTask || outcomes.some((outcome) => outcome.thinkingLoop)) break;
+		// A new round cannot repair an unavailable provider once recovery is exhausted.
+		if (options.maxAttempts === undefined && outcomes.every((outcome) => outcome.error || outcome.aborted)) {
+			notice("No worker received a usable provider response after recovery. Stopping.", "warning");
+			break;
+		}
 
 		// Progress beyond pass/fail: milestones reached and archive coverage decide parent selection.
 		let roundMilestones = 0;
@@ -1526,6 +1532,7 @@ function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 }
 
 function incompleteSummary(outcome: WorkerOutcome | undefined): string {
+	if (outcome?.thinkingLoop) return THINKING_STOP;
 	if (outcome?.error) return providerFailureSummary(outcome.error);
 	if (outcome?.turnCapReached)
 		return `Turn limit reached after ${outcome.turns} ${outcome.turns === 1 ? "turn" : "turns"}. No final response.`;

@@ -130,7 +130,7 @@ export interface WorkerSpec {
 	branch?: string;
 	baseCommit: string;
 	model?: string;
-	turnCap: number;
+	turnCap?: number;
 	kernel: boolean;
 }
 

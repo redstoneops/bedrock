@@ -318,9 +318,11 @@ describe("checkpointed lab runs", () => {
 			"incompatible",
 		);
 		await expect(runSuite({ ...options, checkpoint: selected, attempts: 1 })).rejects.toThrow("incompatible");
-		options.config.loop.workerTurnCap++;
+		const previousLimit = options.config.loop.workerTurnCap;
+		options.config.loop.workerTurnCap = (previousLimit ?? 120) + 1;
 		await expect(resume()).rejects.toThrow("no compatible");
-		options.config.loop.workerTurnCap--;
+		if (previousLimit === undefined) delete options.config.loop.workerTurnCap;
+		else options.config.loop.workerTurnCap = previousLimit;
 		writeFileSync(grader, "changed");
 		await expect(resume(runId)).rejects.toThrow("incompatible");
 		writeFileSync(grader, "42");

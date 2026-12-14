@@ -28,6 +28,27 @@ interaction. The worker can run checks and report partial progress. Its report c
 a winner. Planning, milestone generation and reflection require no extra model calls in this
 path. Existing checks, user requirements, publication and lab evaluation keep the strict path.
 
+## Long sessions
+
+Ordinary missions continue while work remains and budget permits. They have
+no turn, attempt or wall-clock ceiling unless configured. A verified solution,
+a completed open answer, cancellation, unrecoverable provider failure or a
+stop decision still ends the run. Explicit limits and the default USD budget
+remain effective. Lab trials retain finite limits for reproducible comparisons.
+
+Workers and Quick compact older observations into checkpoints for the model.
+The model still has a physical context window. A single oversized request
+can exceed it. Compaction preserves the opening request and recent exchanges
+but can lose detail from older turns.
+
+A thinking-only turn is a completed model response containing reasoning
+blocks without a tool call or visible text. Count each response once. A tool
+call or visible answer resets the streak. The first four occurrences request
+a concrete action. The fifth consecutive occurrence emits a deterministic
+advisor blocker without another model call. The task stops without starting
+another round. Quick remains available for a new prompt. Detection inspects
+block types without storing reasoning in advisor messages.
+
 ## Workers
 
 `packages/core/src/worker.ts` wraps one pi `Agent`:

@@ -13,6 +13,7 @@ import {
 	type FauxResponseStep,
 	fauxAssistantMessage,
 	fauxProvider,
+	fauxThinking,
 	fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
@@ -311,6 +312,57 @@ describe("completion guarantees", () => {
 	const writeProgress = () =>
 		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
 
+	it("keeps a productive worker past 120 turns while compacting old context", async () => {
+		const root = worktreeRoot();
+		let compacted = false;
+		const { ai } = aiWith([
+			...Array.from({ length: 121 }, (_, i) =>
+				fauxAssistantMessage([fauxToolCall("write", { path: `step-${i}.txt`, content: "ok" })]),
+			),
+			(context) => {
+				compacted = JSON.stringify(context.messages).includes("[harness context checkpoint:");
+				return fauxAssistantMessage("Complete.");
+			},
+		]);
+		const result = await run(root, ai, { maxAttempts: undefined, contextBudgetTokens: 2000 });
+		expect(result.turns).toBe(122);
+		expect(result.proof.review?.summary).toBe("Complete.");
+		expect(compacted).toBe(true);
+		expect(readFileSync(join(root, "step-120.txt"), "utf8")).toBe("ok\n");
+	});
+	it("never restarts the same thinking loop in a new round", async () => {
+		const root = brokenRepo();
+		const { ai, faux } = aiWith([
+			...Array.from({ length: 5 }, () => fauxAssistantMessage([fauxThinking("private")])),
+			writeFix,
+			finish("extra worker"),
+		]);
+		const result = await run(root, ai, {
+			maxAttempts: undefined,
+			maxParallel: 1,
+			guardFinish: false,
+			minEffortTurns: 0,
+		});
+		expect(faux.state.callCount).toBe(5);
+		expect(result.finalState).not.toBe("passed");
+	});
+	it("accepts a verified fix after more than six rounds without an explicit attempt budget", async () => {
+		const root = repo({ "answer.js": failing });
+		const { ai } = aiWith([
+			...Array.from({ length: 6 }, () => finish("try a different approach")),
+			writeFix,
+			finish("fixed"),
+		]);
+		const result = await run(root, ai, {
+			mission: mission(root, ["grep -q 42 answer.js"]),
+			maxAttempts: undefined,
+			maxParallel: 1,
+			guardFinish: false,
+			minEffortTurns: 0,
+		});
+		expect(result.finalState).toBe("passed");
+		expect(result.turns).toBe(8);
+	});
 	it("summarizes provider failure without turning remaining work into a response", async () => {
 		const root = worktreeRoot();
 		const { ai } = aiWith([

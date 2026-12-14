@@ -135,9 +135,9 @@ Options:
   --relentless         never-give-up autonomous mode: no human prompts, cross-model rotation, max persistence
   --resume             list & resume saved sessions from ~/.sessions for this directory (or mission checkpoint)
   --max-usd <n>        budget in dollars
-  --max-attempts <n>   total workers across all rounds (default 6)
+  --max-attempts <n>   optional total worker limit across all rounds
   --parallel <n>       maximum parallel workers per round (default from config, 4)
-  --turns <n>          per-worker turn cap (default 120)
+  --turns <n>          optional per-worker turn limit
   --permissions <p>    yolo | standard | strict
   --isolation <i>      worktree | copy | container
   --network <n>        none | all: shell network inside the sandbox (asks on first need)
@@ -345,7 +345,6 @@ async function main(): Promise<number> {
 	const hours = number(cli.values.hours);
 	if (hours !== undefined) {
 		config.budget = { ...config.budget, wallClockMs: Math.round(hours * 3_600_000) };
-		config.loop = { ...config.loop, workerTurnCap: Math.max(config.loop.workerTurnCap, 400) };
 		cli.longHorizon = true;
 	}
 	if (cli.values.relentless === true || config.loop.relentless === true) {
@@ -353,7 +352,6 @@ async function main(): Promise<number> {
 		cli.longHorizon = true;
 		config.loop = {
 			...config.loop,
-			workerTurnCap: Math.max(config.loop.workerTurnCap, 400),
 			advisor: true,
 			redTeam: true,
 			relentless: true,
@@ -584,7 +582,7 @@ async function executeMission(cli: Cli, config: BedrockConfig, workspace: string
 					? async (gate) => ({ ...gate, approved: true, approvedBy: "policy" })
 					: hooks.approveGate,
 				stateDir: config.stateDir,
-				maxAttempts: number(cli.values["max-attempts"]) ?? (cli.longHorizon || cli.relentless ? 1000 : 6),
+				maxAttempts: number(cli.values["max-attempts"]),
 				maxParallel: config.loop.maxParallelWorkers,
 				turnCap: number(cli.values.turns) ?? config.loop.workerTurnCap,
 				modelPlanning: !runtime.scripted,

@@ -149,7 +149,7 @@ describe("runSuite", () => {
 	it("keeps the suite configuration and task stable across repeats", async () => {
 		const config = defaultConfig();
 		const original = config.loop.workerTurnCap;
-		const caps: number[] = [];
+		const caps: Array<number | undefined> = [];
 		const run = await runSuite({
 			suite,
 			config,

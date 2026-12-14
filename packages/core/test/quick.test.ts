@@ -231,3 +231,29 @@ describe("project guidance", () => {
 		]);
 	});
 });
+
+it("ends the current Quick turn after five thinking-only responses and resets for a new user prompt", async () => {
+	const faux = fauxProvider();
+	const models = createModels();
+	models.setProvider(faux.provider);
+	faux.setResponses([
+		...Array.from({ length: 5 }, () => fauxAssistantMessage([fauxThinking("private reasoning")])),
+		fauxAssistantMessage("Ready."),
+	]);
+	const events: BedrockEvent[] = [];
+	const session = new QuickSession({
+		ai: new Ai({ config: defaultConfig(), models }),
+		workspace: process.cwd(),
+		sandbox: new Sandbox({ workspace: process.cwd(), preset: "yolo", autonomous: true }),
+		artifacts: new ArtifactStore({ kind: "memory" }),
+		onEvent: (e) => events.push(e),
+	});
+	await session.send("Work");
+	expect(faux.state.callCount).toBe(5);
+	expect(session.lastTurnStatus).toBe("failed");
+	expect(events.some((e) => e.type === "advisor_note" && e.note.tag === "blocker")).toBe(true);
+	expect(JSON.stringify(events)).not.toContain("private reasoning");
+	await session.send("Try a different approach");
+	expect(session.lastTurnStatus).toBe("finished");
+	expect(faux.state.callCount).toBe(6);
+});

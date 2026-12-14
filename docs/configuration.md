@@ -21,14 +21,14 @@ roles:
     reflector:  { effort: medium }
 loop:
   maxParallelWorkers: 4      # per round; --parallel
-  workerTurnCap: 120         # --turns
+  # workerTurnCap: 120       # optional, like --turns
   advisor: true              # --[no-]advisor
   redTeam: true              # --[no-]red-team
   kernel: false              # --kernel
   relentless: false          # --relentless (autonomous never-give-up mode)
 budget:
   usd: 20                    # --max-usd; hard limit enforced by the harness
-  wallClockMs: 14400000
+  # wallClockMs: 14400000    # optional four-hour ceiling
 edits:
   default: hashline          # hashline | str_replace | patch
 permissions: standard        # this example enables protection. The default is yolo.
@@ -64,7 +64,10 @@ the bundled catalog is updated. When a provider omits pricing, Bedrock marks it 
 dollar estimates and limits cannot account for those calls. See
 [ADR-0012](adr/0012-live-model-catalog.md).
 
-`--max-attempts` (default 6) is the total number of workers across all rounds.
+By default, missions have no fixed turn, round or elapsed-time limit. The
+USD budget still applies. Set `--turns` per worker, `--max-attempts` across
+rounds or `--hours` for elapsed time. The Lab keeps finite evaluation budgets.
+See [long sessions](loop.md#long-sessions) for context recovery and stop rules.
 
 ## Shell access
 

@@ -9,7 +9,8 @@ import { loadRunById, type ReplayPlan, type RunRecord, replayEvolution, runSuite
 async function record(id: string, held: boolean, candidate: boolean) {
 	const taskId = held ? "b" : "a";
 	const config = defaultConfig();
-	config.loop.workerTurnCap = candidate ? 4 : 1;
+	const turnCap = candidate ? 4 : 1;
+	config.loop.workerTurnCap = turnCap;
 	const run = await runSuite({
 		suite: {
 			name: "demo",
@@ -26,7 +27,7 @@ async function record(id: string, held: boolean, candidate: boolean) {
 			inputs: {
 				taskDigest: taskId.repeat(64),
 				workerModels: ["one/script"],
-				turnCap: config.loop.workerTurnCap,
+				turnCap,
 				parallel: 1,
 				maxAttempts: 1,
 				maxUsd: held ? 1 : 2,

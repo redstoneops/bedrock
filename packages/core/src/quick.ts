@@ -10,12 +10,14 @@ import { type BedrockEvent, createId, type Id } from "@bedrock/protocol";
 import type { Sandbox } from "@bedrock/sandbox";
 import { createTools, type EditTool, type ToolContext, type WebToolsOptions } from "@bedrock/tools";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
+import { compactContext } from "./compaction.ts";
 import { createCheckFeedback } from "./feedback.ts";
 import { forwardWorkerEvent } from "./mission.ts";
 import { CODE_GUIDANCE } from "./prompts.ts";
 import { PROJECT_CONTEXT_FILES, readContextFiles } from "./scout.ts";
 import { withIdleLimit } from "./stream.ts";
 import { createSubagentTool } from "./subagent.ts";
+import { THINKING_RETRY, THINKING_STOP, ThinkingLoop } from "./thinking-loop.ts";
 import { workerEventStream } from "./worker.ts";
 
 export const QUICK_SYSTEM_PROMPT = [
@@ -72,6 +74,8 @@ export class QuickSession {
 	sessionId: Id<"session">;
 	#args = new Map<string, unknown>();
 	#options: QuickSessionOptions;
+	#thinking = new ThinkingLoop();
+	#loopStopped = false;
 
 	constructor(options: QuickSessionOptions) {
 		this.#options = options;
@@ -105,6 +109,26 @@ export class QuickSession {
 				...(options.initialMessages?.length ? { messages: options.initialMessages.map(restoreMessage) } : {}),
 			},
 			streamFn: withIdleLimit(options.ai.models.streamSimple.bind(options.ai.models)),
+			transformContext: (messages) =>
+				compactContext(messages, { maxTokens: Math.floor((resolved.model.contextWindow || 200000) * 0.6) }),
+			finishTurn: async ({ message }, signal) => {
+				const result = this.#thinking.observe(message);
+				if (result === "normal" || signal?.aborted) return;
+				if (result === "stop") {
+					this.#loopStopped = true;
+					forwardWorkerEvent(
+						{ type: "advisor", tag: "blocker", text: THINKING_STOP },
+						this.workerId,
+						this.#args,
+						options.onEvent,
+						this.missionId,
+					);
+					return { action: "end" };
+				}
+				if (!this.agent.hasQueuedMessages())
+					this.agent.steer({ role: "user", content: THINKING_RETRY, timestamp: Date.now() });
+				return { action: "continue" };
+			},
 		});
 		this.agent.sessionId = this.sessionId;
 		const stream = workerEventStream((mapped) => {
@@ -125,6 +149,7 @@ export class QuickSession {
 
 	/** pi-agent-core resolves the prompt even when the provider returned a terminal error. */
 	get lastTurnStatus(): "failed" | "cancelled" | "finished" {
+		if (this.#loopStopped) return "failed";
 		const last = this.agent.state.messages.at(-1);
 		if (last?.role === "assistant") {
 			if (last.stopReason === "error") return "failed";
@@ -135,6 +160,8 @@ export class QuickSession {
 
 	/** Sends a message: a new prompt when idle, steering when a turn is running. */
 	async send(text: string): Promise<void> {
+		this.#thinking.reset();
+		this.#loopStopped = false;
 		if (this.busy) {
 			this.agent.steer({ role: "user", content: text, timestamp: Date.now() });
 			return;

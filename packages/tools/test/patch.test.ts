@@ -37,6 +37,35 @@ async function call(tool: { execute: unknown }, params: object): Promise<AgentTo
 const text = (result: AgentToolResult<unknown>) => (result.content[0]?.type === "text" ? result.content[0].text : "");
 
 describe("apply_patch grammar", () => {
+	it("retains source whitespace on fuzzy context rows and mixed line endings", async () => {
+		const source = "\ufeff// início  \r\nlet old = 1;\n  // café \r\n// tail";
+		const ctx = context({ "route.ts": source });
+		const patch =
+			"*** Begin Patch\n*** Update File: route.ts\n // início\n-let old = 1;\n+let old = 2;\n // café\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(ctx.workspace, "route.ts"), "utf8")).toBe(source.replace("old = 1", "old = 2"));
+		expect(result.details).toMatchObject({ additions: 1, deletions: 1 });
+	});
+
+	it.each([
+		["old", ["old"], ["new"], "new"],
+		["old\n", ["old"], [], ""],
+		["old\r\n", ["old"], ["first", "second"], "first\r\nsecond\r\n"],
+		["", [], ["first"], "first\n"],
+	])("keeps the final newline policy of %j", (source, before, after, expected) => {
+		expect(applyHunks(source, [{ before, after, endOfFile: false }], "a")).toEqual({ ok: true, content: expected });
+	});
+
+	it("distinguishes a new zero-byte file from one blank row", async () => {
+		const ctx = context({});
+		const patch = "*** Begin Patch\n*** Add File: empty\n*** Add File: blank\n+\n*** End Patch";
+		const result = await call(createApplyPatchTool(ctx), { patch });
+		expect(result.isError).toBeFalsy();
+		expect(readFileSync(join(ctx.workspace, "empty"), "utf8")).toBe("");
+		expect(readFileSync(join(ctx.workspace, "blank"), "utf8")).toBe("\n");
+	});
+
 	it("clips a missing hunk without cutting a Unicode character", () => {
 		const hunk = { before: [`${"x".repeat(159)}🚀`], after: ["y"], endOfFile: false };
 		const result = applyHunks("unrelated\n", [hunk], "x");

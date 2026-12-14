@@ -76,3 +76,7 @@ Supply enough unchanged context to identify one location. An `@@` anchor must
 match a unique existing line after the preceding hunk. Matching tries exact
 text, then ignores trailing whitespace, then leading whitespace too. If two
 matches tie at the strongest available level, add context and retry.
+
+Context lines retain their original spacing and line endings, even when the
+patch uses looser whitespace. An update preserves the final newline convention.
+Deleting every row leaves a zero-byte file.

@@ -23,7 +23,7 @@ import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-work
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import { reviewChange } from "./diff.ts";
-import { normalize } from "./hashline.ts";
+import { normalize, splitLines } from "./hashline.ts";
 import { failure, resolveInside, type ToolContext, textPrefix, toDetails } from "./types.ts";
 
 export type PatchOperation =
@@ -33,6 +33,8 @@ export type PatchOperation =
 
 export interface Hunk {
 	header?: string;
+	/** Pairs of unchanged context rows. A relaxed match must not rewrite them. */
+	context?: { before: number; after: number }[];
 	/** Lines as they are now (context and removed). */
 	before: string[];
 	/** Lines as they should be (context and added). */
@@ -102,6 +104,8 @@ export function parseApplyPatch(
 					const marker = row[0];
 					const body = row.slice(1);
 					if (marker === " " || row === "") {
+						current.context ??= [];
+						current.context.push({ before: current.before.length, after: current.after.length });
 						current.before.push(body);
 						current.after.push(body);
 					} else if (marker === "-") current.before.push(body);
@@ -166,9 +170,12 @@ export function applyHunks(
 	hunks: Hunk[],
 	path: string,
 ): { ok: true; content: string } | { ok: false; error: string } {
-	const hadNewline = content.endsWith("\n");
-	const lines = normalize(content).split("\n");
-	if (hadNewline) lines.pop();
+	if (!hunks.length) return { ok: true, content };
+	const bom = content.startsWith("\ufeff");
+	const lines = splitLines(bom ? content.slice(1) : content);
+	const terminate = content.endsWith("\n") || !lines.length;
+	const endings: string[] = content.match(/\r?\n/g) ?? [];
+	if (lines.length > endings.length) endings.push(endings.at(-1) ?? "\n");
 	let cursor = 0;
 	let shift = 0;
 	for (const [number, hunk] of hunks.entries()) {
@@ -205,11 +212,23 @@ export function applyHunks(
 				error: `${path}: hunk ${number + 1} does not match the file (looked for "${preview}"). Read the file again and copy the context exactly.`,
 			};
 		}
-		lines.splice(start, hunk.before.length, ...hunk.after);
+		const replacement = [...hunk.after];
+		const local = endings[start] ?? endings[start - 1] ?? "\n";
+		const last = Math.max(0, hunk.before.length - 1);
+		const breaks = replacement.map((_, index) => endings[start + Math.min(index, last)] ?? local);
+		for (const pair of hunk.context ?? []) {
+			replacement[pair.after] = lines[start + pair.before];
+			breaks[pair.after] = endings[start + pair.before];
+		}
+		lines.splice(start, hunk.before.length, ...replacement);
+		endings.splice(start, hunk.before.length, ...breaks);
 		cursor = start + hunk.after.length;
 		shift += hunk.before.length - hunk.after.length;
 	}
-	return { ok: true, content: `${lines.join("\n")}${hadNewline || lines.length > 0 ? "\n" : ""}` };
+	if (!lines.length) return { ok: true, content: "" };
+	if (!terminate && lines.at(-1) !== "") endings[lines.length - 1] = "";
+	const prefix = bom && !lines[0].startsWith("\ufeff") ? "\ufeff" : "";
+	return { ok: true, content: prefix + lines.map((line, index) => line + endings[index]).join("") };
 }
 
 const applyPatchParameters = obj({
@@ -278,7 +297,7 @@ Include three lines of context around each change. Use one operation per file an
 						absolute: resolved.absolute,
 						relative: resolved.relative,
 						before: "",
-						after: `${operation.lines.join("\n")}\n`,
+						after: operation.lines.length ? `${operation.lines.join("\n")}\n` : "",
 					});
 				} else if (operation.kind === "delete") {
 					if (!exists) return failure(`cannot delete ${resolved.relative}: not found`);

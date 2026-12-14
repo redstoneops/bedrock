@@ -122,6 +122,7 @@ it.each([true, false])("reports interrupted edits and exits unsuccessfully (json
 	expect(result.status, result.stderr).toBe(1);
 	if (json) {
 		const final = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}");
+		expect(final.summary).toContain("Turn limit reached after 1 turn.");
 		expect(final.partial).toMatchObject({
 			reason: "turn-limit",
 			location: "workspace",

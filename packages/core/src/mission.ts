@@ -85,6 +85,7 @@ import { draftAcceptanceChecks, filterVacuousDraftedChecks, withDraftedChecks } 
 import { type Milestone, measureMilestones, milestoneText, planMilestones } from "./milestones.ts";
 import { refineBriefText, workerBrief } from "./prompts.ts";
 import { writeProof } from "./proof.ts";
+import { providerFailureSummary } from "./provider-failure.ts";
 import { ParallelDistillRefiner } from "./refiner.ts";
 import { reflect, reflectSkill } from "./reflect.ts";
 import { canReview, observeChecks } from "./review.ts";
@@ -1516,7 +1517,7 @@ function fileChanges(before: FileSnapshot, after: FileSnapshot) {
 }
 
 function incompleteSummary(outcome: WorkerOutcome | undefined): string {
-	if (outcome?.error) return "A model request failed before the worker could finish.";
+	if (outcome?.error) return providerFailureSummary(outcome.error);
 	if (outcome?.turnCapReached)
 		return `Turn limit reached after ${outcome.turns} ${outcome.turns === 1 ? "turn" : "turns"}. No final response.`;
 	if (outcome?.report.blocked) return "The worker reported a blocker before finishing.";

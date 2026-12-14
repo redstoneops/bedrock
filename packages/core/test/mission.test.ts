@@ -311,6 +311,23 @@ describe("completion guarantees", () => {
 	const writeProgress = () =>
 		fauxAssistantMessage([fauxToolCall("write", { path: "PROGRESS.md", content: "partial\n" })]);
 
+	it("summarizes provider failure without turning remaining work into a response", async () => {
+		const root = worktreeRoot();
+		const { ai } = aiWith([
+			writeProgress(),
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "read EHOSTUNREACH unpublished-provider-payload",
+			}),
+		]);
+		const result = await run(root, ai, { turnCap: 2, stateDir: join(root, ".bedrock") });
+		expect(result.finalState).toBe("unverified");
+		expect(result.proof.partial).toMatchObject({ reason: "provider", files: ["PROGRESS.md"] });
+		expect(result.proof.review).toBeUndefined();
+		expect(result.proof.summary).toContain("Could not reach the model provider");
+		expect(result.proof.summary).not.toContain("unpublished-provider-payload");
+	});
+
 	it.each(["workspace", "branch", "cancelled"] as const)(
 		"keeps unfinished %s changes separate from a response",
 		async (mode) => {

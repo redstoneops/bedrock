@@ -159,6 +159,8 @@ remain short. A previously truncated snapshot cannot recover the missing text.
 - Each new mission gets its own archive. After resuming an unfinished mission, press Enter to
   continue under the same session ID. Changing the goal starts a separate mission. Use `/fork`
   to give an alternative a title and a link back to the original session.
+- Quick previews show recent prompts, answers and tool names. A partial fork keeps the preview
+  and turn count within the chosen message range. Saved terminal notices stay out of new turns.
 - Quick records the outcome of each turn, including interruption. Resuming keeps the existing
   cost and adds new spend. A fork inherits the conversation and starts its own cost counter.
   A `ses_` identifier in `/fork` must match a single saved session in this project.

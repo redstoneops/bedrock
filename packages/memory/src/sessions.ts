@@ -170,6 +170,33 @@ export function compactTranscriptLines(lines: readonly string[]): string[] {
 		);
 }
 
+/** Project a Quick conversation into display lines without copying terminal notices or tool output. */
+export function quickTranscript(messages: readonly StoredMessage[]): string[] {
+	const lines: string[] = [];
+	for (const message of messages) {
+		if (message.role === "toolResult" && typeof message.toolName === "string") {
+			lines.push(`tool: ${message.toolName} · ${message.isError ? "error" : "returned"}`);
+			continue;
+		}
+		if (message.role !== "user" && message.role !== "assistant") continue;
+		const content = message.content;
+		const text =
+			typeof content === "string"
+				? content
+				: Array.isArray(content)
+					? content
+							.filter((part) => part?.type === "text" && typeof part.text === "string")
+							.map((part) => part.text)
+							.join("\n")
+					: "";
+		if (text.trim()) lines.push(`${message.role === "user" ? "you" : "assistant"}: ${text}`);
+		if (message.role === "assistant" && message.stopReason === "error" && typeof message.errorMessage === "string") {
+			lines.push(`error: ${message.errorMessage}`);
+		}
+	}
+	return compactTranscriptLines(lines);
+}
+
 function readIndexFile(indexPath: string): { entries: Map<string, GlobalSessionMeta>; totalLines: number } {
 	const entries = new Map<string, GlobalSessionMeta>();
 	if (!existsSync(indexPath)) return { entries, totalLines: 0 };
@@ -221,11 +248,16 @@ export function saveGlobalSession(
 		title: input.meta.title.replace(/\s+/g, " ").trim().slice(0, 120) || basename(workspace) || "session",
 		pid: input.meta.pid ?? process.pid,
 	};
+	const messages = compactSessionMessages(input.messages ?? []);
 	const payload: GlobalSessionPayload = {
 		version: 1,
 		meta,
-		messages: compactSessionMessages(input.messages ?? []),
-		transcript: compactTranscriptLines(input.transcript ?? []),
+		messages,
+		transcript: input.transcript
+			? compactTranscriptLines(input.transcript)
+			: meta.kind === "quick"
+				? quickTranscript(messages)
+				: [],
 		// The editor submits this text again. Keep every requirement, even when the previews are shorter.
 		...(input.lastGoal ? { lastGoal: input.lastGoal } : {}),
 	};
@@ -318,6 +350,10 @@ export function forkGlobalSession(
 			? Math.max(0, Math.min(source.messages.length, options.upToMessages))
 			: undefined;
 	const messages = sliceEnd !== undefined ? source.messages.slice(0, sliceEnd) : source.messages;
+	const partial =
+		source.meta.kind === "quick" &&
+		sliceEnd !== undefined &&
+		(sliceEnd === 0 || messages.length < source.messages.length);
 	const now = new Date().toISOString();
 	const defaultTitle = source.meta.title.startsWith("fork: ") ? source.meta.title : `fork: ${source.meta.title}`;
 	const newMeta: GlobalSessionMeta = {
@@ -329,6 +365,7 @@ export function forkGlobalSession(
 		status: "active",
 		costUsd: 0,
 		parentSessionId: source.meta.sessionId,
+		turns: partial ? messages.filter((message) => message.role === "user").length : source.meta.turns,
 		forkedFromMessages: messages.length,
 		pid: process.pid,
 	};
@@ -336,8 +373,8 @@ export function forkGlobalSession(
 		{
 			meta: newMeta,
 			messages,
-			transcript: source.transcript,
-			lastGoal: source.lastGoal,
+			transcript: partial ? undefined : source.transcript,
+			lastGoal: partial ? undefined : source.lastGoal,
 		},
 		root,
 	);

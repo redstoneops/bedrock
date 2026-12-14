@@ -6,6 +6,7 @@ import {
 	type GlobalSessionPayload,
 	listProjectSessions,
 	loadGlobalSession,
+	quickTranscript,
 } from "@bedrock/memory";
 import type { MissionApp } from "@bedrock/tui";
 import type { SelectItem } from "@earendil-works/pi-tui";
@@ -31,14 +32,6 @@ export function sessionPickerItems(sessions: GlobalSessionMeta[]): SelectItem[] 
 	});
 }
 
-/** Extracts compact transcript lines from the TUI view for lightweight persistence. */
-export function collectTranscriptExcerpt(app: MissionApp, limit = 60): string[] {
-	return app.view.conversation
-		.slice(-limit)
-		.map((entry) => (entry.kind === "user" ? `you: ${entry.text}` : entry.text))
-		.filter((line) => line.trim().length > 0);
-}
-
 /** Formats a compact session/fork badge for the TUI footer and welcome card. */
 export function formatSessionBadge(meta: Pick<GlobalSessionMeta, "sessionId" | "parentSessionId">): string {
 	const id = meta.sessionId.slice(0, 10);
@@ -52,9 +45,16 @@ export function replaySessionTranscript(app: MissionApp, payload: GlobalSessionP
 	app.note(
 		`session ${payload.meta.sessionId}${parentNote} · ${payload.meta.kind} · ${payload.meta.status} · ${payload.meta.turns} turns`,
 	);
-	for (const line of payload.transcript.slice(-24)) {
+	// Older headless chats only saved user prompts in their preview. Rebuild it from the actual turns.
+	const turns =
+		payload.meta.kind === "quick" && payload.messages.some((message) => message.role === "assistant")
+			? quickTranscript(payload.messages)
+			: [];
+	for (const line of (turns.length ? turns : payload.transcript).slice(-24)) {
 		if (line.startsWith("you: ")) {
 			app.view.conversation.push({ kind: "user", text: line.slice(5) });
+		} else if (payload.meta.kind === "quick" && line.startsWith("assistant: ")) {
+			app.view.note(line.slice("assistant: ".length), "text");
 		} else {
 			app.view.note(line);
 		}

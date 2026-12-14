@@ -11,6 +11,7 @@ import {
 	listProjectSessions,
 	loadGlobalSession,
 	projectSessionKey,
+	quickTranscript,
 	saveGlobalSession,
 } from "../src/sessions.ts";
 
@@ -105,6 +106,22 @@ describe("global sessions (~/.sessions)", () => {
 		expect(loaded).toBeDefined();
 		expect(loaded?.messages.every((m) => m.role !== "system")).toBe(true);
 		expect(loaded?.transcript).toContain("you: fix polynomial fft overflow");
+	});
+
+	it("builds Quick previews from public message text and tool outcomes", () => {
+		const lines = quickTranscript([
+			{ role: "user", content: "Inspect the module" },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "internal" },
+					{ type: "toolCall", name: "read", arguments: { path: "module.ts" } },
+				],
+			},
+			{ role: "toolResult", toolName: "read", content: "large output" },
+			{ role: "assistant", content: [{ type: "text", text: "you: quoted prompt" }] },
+		]);
+		expect(lines).toEqual(["you: Inspect the module", "tool: read · returned", "assistant: you: quoted prompt"]);
 	});
 
 	it("keeps the full editable mission goal across resume and fork while bounding previews", () => {
@@ -213,10 +230,17 @@ describe("global sessions (~/.sessions)", () => {
 		expect(forked?.meta.title).toBe("barrett branch");
 		expect(forked?.meta.forkedFromMessages).toBe(2);
 		expect(forked?.messages).toHaveLength(2);
+		expect(forked?.meta.turns).toBe(1);
+		expect(forked?.transcript).toEqual(["you: step 1", "assistant: done 1"]);
 
 		const parentAfter = loadGlobalSession(project, parentId, sessionsRoot);
 		expect(parentAfter?.messages).toHaveLength(3);
 		expect(listProjectSessions(project, sessionsRoot)).toHaveLength(2);
+
+		const empty = forkGlobalSession(project, parentId, { upToMessages: 0 }, sessionsRoot);
+		expect(empty?.messages).toEqual([]);
+		expect(empty?.transcript).toEqual([]);
+		expect(empty?.meta.turns).toBe(0);
 	});
 
 	it("ignores corrupted payload files safely instead of throwing", () => {

@@ -348,4 +348,25 @@ describe("session continuity in the CLI", () => {
 		expect(app.list()).toHaveLength(1);
 		expect(app.load(source.meta.sessionId)).toEqual(source);
 	});
+
+	it("shows both sides of a headless chat without persisting replay banners", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Store the project plan"]);
+		const chat = app.list()[0];
+		expect(app.load(chat.sessionId)?.transcript).toEqual(["you: Store the project plan", "assistant: Local reply"]);
+		await app.run(
+			["quick", ...localModel],
+			[
+				["Bedrock", `/resume ${chat.sessionId}\r`],
+				["Local reply", "Inspect the next item\r"],
+				["ready · /help", "/quit\r"],
+			],
+		);
+		expect(app.load(chat.sessionId)?.transcript).toEqual([
+			"you: Store the project plan",
+			"assistant: Local reply",
+			"you: Inspect the next item",
+			"assistant: Local reply",
+		]);
+	});
 });

@@ -75,7 +75,7 @@ import { createSideChat } from "./sidechat.ts";
 import { accessCommand, displayAccess } from "./tui-access.ts";
 import { tuiAccount } from "./tui-account.ts";
 import { missionCommand } from "./tui-mission.ts";
-import { collectTranscriptExcerpt, formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
+import { formatSessionBadge, replaySessionTranscript, tuiSessions } from "./tui-sessions.ts";
 import { tuiSkills } from "./tui-skills.ts";
 import { addSkill, listAllSkills, resolveInstallDirectory, skillContext } from "./user-skills.ts";
 
@@ -888,7 +888,6 @@ async function quickMode(
 						forkedFromMessages: resumedPayload?.meta.forkedFromMessages,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
-					transcript: [...(resumedPayload?.transcript ?? []), `you: ${prompt}`],
 				});
 				process.stdout.write("\n");
 				return status === "cancelled" ? 130 : status === "failed" ? 1 : 0;
@@ -936,7 +935,6 @@ async function quickMode(
 						forkedFromMessages: origin?.forkedFromMessages,
 					},
 					messages: session.exportMessages() as unknown as Record<string, unknown>[],
-					transcript: collectTranscriptExcerpt(app),
 				});
 			} catch (error) {
 				app.note(`Could not save this Quick turn. ${(error as Error).message}`);

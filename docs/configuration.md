@@ -146,8 +146,10 @@ editable goal, including line breaks, for resume and fork. Picker titles and tra
 remain short. A previously truncated snapshot cannot recover the missing text.
 
 - Running `bedrock --resume` (or `bedrock quick --resume`) inside a project directory opens an
-  interactive picker listing every saved session for that directory. Headless `bedrock quick --no-tui --resume`
-  continues the latest quick session, and `bedrock run --resume` restores mission archive checkpoints.
+  interactive picker listing every saved session for that directory. Browsing a Quick chat is
+  read-only and needs no provider. With a prompt, `bedrock quick --resume "continue"` appends
+  to the latest Quick chat in that project, both in the terminal and with `--no-tui`. It starts
+  a fresh chat when the project has none. `bedrock run --resume` restores mission archive checkpoints.
 - Quick estimates context size from compacted messages when the original token counts are
   unavailable. If a provider rejects a turn, Quick records `failed` and headless runs exit 1.
   An interrupted headless run exits 130.

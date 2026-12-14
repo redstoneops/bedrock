@@ -240,4 +240,38 @@ describe("session continuity in the CLI", () => {
 		await app.run(["quick", ...localModel, "Simulate failure"], [["Fixture rejected the turn", "/quit\r"]]);
 		expect(app.list()[0].status).toBe("failed");
 	});
+
+	it("attaches a launch prompt to the latest Quick chat even after a newer mission", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Inspect the scheduler"]);
+		const original = app.list()[0];
+		const mission = app.seed("mission", "Newer mission");
+		await app.run(["quick", "--resume", ...localModel, "Continue"], [["ready · /help", "/quit\r"]]);
+		const resumed = app.load(original.sessionId);
+		expect(resumed?.meta.turns).toBe(2);
+		expect(resumed?.meta.createdAt).toBe(original.createdAt);
+		expect(resumed?.meta.title).toBe(original.title);
+		expect(app.list()).toHaveLength(2);
+		expect(app.load(mission.meta.sessionId)).toEqual(mission);
+		const requests = app.requests();
+		expect(requests).toHaveLength(2);
+		expect(requests[1].map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+		expect(JSON.stringify(requests[1][0])).toContain(original.title);
+		expect(JSON.stringify(requests[1][2])).toContain("Continue");
+	});
+
+	it("reads a Quick archive without calling the provider or rewriting it on exit", async () => {
+		const app = terminal("local");
+		await app.run(["quick", "--no-tui", ...localModel, "Keep this chat intact"]);
+		const original = app.load(app.list()[0].sessionId);
+		await app.run(
+			["quick", ...localModel],
+			[
+				["Bedrock", `/resume ${original?.meta.sessionId}\r`],
+				["Keep this chat intact", "/quit\r"],
+			],
+		);
+		expect(app.requests()).toHaveLength(1);
+		expect(app.load(app.list()[0].sessionId)).toEqual(original);
+	});
 });
